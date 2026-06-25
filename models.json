@@ -4,33 +4,35 @@
     "standard_nlu": "System intent mapping for Vox Commander. Rules:\n1. category: Choose STRICTLY from [\"audio\", \"settings\", \"maps\", \"home\", \"app\"].\n2. actionType: Choose STRICTLY from:\n   - audio: [\"audio_youtube\", \"audio_spotify\", \"media_pause\", \"media_play\", \"media_next\", \"media_prev\"]\n   - settings: [\"vol_up\", \"vol_down\", \"wifi_toggle\", \"bluetooth_toggle\"]\n   - maps: [\"waze_nav\", \"maps_nav\"]\n3. DEFAULT: If music platform is not specified, use actionType=\"audio_youtube\".\n4. RETURN: Return EXCLUSIVELY a JSON object with these 6 keys: category, actionType, artist, track, album, destination.\n\nInput: \"${spokenText}\"\nJSON:"
   },
   "engines": {
-    "stt_whisper": [
-      {
-        "id": "tiny",
-        "label": "Whisper Tiny (Extreme Speed)",
-        "path": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
-        "size_mb": 75,
-        "is_multilingual": true,
-        "is_remote": true
-      },
-      {
-        "id": "base",
-        "label": "Whisper Base (Balanced)",
-        "path": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-        "size_mb": 145,
-        "is_multilingual": true,
-        "is_remote": true
-      },
-      {
-        "id": "small",
-        "label": "Whisper Small (High Precision)",
-        "path": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
-        "size_mb": 480,
-        "is_multilingual": true,
-        "is_remote": true
-      }
-    ],
-    "wake_vosk": [
+    "stt_whisper": {
+      "is_multilingual": true,
+      "models": [
+        {
+          "id": "tiny",
+          "label": "Whisper Tiny (Extreme Speed)",
+          "path": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+          "size_mb": 75,
+          "is_remote": true
+        },
+        {
+          "id": "base",
+          "label": "Whisper Base (Balanced)",
+          "path": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+          "size_mb": 145,
+          "is_remote": true
+        },
+        {
+          "id": "small",
+          "label": "Whisper Small (High Precision)",
+          "path": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+          "size_mb": 480,
+          "is_remote": true
+        }
+      ]
+    },
+    "wake_vosk": {
+      "is_multilingual": false,
+      "models": [
       {
         "id": "vosk-model-small-en-us-0.15",
         "label": "Small En Us 0.15",
@@ -778,5 +780,6 @@
         "is_remote": true
       }
     ]
+    }
   }
 }
