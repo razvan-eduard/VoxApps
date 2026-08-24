@@ -147,4 +147,19 @@ class BankAccountsTest {
         assertEquals("Salary", account("7046").copy(label = "Salary").displayName())
         assertEquals("••7046", account("7046").copy(label = "  ").displayName())
     }
+
+    /** "ING ••7046" is what a person recognises; 24 characters of IBAN is what they scroll past. */
+    @Test
+    fun `with a bank but no name of its own, it wears the bank and the last four`() {
+        assertEquals("ING ••7046", account("7046").copy(bankName = "ING").displayName())
+        assertEquals(
+            "ING ••EST1",
+            account("GB82WEST1", kind = AccountIdentifiers.Kind.IBAN).copy(bankName = "ING").displayName()
+        )
+    }
+
+    @Test
+    fun `a name of its own still outranks the bank`() {
+        assertEquals("Salary", account("7046").copy(bankName = "ING", label = "Salary").displayName())
+    }
 }
