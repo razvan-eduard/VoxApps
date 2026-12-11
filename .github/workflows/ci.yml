@@ -69,13 +69,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       # vox-vision and :vendor:ppocr-sdk import org.opencv.* from vendor/ppocr-sdk/opencv/java,
       # which is not in git — build_opencv_android.sh generates it. Unlike the whisper build this
@@ -98,7 +98,7 @@ jobs:
 
       - name: Restore built OpenCV
         id: opencv_cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             vendor/ppocr-sdk/opencv
@@ -139,7 +139,7 @@ jobs:
       # OpenCV build it had just spent minutes on, and the next run paid for it again.
       - name: Save built OpenCV
         if: always() && steps.opencv_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             vendor/ppocr-sdk/opencv
