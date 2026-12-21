@@ -8,10 +8,11 @@ set -euo pipefail
 #
 # Two sources, because one is not enough here. The CycloneDX Gradle plugin describes the resolved
 # dependency graph, which is every Maven and JitPack artifact the APK links. It cannot describe what
-# this repository compiles from vendored source — whisper.cpp, OpenCV, PaddleOCR, OpenWakeWord are
-# submodules built at build time, so they appear in no configuration and would be missing from a
-# plain SBOM of an app that ships them. Those are added here from the submodule each is pinned to,
-# which is the same commit the build compiles.
+# this repository compiles from vendored source: whisper.cpp, llama.cpp and OpenCV are built from their
+# submodules, the first two against the OpenCL headers, and the openWakeWord, PaddleOCR and MakeACopy
+# code is a fork or a port in this tree. They appear in no configuration and would be missing from a
+# plain SBOM of an app that ships them. Each is added here as its upstream, which is a submodule: at
+# the commit the tree records and under the URL .gitmodules records.
 #
 # See docs/BUILD_TIME_DEPENDENCIES.md for what each vendored dependency is and how it is kept in
 # step with upstream.
@@ -43,13 +44,16 @@ BOM=$(find "vox-$APP/build" -name "bom.json" -print -quit)
 [ -n "$BOM" ] || { log_error "❌ The CycloneDX plugin produced no bom.json for $MODULE."; exit 1; }
 
 # Which vendored sources this app actually compiles. An app that ships none gets none — an SBOM
-# claiming OpenCV for Vox Notes would be worse than one that omits it.
+# claiming OpenCV for Vox Notes would be worse than one that omits it. One a line: the submodule of
+# its upstream, and the name of its component.
 case "$APP" in
-    commander) VENDORED="vox-commander/src/main/cpp/whisper.cpp|whisper.cpp|https://github.com/ggml-org/whisper.cpp
-vox-commander/src/main/cpp/llama.cpp|llama.cpp|https://github.com/ggml-org/llama.cpp
-vendor/openwakeword-android-kt|openwakeword-android-kt|https://github.com/rementia/openwakeword-android-kt" ;;
-    vision)    VENDORED="vendor/opencv|opencv|https://github.com/opencv/opencv
-vendor/paddleocr-upstream|PaddleOCR|https://github.com/PaddlePaddle/PaddleOCR" ;;
+    commander) VENDORED="vox-commander/src/main/cpp/whisper.cpp|whisper.cpp
+vox-commander/src/main/cpp/llama.cpp|llama.cpp
+vendor/OpenCL-Headers|OpenCL-Headers
+vendor/openwakeword-android-kt|openwakeword-android-kt" ;;
+    vision)    VENDORED="vendor/opencv|opencv
+vendor/paddleocr-upstream|PaddleOCR
+vendor/makeacopy-upstream|MakeACopy" ;;
     *)         VENDORED="" ;;
 esac
 
@@ -66,19 +70,21 @@ bom = json.load(open(os.environ["BOM"]))
 added = 0
 
 for line in filter(None, (l.strip() for l in os.environ["VENDORED"].split("\n"))):
-    path, name, url = line.split("|")
-    # The commit the submodule is pinned to *is* the version: it is what the build compiles, and it
-    # is more precise than the tag it may or may not sit on.
+    path, name = line.split("|")
+    # The commit the submodule is pinned to *is* the version: it is more precise than the tag it may
+    # or may not sit on.
     sha = subprocess.run(["git", "rev-parse", f"HEAD:{path}"],
                          capture_output=True, text=True).stdout.strip()
     if not sha:
         continue
+    url = subprocess.run(["git", "config", "-f", ".gitmodules", f"submodule.{path}.url"],
+                         capture_output=True, text=True, check=True).stdout.strip()
     bom.setdefault("components", []).append({
         "type": "library",
         "name": name,
         "version": sha[:12],
         "scope": "required",
-        "purl": f"pkg:github/{url.split('github.com/')[1]}@{sha}",
+        "purl": f"pkg:github/{url.split('github.com/')[1].removesuffix('.git')}@{sha}",
         "externalReferences": [{"type": "vcs", "url": url}],
         "properties": [
             {"name": "voxapps:vendored", "value": path},

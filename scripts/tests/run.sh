@@ -3110,17 +3110,19 @@ log_blue "── the SBOM names an upstream the job did not check out ───�
 # To the components Gradle resolves, `vox release sbom APP` adds the upstreams the app vendors, each at
 # the commit the tree records. A release inits only the submodules its job reads, so the directory of
 # another upstream is empty there. The script runs here through a copy of the dispatcher, in a
-# repository that holds this one's gitlinks, each over an empty directory, and a gradlew that writes a
-# BOM with no component.
+# repository that holds this one's .gitmodules and its gitlinks, each over an empty directory, and a
+# gradlew that writes a BOM with no component.
 #
 # `sbom_fixture DIR` makes that repository. `sbom_faults DIR APP UPSTREAM...` prints a line unless the
-# SBOM of APP names each UPSTREAM and no other, at the commit this repository records. An UPSTREAM is
-# "PATH NAME OWNER/REPOSITORY": its submodule, the name of its component and the repository in its purl.
+# SBOM of APP names each UPSTREAM and no other, at the commit this repository records and under the
+# URL .gitmodules records. An UPSTREAM is "PATH NAME OWNER/REPOSITORY": its submodule, the name of its
+# component and the repository in its purl.
 sbom_fixture() {
     local dir=$1 app oid path
     mkdir -p "$dir/scripts/lib" || return 1
     cp "$VOX_ROOT/scripts/vox" "$VOX_ROOT/scripts/generate_sbom.sh" "$dir/scripts/" || return 1
     cp "$VOX_ROOT"/scripts/lib/*.sh "$dir/scripts/lib/" || return 1
+    cp "$VOX_ROOT/.gitmodules" "$dir/" || return 1
     for app in vox-commander vox-vision; do
         mkdir -p "$dir/$app" && cp "$VOX_ROOT/$app/build.gradle.kts" "$dir/$app/" || return 1
     done
@@ -3143,7 +3145,8 @@ sbom_faults() {
     want=$(for upstream in "$@"; do
                read -r path name repo <<< "$upstream"
                oid=$(git rev-parse --verify --quiet ":$path")
-               echo "$path $name ${oid:0:12} pkg:github/$repo@$oid"
+               echo "$path $name ${oid:0:12} pkg:github/$repo@$oid" \
+                   "$(git config -f .gitmodules "submodule.$path.url")"
            done | LC_ALL=C sort)
     if ! bash "$dir/scripts/vox" release sbom "$app" --out "$dir/$app" > "$dir/out" 2>&1; then
         echo "no $app SBOM was written: $(tail -1 "$dir/out")"
@@ -3153,7 +3156,8 @@ import glob, json, sys
 for c in json.load(open(glob.glob(sys.argv[1] + "/*-sbom.json")[0])).get("components", []):
     for p in c["properties"]:
         if p["name"] == "voxapps:vendored":
-            print(p["value"], c["name"], c["version"], c["purl"])
+            print(p["value"], c["name"], c["version"], c["purl"],
+                  *(r["url"] for r in c["externalReferences"] if r["type"] == "vcs"))
 ' "$dir/$app" | LC_ALL=C sort)
         [ "$got" = "$want" ] || echo "the $app SBOM names: ${got:-nothing}; the tree records: $want"
     fi
@@ -3163,9 +3167,10 @@ scratch SBOM
 if ! sbom_fixture "$SBOM" > /dev/null 2>&1; then
     bad "the repository the SBOM cases run in could not be made"
 else
-    # Each repository is given as the SBOM script writes it, which is not read from .gitmodules.
+    # Each repository is written out here, so a wrong owner in .gitmodules is seen as well.
     sbom_commander=(
-        "vendor/openwakeword-android-kt openwakeword-android-kt rementia/openwakeword-android-kt"
+        "vendor/OpenCL-Headers OpenCL-Headers KhronosGroup/OpenCL-Headers"
+        "vendor/openwakeword-android-kt openwakeword-android-kt Re-MENTIA/openwakeword-android-kt"
         "vox-commander/src/main/cpp/llama.cpp llama.cpp ggml-org/llama.cpp"
         "vox-commander/src/main/cpp/whisper.cpp whisper.cpp ggml-org/whisper.cpp")
     # `sbom_script_faults FILE` is the Commander check with FILE as the SBOM script.
@@ -3173,21 +3178,24 @@ else
         cp "$1" "$SBOM/scripts/generate_sbom.sh"
         sbom_faults "$SBOM" commander "${sbom_commander[@]}"
     }
-    none_of "the Commander SBOM names openWakeWord, llama.cpp and whisper.cpp at their recorded commits, none checked out" \
+    none_of "the Commander SBOM names the OpenCL headers, openWakeWord, llama.cpp and whisper.cpp at their recorded commits, none checked out" \
         "the Commander SBOM does not name each upstream at its recorded commit" \
         "$(sbom_script_faults scripts/generate_sbom.sh)"
-    none_of "the Vision SBOM names OpenCV and PaddleOCR at their recorded commits, neither checked out" \
+    none_of "the Vision SBOM names OpenCV, PaddleOCR and MakeACopy at their recorded commits, none checked out" \
         "the Vision SBOM does not name each upstream at its recorded commit" \
         "$(sbom_faults "$SBOM" vision "vendor/opencv opencv opencv/opencv" \
-            "vendor/paddleocr-upstream PaddleOCR PaddlePaddle/PaddleOCR")"
+            "vendor/paddleocr-upstream PaddleOCR PaddlePaddle/PaddleOCR" \
+            "vendor/makeacopy-upstream MakeACopy egdels/makeacopy")"
 
     finds sbom_script_faults scripts/generate_sbom.sh "a commit taken from the upstream's checkout" \
         "the commander SBOM names: " \
         -e 's/"git", "rev-parse", f"HEAD:\{path\}"/"git", "-C", path, "rev-parse", "HEAD"/'
     finds sbom_script_faults scripts/generate_sbom.sh "a component under another name" \
-        "vendor/openwakeword-android-kt planted " -e 's/[|]openwakeword-android-kt[|]/|planted|/'
+        "vendor/openwakeword-android-kt planted " -e 's/[|]openwakeword-android-kt/|planted/'
     finds sbom_script_faults scripts/generate_sbom.sh "a component under another repository" \
-        "pkg:github/planted/llama.cpp@" -e 's,github\.com/ggml-org/llama\.cpp,github.com/planted/llama.cpp,'
+        "pkg:github/planted/" -e 's,pkg:github/[{],pkg:github/planted/{,'
+    finds sbom_script_faults scripts/generate_sbom.sh "a component under a URL that .gitmodules does not record" \
+        " https://github.com/planted" -e 's,"url": url,"url": "https://github.com/planted",'
 fi
 
 log_blue "── actionlint over the workflows ───────────────────────────"
