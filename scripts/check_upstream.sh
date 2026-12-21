@@ -6,6 +6,7 @@ set -uo pipefail
 #
 #     ./scripts/check_upstream.sh              # everything
 #     ./scripts/check_upstream.sh vosk opencv  # just these
+#     ./scripts/check_upstream.sh opencv vosk --report  # each one's key=value report, in this order
 #
 # Deliberately NOT wired into any build. Three of these checks used to run in `preBuild`, which
 # meant every compile made network calls, behaved differently offline, and — in OpenWakeWord's case
@@ -36,9 +37,13 @@ CHECKS=(
     "docquad:check_docquad_sdk_version.sh:vendored SDK"
 )
 
-# --report passes the named check's machine-readable output straight through, instead of printing
+# --report passes the named checks' machine-readable output straight through, instead of printing
 # the human table. That is what `vox check <name> --report` resolves to, and it keeps the
 # name -> script mapping in this one file rather than duplicating it in the dispatcher.
+#
+# The reports come one after the other in the order of the names, one for each name given. A report
+# does not say whose it is, so its place is what tells: a name given twice is reported twice. The exit
+# status is that of the last check that failed.
 REPORT=false
 WANTED=()
 for arg in "$@"; do
@@ -48,16 +53,26 @@ for arg in "$@"; do
     esac
 done
 
-if [ "$REPORT" = true ]; then
-    [ ${#WANTED[@]} -gt 0 ] || { log_error "--report needs a name: e.g. vox check vosk --report"; exit 1; }
+# The script of each name, in the order given. A name that is no check ends the run before any check,
+# with --report and without.
+SCRIPTS=()
+for w in ${WANTED[@]+"${WANTED[@]}"}; do
+    FOUND=""
     for entry in "${CHECKS[@]}"; do
         IFS=':' read -r NAME SCRIPT _KIND <<< "$entry"
-        for w in "${WANTED[@]}"; do
-            [ "$w" = "$NAME" ] && exec bash "scripts/$SCRIPT" --report
-        done
+        [ "$w" != "$NAME" ] || FOUND=$SCRIPT
     done
-    log_error "Unknown check: ${WANTED[*]}"
-    exit 1
+    [ -n "$FOUND" ] || { log_error "Unknown check: $w"; exit 1; }
+    SCRIPTS+=("$FOUND")
+done
+
+if [ "$REPORT" = true ]; then
+    [ ${#WANTED[@]} -gt 0 ] || { log_error "--report needs a name: e.g. vox check vosk --report"; exit 1; }
+    STATUS=0
+    for SCRIPT in "${SCRIPTS[@]}"; do
+        bash "scripts/$SCRIPT" --report || STATUS=$?
+    done
+    exit "$STATUS"
 fi
 
 printf "${BLUE}%s${NC}\n\n" "🔍 Checking every vendored/pinned upstream…"
@@ -86,7 +101,8 @@ for entry in "${CHECKS[@]}"; do
     HAS=$(echo "$OUT" | grep -E '^has_update=' | cut -d= -f2)
     CUR=$(echo "$OUT" | grep -E '^current(_tag|_sha|_version)?=' | head -1 | cut -d= -f2)
     LAT=$(echo "$OUT" | grep -E '^latest(_tag|_sha|_version)?=' | head -1 | cut -d= -f2)
-    # "No update" without the version it was compared against means the upstream did not answer.
+    # A check says `unknown` itself when it cannot compare the pin with the latest version. "No update"
+    # without that version means it had none to compare with, which is no answer either.
     [ "$HAS" = false ] && [ -z "$LAT" ] && HAS=""
 
     case "$HAS" in
@@ -98,7 +114,7 @@ for entry in "${CHECKS[@]}"; do
             printf "  %-20s ${GREEN}%-14s${NC} %s\n" "$NAME" "up to date" "${CUR:-}"
             ;;
         *)
-            printf "  %-20s ${RED}%-14s${NC} %s\n" "$NAME" "unknown" "(could not determine the latest version — network?)"
+            printf "  %-20s ${RED}%-14s${NC} %s\n" "$NAME" "unknown" "(could not determine whether there is an update — network?)"
             FAILED+=("$NAME")
             ;;
     esac

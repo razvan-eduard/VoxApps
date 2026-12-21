@@ -7,7 +7,8 @@
 #
 # What is asserted here is the set of contracts that, when broken, break a bot silently:
 #   - every check answers in machine-readable form, and only that, on stdout
-#   - every check always states has_update, including when the network or a submodule is missing
+#   - every check always states has_update as true, false or unknown, including when the network or a
+#     submodule is missing
 #   - the dispatcher routes to the right script and refuses nonsense
 #   - a vendored fork equals upstream + patches, and the check FAILS when it does not
 #
@@ -142,7 +143,7 @@ for name in "${CHECKS[@]}"; do
 
     # An answer is always required. A silent exit reads as "unknown" to the parent and as an empty
     # output to a workflow, which is how a bot retires without anyone noticing.
-    if printf '%s\n' "$out" | grep -qE '^has_update=(true|false)$'; then
+    if printf '%s\n' "$out" | grep -qE '^has_update=(true|false|unknown)$'; then
         ok "$name: states has_update"
     else
         bad "$name: no has_update in report"
@@ -1065,7 +1066,7 @@ for name in ppocr-sdk whisper llama; do
     out=$(env -u GH_TOKEN -u GITHUB_TOKEN -u GITHUB_REPOSITORY \
               -u VULKAN_HEADERS_BASE -u SPIRV_HEADERS_BASE -u SHADERC_BASE \
               ./scripts/vox check "$name" --report 2>/dev/null)
-    if printf '%s\n' "$out" | grep -qE '^has_update=(true|false)$'; then
+    if printf '%s\n' "$out" | grep -qE '^has_update=(true|false|unknown)$'; then
         ok "$name: report contract holds with no ambient environment"
     else
         bad "$name: report breaks when CI's env vars are absent" "$(printf '%s' "$out" | head -2)"
@@ -2193,19 +2194,28 @@ log_blue "── the whisper upgrade offer follows its version check ───�
 # the release tag v1.7.1 upstream, and the cases then tag further commits there, none on a branch.
 #
 # `with_upstream REPO COMMAND...` runs the command with the repository at REPO in place of the GitHub
-# URL the version check asks, and with git kept off the network as above. `tag_upstream TAG` puts an
-# annotated TAG on a new commit upstream and leaves that commit in release. `offer_run REPO [flag]`
-# runs the whisper build that way and leaves its status in rc and the submodule's commit in at;
-# `offer_seen` is the detail line of a case that fails.
+# URLs the whisper, llama and OpenCV version checks ask, and with git kept off the network as above.
+# `tag_upstream TAG` puts an annotated TAG on a new commit upstream and leaves that commit in release.
+# `record_pin COMMIT` commits COMMIT as the pin of the sandbox. `offer_run REPO [flag]` runs the whisper
+# build that way and leaves its status in rc and the submodule's commit in at; `offer_seen` is the
+# detail line of a case that fails.
 with_upstream() {
     local repo=$1
     shift
-    GIT_ALLOW_PROTOCOL="file" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$repo.insteadOf" \
-        GIT_CONFIG_VALUE_0="https://github.com/ggerganov/whisper.cpp.git" "$@"
+    GIT_ALLOW_PROTOCOL="file" GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0="url.$repo.insteadOf" \
+        GIT_CONFIG_VALUE_0="https://github.com/ggerganov/whisper.cpp.git" \
+        GIT_CONFIG_KEY_1="url.$repo.insteadOf" \
+        GIT_CONFIG_VALUE_1="https://github.com/ggml-org/llama.cpp.git" \
+        GIT_CONFIG_KEY_2="url.$repo.insteadOf" \
+        GIT_CONFIG_VALUE_2="https://github.com/opencv/opencv.git" "$@"
 }
 tag_upstream() {
     release=$(git -C "$NATIVE/upstream" commit-tree -m "$1" "HEAD^{tree}") \
         && git -C "$NATIVE/upstream" tag --no-sign -a -m "$1" "$1" "$release"
+}
+record_pin() {
+    git -C "$NATIVE" update-index --cacheinfo "160000,$1,vox-commander/src/main/cpp/whisper.cpp" \
+        && git -C "$NATIVE" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm pin
 }
 offer_run() {
     local repo=$1
@@ -2270,6 +2280,23 @@ else
         fi
     done
 
+    # HEAD then records a commit upstream does not have, and the older one is checked out again. The
+    # version check cannot compare that pin, and it still names the release, which is what the build needs.
+    record_pin 4040404040404040404040404040404040404040 > /dev/null 2>&1
+    git -C "$sources" checkout -q "$pinned"
+    offer_run "$NATIVE/upstream"
+    named=$(grep -c 'release v1\.7\.2 is available' "$NATIVE/out")
+    offer_run "$NATIVE/upstream" --upgrade
+    if [ "$named" -eq 1 ] && [ "$rc" -eq 0 ] && [ "$at" = "$release" ]; then
+        ok "a whisper build whose recorded pin cannot be compared names the newer release and upgrades to it"
+    else
+        bad "a whisper build whose recorded pin cannot be compared does not name the newer release, or upgrade to it" \
+            "named $named times, with --upgrade: $(offer_seen)"
+    fi
+    git -C "$sources" checkout -q "$release"
+    at=$release
+    record_pin "$pinned" > /dev/null 2>&1
+
     # From here on the submodule's remote is gone. The version check still answers for a newer release,
     # and the submodule first holds its tag, so its commit is known and the fetch is what fails.
     checked_out=$at
@@ -2307,6 +2334,380 @@ else
         fi
     done
 fi
+
+log_blue "── a pin at or past the latest release is no update ────────"
+# The OpenCV, whisper and llama version checks, run from a repository of their own that pins the three
+# submodules and holds none of their sources. Their upstream is a repository on this machine:
+#
+#     OLD (a release) ── BETWEEN ── RELEASE (the latest release) ── PAST
+#      └── ASIDE
+#
+# There are two such upstreams with the same commits: the release tags of $VERSIONS/annotated are
+# annotated, those of $VERSIONS/lightweight are not. MISSING is a commit that neither has.
+#
+# `version_fixture` makes all of it, `pin_at COMMIT` pins the three submodules to that commit, or with an
+# empty COMMIT to none, and `version_check NAME UPSTREAM [VARIABLE=VALUE...]` runs one check in report
+# mode, with those variables: its answer goes to out, its status to rc, its stderr to $VERSIONS/err and
+# git's own trace to $VERSIONS/trace. `upstream_commit PARENT` prints a new commit on top of PARENT.
+VERSION_CHECKS=(opencv whisper llama)
+MISSING=4040404040404040404040404040404040404040
+OLD=""; BETWEEN=""; RELEASE=""; PAST=""; ASIDE=""
+scratch VERSIONS
+upstream_commit() {
+    git -C "$VERSIONS/annotated" commit-tree -p "$1" -m "on $1" "HEAD^{tree}"
+}
+version_fixture() {
+    local tag up=$VERSIONS/annotated
+    fixture_repo "$up" source.c || return 1
+    # What GitHub's server grants and git's own leaves off by default.
+    git -C "$up" config uploadpack.allowFilter true || return 1
+    git -C "$up" config uploadpack.allowAnySHA1InWant true || return 1
+    OLD=$(git -C "$up" rev-parse HEAD) || return 1
+    BETWEEN=$(upstream_commit "$OLD") || return 1
+    RELEASE=$(upstream_commit "$BETWEEN") || return 1
+    PAST=$(upstream_commit "$RELEASE") || return 1
+    ASIDE=$(git -C "$up" commit-tree -p "$OLD" -m aside "HEAD^{tree}") || return 1
+    git -C "$up" branch past "$PAST" || return 1
+    git -C "$up" branch aside "$ASIDE" || return 1
+    cp -R "$up" "$VERSIONS/lightweight" || return 1
+    for tag in "5.0.0 $OLD" "5.1.0 $RELEASE" "v1.7.1 $OLD" "v1.7.2 $RELEASE" "b999 $OLD" "b1000 $RELEASE"; do
+        git -C "$up" tag --no-sign -a -m release "${tag% *}" "${tag#* }" || return 1
+        git -C "$VERSIONS/lightweight" tag --no-sign "${tag% *}" "${tag#* }" || return 1
+    done
+
+    mkdir "$VERSIONS/tmp" "$VERSIONS/bin" || return 1
+    fixture_repo "$VERSIONS/repo" file || return 1
+    mkdir -p "$VERSIONS/repo/scripts/lib" || return 1
+    cp "$VOX_ROOT"/scripts/check_{opencv,whisper,llama}_version.sh "$VOX_ROOT/scripts/check_upstream.sh" \
+        "$VERSIONS/repo/scripts/" || return 1
+    cp "$VOX_ROOT"/scripts/lib/*.sh "$VERSIONS/repo/scripts/lib/"
+}
+pin_at() {
+    local path
+    for path in vendor/opencv vox-commander/src/main/cpp/whisper.cpp vox-commander/src/main/cpp/llama.cpp; do
+        if [ -n "$1" ]; then
+            git -C "$VERSIONS/repo" update-index --add --cacheinfo "160000,$1,$path" || return 1
+        else
+            git -C "$VERSIONS/repo" update-index --force-remove -- "$path" || return 1
+        fi
+    done
+    git -C "$VERSIONS/repo" commit -q --allow-empty -m pin
+}
+version_check() {
+    local script="$VERSIONS/repo/scripts/check_$1_version.sh" upstream="$VERSIONS/$2"
+    shift 2
+    rm -f "$VERSIONS/trace"
+    out=$(TMPDIR="$VERSIONS/tmp" GIT_TRACE="$VERSIONS/trace" with_upstream "$upstream" \
+        env "$@" bash "$script" --report < /dev/null 2> "$VERSIONS/err"); rc=$?
+}
+# `version_report NAME PIN HAS_UPDATE` prints the whole report NAME owes for that pin: its keys, their
+# order and their values.
+version_report() {
+    local old latest
+    case "$1" in
+        opencv)  old=5.0.0;  latest=5.1.0 ;;
+        whisper) old=v1.7.1; latest=v1.7.2 ;;
+        llama)   old=b999;   latest=b1000 ;;
+    esac
+    echo "current_sha=$2"
+    if [ "$1" != opencv ]; then
+        case "$2" in
+            "$OLD")     echo "current_tag=$old" ;;
+            "$RELEASE") echo "current_tag=$latest" ;;
+            *)          echo "current_tag=" ;;
+        esac
+    fi
+    echo "latest_tag=$latest"
+    [ "$1" != opencv ] || echo "latest_sha=$RELEASE"
+    echo "has_update=$3"
+}
+# `history_fetches` counts the fetches of the last check that ask for commits alone.
+history_fetches() {
+    grep -cE 'built-in: git (.* )?fetch .*--filter=tree:0 .*--no-tags ' "$VERSIONS/trace"
+}
+
+if ! version_fixture > /dev/null 2>&1; then
+    bad "the upstream with two releases, or the repository that pins it, could not be made"
+else
+    # Each line is a pin, the update it has, the fetches it takes and what it is. A pin that is itself a
+    # release needs no history: the tag list places it.
+    fetch_faults=""
+    while read -r pin update fetches what; do
+        pin_at "${!pin}" > /dev/null 2>&1
+        verdict="is no update"
+        [ "$update" = false ] || verdict="is an update"
+        for name in "${VERSION_CHECKS[@]}"; do
+            wrong=""
+            for kind in annotated lightweight; do
+                version_check "$name" "$kind"
+                if [ "$rc" -ne 0 ] || [ "$out" != "$(version_report "$name" "${!pin}" "$update")" ]; then
+                    wrong="$wrong$kind tags: exit $rc, $(printf '%s' "$out" | tr '\n' ' ')"$'\n'
+                fi
+                [ "$(history_fetches)" = "$fetches" ] \
+                    || fetch_faults="$fetch_faults$name fetched $(history_fetches) times for $what"$'\n'
+            done
+            none_of "$name: a pin at $what $verdict, with annotated tags and with lightweight ones" \
+                "$name: a pin at $what does not get the report it is owed" "$wrong"
+        done
+    done << 'EOF'
+OLD true 0 an older release
+BETWEEN true 1 a commit before the latest release that is no tag
+RELEASE false 0 the latest release
+PAST false 1 a commit past the latest release
+ASIDE true 1 a commit on a line without the latest release
+EOF
+    none_of "an upstream check fetches commits alone, once, for a pin that is no release tag and for no other" \
+        "an upstream check fetches the wrong history, or fetches it for the wrong pins" "$fetch_faults"
+
+    # The history goes into a directory of its own under TMPDIR, which is gone when the check ends. The
+    # repository the check runs in has the files it had.
+    pin_at "$PAST" > /dev/null 2>&1
+    files=$(find "$VERSIONS/repo" | LC_ALL=C sort | cksum)
+    version_check opencv annotated
+    if [ "$(history_fetches)" = 1 ] && [ -z "$(ls -A "$VERSIONS/tmp")" ] \
+            && [ "$(find "$VERSIONS/repo" | LC_ALL=C sort | cksum)" = "$files" ]; then
+        ok "a comparison with upstream leaves no scratch repository, and no file in this one"
+    else
+        bad "a comparison with upstream leaves files behind, or was not made" \
+            "history fetches: $(history_fetches), left in TMPDIR: $(ls -A "$VERSIONS/tmp")"
+    fi
+
+    # So too for a caller whose environment names a repository of its own, as a git hook's does: the
+    # check reads the pin there, and the history stays out of it. A variable at a time, then all four.
+    own="$VERSIONS/repo/.git"
+    leaks=""
+    for vars in "GIT_DIR=$own" "GIT_WORK_TREE=$VERSIONS/repo" "GIT_OBJECT_DIRECTORY=$own/objects" \
+            "GIT_COMMON_DIR=$own" all; do
+        files=$(find "$VERSIONS/repo" | LC_ALL=C sort | cksum)
+        if [ "$vars" = all ]; then
+            version_check opencv annotated "GIT_DIR=$own" "GIT_WORK_TREE=$VERSIONS/repo" \
+                "GIT_OBJECT_DIRECTORY=$own/objects" "GIT_COMMON_DIR=$own"
+        else
+            version_check opencv annotated "$vars"
+        fi
+        what=""
+        [ "$out" = "$(version_report opencv "$PAST" false)" ] || what="reported ${out##*$'\n'}"
+        [ "$(find "$VERSIONS/repo" | LC_ALL=C sort | cksum)" = "$files" ] || what="$what, wrote to it"
+        [ -z "$what" ] || leaks="$leaks${vars%%=*}: $what"$'\n'
+    done
+    none_of "a git environment that names the caller's repository changes no answer, and nothing is written there" \
+        "a git environment that names the caller's repository changes the answer, or the history is written there" \
+        "$leaks"
+
+    # The same when a signal ends it, sent to the whole process group while git fetches, as a terminal
+    # sends an interrupt. The check runs in a session of its own, so the signal ends nothing else. The
+    # stub git, with STUB_SIGNAL set, notes the scratch directory that is there at a fetch and sends that
+    # signal; with STUB_NO_ANSWER set, it fails a merge-base as git does for a commit it does not have. It
+    # hands every other command to the real git. The part of the check that holds the directory can
+    # outlast the check itself by the time it takes to remove it.
+    cat > "$VERSIONS/bin/git" << EOF
+#!/bin/bash
+for a in "\$@"; do
+    case "\$a" in
+        fetch)
+            [ -n "\${STUB_SIGNAL:-}" ] || break
+            ls -A "$VERSIONS/tmp" > "$VERSIONS/during"
+            kill -s "\$STUB_SIGNAL" 0
+            sleep 5 ;;
+        merge-base) [ -z "\${STUB_NO_ANSWER:-}" ] || exit 128 ;;
+    esac
+done
+exec "$REAL_GIT" "\$@"
+EOF
+    chmod +x "$VERSIONS/bin/git"
+    for signal in INT TERM HUP; do
+        what="a SIG$signal while upstream's history is fetched ends the check and leaves no scratch repository"
+        if ! bash -c 'trap "exit 0" "$0"; kill -s "$0" $$; exit 1' "$signal"; then
+            skip "$what" "SIG$signal is ignored in this run"
+            continue
+        fi
+        rm -f "$VERSIONS/during"
+        out=$(TMPDIR="$VERSIONS/tmp" STUB_SIGNAL=$signal PATH="$VERSIONS/bin:$PATH" \
+            with_upstream "$VERSIONS/annotated" \
+            python3 -c 'import os, sys; os.setsid(); os.execvp("bash", ["bash"] + sys.argv[1:])' \
+            "$VERSIONS/repo/scripts/check_opencv_version.sh" --report 2> /dev/null); rc=$?
+        tries=0
+        while [ -n "$(ls -A "$VERSIONS/tmp")" ] && [ "$tries" -lt 50 ]; do
+            sleep 0.1
+            tries=$((tries + 1))
+        done
+        if [ "$rc" -eq $((128 + $(kill -l "$signal"))) ] && [ -s "$VERSIONS/during" ] \
+                && [ -z "$(ls -A "$VERSIONS/tmp")" ] && ! grep -q '^has_update=' <<< "$out"; then
+            ok "$what"
+        else
+            bad "a SIG$signal while upstream's history is fetched does not end the check, or leaves its scratch repository" \
+                "exit $rc, there during the fetch: $(cat "$VERSIONS/during" 2> /dev/null), left: $(ls -A "$VERSIONS/tmp"), reported: $(printf '%s' "$out" | tr '\n' ' ')"
+            rm -rf "$VERSIONS"/tmp/*
+        fi
+    done
+
+    # A pin that upstream does not have cannot be placed, and neither can one that git fails to compare,
+    # which the stub git stands in for, or one that HEAD does not record, for which nothing is fetched. The
+    # report then has its usual keys, the latest release among them, and has_update=unknown. An upstream
+    # that is not reached has no latest release to report, and is no update.
+    left=""
+    for name in "${VERSION_CHECKS[@]}"; do
+        wrong=""
+        for unknown in missing uncompared unrecorded unreached; do
+            pin=$PAST; upstream=annotated; no_answer=""; fetches=1
+            case "$unknown" in
+                missing)    pin=$MISSING ;;
+                uncompared) no_answer=yes ;;
+                unrecorded) pin=""; fetches=0 ;;
+                unreached)  upstream=gone; fetches=0 ;;
+            esac
+            pin_at "$pin" > /dev/null 2>&1
+            want=$(version_report "$name" "$pin" unknown)
+            says="Could not compare the pin"
+            if [ "$unknown" = unreached ]; then
+                want="current_sha=$pin"$'\n'"has_update=false"
+                says="Could not reach upstream"
+            fi
+            PATH="$VERSIONS/bin:$PATH" STUB_NO_ANSWER=$no_answer version_check "$name" "$upstream"
+            [ "$rc" -eq 0 ] && [ "$out" = "$want" ] && grep -q "$says" "$VERSIONS/err" \
+                && [ "$(history_fetches)" = "$fetches" ] \
+                || wrong="$wrong$unknown: exit $rc, $(printf '%s' "$out" | tr '\n' ' ')"$'\n'
+            [ -z "$(ls -A "$VERSIONS/tmp")" ] || left="$left$name, $unknown"$'\n'
+            rm -rf "$VERSIONS"/tmp/*
+        done
+        none_of "$name: a pin that cannot be compared is unknown beside the latest release, an upstream not reached has none" \
+            "$name: a pin that cannot be compared, or an upstream that is not reached, is not reported as such" "$wrong"
+    done
+    none_of "a comparison that gets no answer leaves no scratch repository" \
+        "a comparison that gets no answer leaves its scratch repository" "$left"
+    pin_at "$MISSING" > /dev/null 2>&1
+    out=$(TMPDIR="$VERSIONS/tmp" with_upstream "$VERSIONS/annotated" \
+        bash "$VERSIONS/repo/scripts/check_upstream.sh" "${VERSION_CHECKS[@]}" 2>&1)
+    if grep -q "Could not determine: opencv whisper llama" <<< "$out" \
+            && ! grep -qE 'UPDATE|up to date' <<< "$out"; then
+        ok "vox check: pins that cannot be compared are listed as could not determine"
+    else
+        bad "vox check: a pin that cannot be compared reads as an update or as up to date" \
+            "$(grep -E -m1 'UPDATE|up to date' <<< "$out")"
+    fi
+
+    # What a person reads, without --report, goes with that answer.
+    for name in "${VERSION_CHECKS[@]}"; do
+        wrong=""
+        for pin in OLD RELEASE MISSING; do
+            pin_at "${!pin}" > /dev/null 2>&1
+            out=$(TMPDIR="$VERSIONS/tmp" with_upstream "$VERSIONS/annotated" \
+                bash "$VERSIONS/repo/scripts/check_${name}_version.sh" 2>&1)
+            says=$(grep -oE 'UPDATE AVAILABLE|To update:|is up to date|Could not compare' <<< "$out" | tr '\n' ' ')
+            case "$pin: $says" in
+                "OLD: UPDATE AVAILABLE To update: " | "RELEASE: is up to date " | "MISSING: Could not compare ") ;;
+                *) wrong="$wrong$pin: $says"$'\n' ;;
+            esac
+        done
+        none_of "$name: a person is told of an update, of none, or that the pin could not be compared" \
+            "$name: a person is told something else than what the report says" "$wrong"
+    done
+fi
+
+# Every version check finds the two files it sources beside itself in the same way, which holds however
+# the script is started. `source_faults FILE...` prints what one of the files does otherwise.
+source_faults() {
+    local file lib
+    for file in "$@"; do
+        for lib in common upstream_report; do
+            # shellcheck disable=SC2016 # the line as the script has it, not expanded here
+            [ "$(grep -E "^[[:space:]]*(source|\.) .*/$lib\.sh" "$file")" \
+                    = 'source "$(dirname "${BASH_SOURCE[0]}")/lib/'"$lib.sh\"" ] \
+                || echo "$(basename "$file") does not source $lib.sh once by BASH_SOURCE"
+        done
+    done
+}
+none_of "every version check sources common.sh and upstream_report.sh by the same form" \
+    "a version check sources a shared file by a form of its own" \
+    "$(source_faults scripts/check_*_version.sh)"
+# shellcheck disable=SC2016 # sed gets the two $ as they are
+finds source_faults scripts/check_opencv_version.sh "a shared file sourced by the name the script was started with" \
+    "does not source upstream_report.sh once by BASH_SOURCE" \
+    -e '/upstream_report\.sh"/s/\$\{BASH_SOURCE\[0\]\}/$0/'
+
+log_blue "── vox check runs the checks it is asked for ───────────────"
+# The parent of the version checks, run from a directory where each of them is a stand-in: it adds its
+# name to the file ran and reports itself as up to date, or, when STUB_FAILS holds NAME=STATUS for it,
+# prints nothing and exits with that status. `asked_for ARGUMENT...` runs the parent through a copy of
+# the dispatcher, with its output in out and its status in rc; `reports NAME...` prints the reports of
+# those checks, one after the other.
+scratch ASKED
+mkdir -p "$ASKED/scripts/lib"
+cp scripts/vox scripts/check_upstream.sh "$ASKED/scripts/"
+cp scripts/lib/*.sh "$ASKED/scripts/lib/"
+for script in scripts/check_*_version.sh; do
+    cat > "$ASKED/$script" << 'EOF'
+#!/bin/bash
+name=$(basename "$0" _version.sh)
+name=${name#check_}
+echo "$name" >> "$(dirname "$0")/../ran"
+for fails in ${STUB_FAILS:-}; do
+    [ "$name" != "${fails%=*}" ] || exit "${fails#*=}"
+done
+printf 'current=%s\nlatest=%s\nhas_update=false\n' "$name" "$name"
+EOF
+done
+asked_for() {
+    rm -f "$ASKED/ran"
+    out=$(bash "$ASKED/scripts/vox" check "$@" 2>&1); rc=$?
+}
+reports() {
+    local name
+    for name in "$@"; do
+        printf 'current=%s\nlatest=%s\nhas_update=false\n' "$name" "$name"
+    done
+}
+asked_seen() { printf 'exit %s, printed: %s' "$rc" "$(printf '%s' "$out" | tr '\n' ' ')"; }
+
+asked_for llama vosk opencv --report
+if [ "$rc" -eq 0 ] && [ "$out" = "$(reports llama vosk opencv)" ]; then
+    ok "vox check --report: several names are reported in the order they are given"
+else
+    bad "vox check --report: several names are not reported in the order they are given" "$(asked_seen)"
+fi
+asked_for vosk opencv vosk --report
+if [ "$rc" -eq 0 ] && [ "$out" = "$(reports vosk opencv vosk)" ]; then
+    ok "vox check --report: a name given twice is reported twice, each in its place"
+else
+    bad "vox check --report: a name given twice is not reported in both places" "$(asked_seen)"
+fi
+for mode in "" " --report"; do
+    # shellcheck disable=SC2086 # no argument at all for the empty mode
+    asked_for vosk nonsense opencv $mode
+    if [ "$rc" -eq 1 ] && grep -q 'Unknown check: nonsense' <<< "$out" && [ ! -e "$ASKED/ran" ]; then
+        ok "vox check$mode: an unknown name among several stops it before any check runs"
+    else
+        bad "vox check$mode: an unknown name among several does not stop it before a check runs" \
+            "$(asked_seen), ran: $(tr '\n' ' ' < "$ASKED/ran" 2> /dev/null)"
+    fi
+done
+# Two of three checks fail, each with a status of its own. The one between them is reported all the same.
+STUB_FAILS="opencv=3 llama=4" asked_for opencv vosk llama --report
+several=$(asked_seen)
+last=no
+[ "$rc" -ne 4 ] || [ "$out" != "$(reports vosk)" ] || last=yes
+STUB_FAILS="opencv=3" asked_for opencv --report
+if [ "$last" = yes ] && [ "$rc" -eq 3 ] && [ -z "$out" ]; then
+    ok "vox check --report: the exit status is that of the last check that failed, and the others are reported"
+else
+    bad "vox check --report: the exit status is not that of the last check that failed, or a failure ends the run" \
+        "two of three fail: $several; one alone: $(asked_seen)"
+fi
+
+# `failed_faults FILE` runs FILE as the parent with one check of two failing, and prints the list of
+# failed checks when it is not that one, named once.
+failed_faults() {
+    local listed='Could not determine: ([a-z -]*)'
+    cp "$1" "$ASKED/scripts/check_upstream.sh"
+    STUB_FAILS="vosk=3" asked_for vosk opencv
+    [[ "$out" =~ $listed ]]
+    [ "${BASH_REMATCH[1]:-}" = vosk ] || echo "could not determine: ${BASH_REMATCH[1]:-no check}"
+}
+none_of "vox check: a check that fails with no report is named once" \
+    "vox check: a check that fails with no report is not named once" "$(failed_faults scripts/check_upstream.sh)"
+# shellcheck disable=SC2016 # sed gets the $ as it is
+finds failed_faults scripts/check_upstream.sh "a second place that lists a failed check" \
+    "could not determine: vosk vosk" -e 's/\|\| OUT=""$/|| FAILED+=("$NAME")/'
 
 log_blue "── a runtime publish needs its pin inputs committed ────────"
 # The release tag comes from the index and the libraries from the working tree, so a publish goes

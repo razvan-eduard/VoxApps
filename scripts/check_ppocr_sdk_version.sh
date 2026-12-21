@@ -6,7 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # --report: key=value on stdout for sync-ppocr-sdk.yml, human logging on stderr.
 # shellcheck source=scripts/lib/upstream_report.sh
-source "$(dirname "$0")/lib/upstream_report.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
 
 # Must match STALENESS_FLOOR_DAYS in .github/workflows/sync-ppocr-sdk.yml. This is the only upstream
 # followed by default branch rather than by tag, so nobody upstream decides a commit is ready — the

@@ -6,7 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # --report: key=value on stdout for sync-vosk.yml, human logging on stderr. See the header there.
 # shellcheck source=scripts/lib/upstream_report.sh
-source "$(dirname "$0")/lib/upstream_report.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOML_FILE="$PROJECT_ROOT/gradle/libs.versions.toml"

@@ -795,8 +795,8 @@ build:
 
 - every check emits `key=value` on stdout and nothing else — a stray banner goes into
   `$GITHUB_OUTPUT` and fails the step with `Invalid format`
-- every check always states `has_update`, including offline or with a submodule missing — answering
-  nothing is how a bot retires unnoticed
+- every check always states `has_update` as `true`, `false` or `unknown`, including offline or with a
+  submodule missing — answering nothing is how a bot retires unnoticed
 - the dispatcher routes, and rejects nonsense
 - each vendored fork equals upstream + patches, **and the verifier fails when it does not** —
   asserted by planting an unrecorded edit and restoring it
