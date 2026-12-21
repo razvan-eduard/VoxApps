@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.application)
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.cyclonedx)
@@ -10,7 +11,6 @@ android {
     // owns the AGP namespace "com.voxapps.calendar"; reusing it here would generate a duplicate
     // com.voxapps.calendar.R class at dex-merge time.
     namespace = "com.voxapps.calendarapp"
-    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.voxapps.calendar"

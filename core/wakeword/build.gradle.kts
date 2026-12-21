@@ -1,12 +1,12 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
 }
 
 // Local fork of xyz.rementia:openwakeword (Apache 2.0), vendored + patched — see NOTICE.
 // Kept as a plain android-library (no Compose): this module is pure detection logic.
 android {
     namespace = "com.rementia.openwakeword.lib"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
@@ -20,7 +20,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            kotlin.srcDirs("src/main/kotlin")
+            kotlin.directories += "src/main/kotlin"
         }
     }
 }

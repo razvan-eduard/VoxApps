@@ -1,10 +1,10 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
 }
 
 android {
     namespace = "com.paddle.ocr"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
@@ -30,8 +30,8 @@ android {
     // lib under opencv/libs/, the Java bindings source under opencv/java/.
     sourceSets {
         named("main") {
-            jniLibs.srcDirs("opencv/libs")
-            java.srcDirs("opencv/java")
+            jniLibs.directories += "opencv/libs"
+            java.directories += "opencv/java"
         }
     }
 }

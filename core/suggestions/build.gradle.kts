@@ -1,12 +1,12 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
 
 android {
     namespace = "com.voxapps.suggestions"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29

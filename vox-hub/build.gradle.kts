@@ -1,12 +1,12 @@
 plugins {
     alias(libs.plugins.android.application)
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.cyclonedx)
 }
 
 android {
     namespace = "com.voxapps.hub"
-    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.voxapps.hub"

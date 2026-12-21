@@ -1,5 +1,5 @@
 plugins {
-    id("org.jetbrains.kotlin.jvm")
+    alias(libs.plugins.kotlin.jvm)
 }
 
 kotlin {
@@ -8,5 +8,5 @@ kotlin {
 
 dependencies {
     implementation(project(":core:schema-annotations"))
-    implementation("com.google.devtools.ksp:symbol-processing-api:2.3.12")
+    implementation(libs.ksp.symbol.processing.api)
 }

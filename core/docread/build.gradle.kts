@@ -1,10 +1,10 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
 }
 
 android {
     namespace = "com.voxapps.docread"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29

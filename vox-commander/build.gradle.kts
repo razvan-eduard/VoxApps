@@ -3,6 +3,7 @@ import java.security.MessageDigest
 
 plugins {
     alias(libs.plugins.android.application)
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.cyclonedx)
@@ -97,11 +98,6 @@ val onnxRuntimeArtifact = "sherpa-onnx"
 
 android {
     namespace = "com.voxapps.commander"
-    compileSdk {
-        version = release(37) {
-            minorApiLevel = 1
-        }
-    }
 
     defaultConfig {
         applicationId = "com.voxapps.commander"

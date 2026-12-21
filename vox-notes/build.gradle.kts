@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.application)
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.cyclonedx)
@@ -7,7 +8,6 @@ plugins {
 
 android {
     namespace = "com.voxapps.notes"
-    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.voxapps.notes"

@@ -2,6 +2,7 @@ import java.security.MessageDigest
 
 plugins {
     alias(libs.plugins.android.application)
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.cyclonedx)
 }
@@ -45,7 +46,6 @@ val dlcLibs = listOf(
 
 android {
     namespace = "com.voxapps.vision"
-    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.voxapps.vision"

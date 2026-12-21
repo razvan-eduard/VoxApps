@@ -1,11 +1,11 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
     alias(libs.plugins.ksp)
 }
 
 android {
     namespace = "com.voxapps.fieldmemory"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
