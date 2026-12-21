@@ -40,7 +40,7 @@ if [ ! -f "$LLAMA_DIR/CMakeLists.txt" ]; then
     log_blue "🔄 Missing llama.cpp sources. Initializing submodule..."
     # -C "$PROJECT_ROOT": the pathspec is relative to the repo root and Gradle runs this script
     # from the module directory (same trap check_whisper.sh documents).
-    git -C "$PROJECT_ROOT" submodule update --init --recursive "vox-commander/src/main/cpp/llama.cpp"
+    git -C "$PROJECT_ROOT" submodule update --init "vox-commander/src/main/cpp/llama.cpp"
 fi
 
 cd "$LLAMA_DIR" || exit 1

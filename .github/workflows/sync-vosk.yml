@@ -44,7 +44,7 @@ jobs:
         with:
           # Persisted for the branch push, so it is pushed by whoever opens the PR below.
           token: ${{ secrets.README_PUSH_TOKEN }}
-          submodules: recursive
+          submodules: false
           fetch-depth: 0
 
       # Detection lives in scripts/check_vosk_version.sh — the same script a person runs, answering in
@@ -89,7 +89,7 @@ jobs:
         if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       - name: Bump version in libs.versions.toml
         if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'

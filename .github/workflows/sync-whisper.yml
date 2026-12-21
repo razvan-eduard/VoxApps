@@ -33,12 +33,12 @@ jobs:
   check-and-open-pr:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout (with submodules)
+      - name: Checkout (without submodules — the ones the build needs are fetched explicitly below)
         uses: actions/checkout@v7
         with:
           # Persisted for the branch push, so it is pushed by whoever opens the PR below.
           token: ${{ secrets.README_PUSH_TOKEN }}
-          submodules: recursive
+          submodules: false
           fetch-depth: 0
 
       # Detection lives in scripts/check_whisper_version.sh — the same script a person runs, answering in
@@ -80,7 +80,7 @@ jobs:
         if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       - name: Install NDK and CMake
         if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
@@ -90,13 +90,14 @@ jobs:
           NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml | sed 's/.*"\(.*\)".*/\1/')
           sdkmanager --install "ndk;${NDK_VERSION}" "cmake;3.22.1"
 
-
-      - name: Check out the OpenCL build inputs
+      # What `assembleDebug` compiles from: preBuild builds both native engines, each from its own
+      # submodule, and both take the OpenCL headers from the third. The import library is an in-repo
+      # dlopen shim, and kernel embedding needs only python3, which the runner already has.
+      - name: Check out the submodules this job builds
+        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: |
-          # The OpenCL headers are a pinned submodule (the import library is an in-repo dlopen
-          # shim); kernel
-          # embedding needs only python3, which the runner already has.
-          git submodule update --init vendor/OpenCL-Headers
+          git submodule update --init vendor/OpenCL-Headers \
+            vox-commander/src/main/cpp/whisper.cpp vox-commander/src/main/cpp/llama.cpp
 
       - name: Bump submodule to latest tag
         if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
@@ -106,6 +107,7 @@ jobs:
           BRANCH="chore/sync-whisper-$LATEST_TAG"
           git checkout -b "$BRANCH"
           cd vox-commander/src/main/cpp/whisper.cpp
+          git fetch --tags --quiet
           git checkout "$LATEST_TAG"
           cd -
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"

@@ -41,13 +41,18 @@ jobs:
   check-and-open-pr:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout (with submodules)
+      - name: Checkout (without submodules — the upstream source is fetched explicitly below)
         uses: actions/checkout@v7
         with:
           # Persisted for the branch push, so it is pushed by whoever opens the PR below.
           token: ${{ secrets.README_PUSH_TOKEN }}
-          submodules: recursive
+          submodules: false
           fetch-depth: 0
+
+      # Ahead of the version check, which reads the pinned tag and commit from the submodule's own
+      # checkout and reports no update where there is none.
+      - name: Check out the upstream source
+        run: git submodule update --init vendor/openwakeword-android-kt
 
       # Detection lives in scripts/check_openwakeword_version.sh — the same script a person runs, answering in
       # --report mode with the keys used below. This step used to be that script's logic
@@ -140,7 +145,7 @@ jobs:
         if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       - name: Grant execute permission for gradlew
         if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'

@@ -490,6 +490,246 @@ else
     bad "the sync loops saw $SYNC_WF_COUNT workflows, expected 7 — coverage shrank silently"
 fi
 
+log_blue "── the sync workflows check out what they build ────────────"
+# A sync inits the submodules its own job reads, each once, and no other: the clone of a repository
+# the job does not build can fail the run, and a recursive fetch goes on into the submodules of a
+# submodule. The order is checked for two steps that read a submodule: the checkout of its newest
+# tag and the openWakeWord version check.
+#
+# `uncommented FILE` prints a workflow without its comments, so a line that is commented out counts
+# neither for a check nor against it.
+#
+# `sync_calls FILE` prints what a workflow does with submodules, one call a line, in the order of the
+# file. It joins a command that a backslash continues, follows `cd` and `git -C` inside a `run:`
+# block, and reads a git call behind any other words, as in `until timeout 9 git ...`. DIR is a path
+# from the repository root:
+#     recursive           a fetch that goes into nested submodules, by the checkout action or by git
+#     init DIR [shallow]  an init of the submodule at DIR, or a clone into DIR, `shallow` with a
+#                         --depth, which leaves out the tags; the DIR `*` is every submodule
+#     tags DIR            a fetch of the tags of the repository at DIR
+#     newest DIR          a checkout there of the newest upstream tag
+#     check NAME          a run of `vox check NAME`
+uncommented() { sed -E 's/(^|[[:space:]])#.*$//' "$1"; }
+sync_calls() {
+    uncommented "$1" | awk '
+        function under(dir, path) {
+            if (path == "$GITHUB_WORKSPACE") return ""
+            return dir == "" ? path : dir "/" path
+        }
+        function call(text,    w, n, i, k, dir, verb, args, init, shallow) {
+            gsub(/["\047)]/, "", text)
+            n = split(text, w, " ")
+            if (w[1] == "cd") {
+                dir = w[2] == "-" ? last : under(cwd, w[2])
+                last = cwd
+                cwd = dir
+            }
+            for (i = 1; i <= n && w[i] !~ /(^|[(])git$/; i++)
+                if (w[i] ~ /vox$/ && w[i + 1] == "check") print "check " w[i + 2]
+            dir = cwd
+            for (i++; w[i] ~ /^-/; i++) {
+                if (w[i] == "-C") dir = under(dir, w[++i])
+                else if (w[i] == "-c") i++
+            }
+            verb = w[i++]
+            if (verb !~ /^(submodule|clone|fetch|checkout)$/) return
+            if (verb == "submodule") i++
+            for (; i <= n; i++) {
+                if (w[i] ~ /^--recurs/) print "recursive"
+                else if (w[i] == "--init") init = 1
+                else if (w[i] == "--tags") print "tags " dir
+                else if (w[i] ~ /^--depth/) shallow = " shallow"
+                else if (w[i] !~ /^(-|[0-9]+$)/) args[++k] = w[i]
+            }
+            if (verb == "checkout" && args[k] ~ /LATEST_TAG/) print "newest " dir
+            if (verb == "clone") print "init " under(dir, args[k]) shallow
+            if (init && !k) print "init *" shallow
+            if (init) for (i = 1; i <= k; i++) print "init " under(dir, args[i]) shallow
+        }
+        /^[ \t]*submodules:/ {
+            if ($2 == "recursive") print "recursive"
+            if ($2 != "false") print "init *"
+            next
+        }
+        {
+            text = text $0
+            if (sub(/\\$/, " ", text)) next
+            if (sub(/^[ \t]*(- )?run:/, "", text)) cwd = last = ""
+            n = split(text, part, /&&|[;|]/)
+            text = ""
+            for (p = 1; p <= n; p++) call(part[p])
+        }'
+}
+
+# `sync_builds NAME` prints the submodules the job of a sync reads, sorted, and fails for a sync that
+# has no entry here. The whisper and llama jobs assemble Commander, which compiles both engines.
+sync_builds() {
+    local cpp=vox-commander/src/main/cpp
+    case "$1" in
+        sync-whisper|sync-llama) echo "vendor/OpenCL-Headers $cpp/llama.cpp $cpp/whisper.cpp" ;;
+        sync-openwakeword) echo "vendor/openwakeword-android-kt" ;;
+        sync-opencv) echo "vendor/opencv" ;;
+        sync-ppocr-sdk) echo "vendor/opencv vendor/paddleocr-upstream" ;;
+        sync-vosk|sync-newpipe-extractor) echo "" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Each check takes workflow files and prints one line for each fault it finds, so none for a file
+# that is as it should be.
+recursion_faults() {
+    local wf
+    for wf in "$@"; do
+        if [ "$(sync_calls "$wf" | grep -cx recursive)" -gt 0 ]; then
+            echo "$(basename "$wf" .yml) goes into nested submodules"
+        fi
+    done
+}
+init_faults() {
+    local wf name want got
+    for wf in "$@"; do
+        name=$(basename "$wf" .yml)
+        if ! want=$(sync_builds "$name"); then
+            echo "$name has no entry in sync_builds"
+            continue
+        fi
+        got=$(sync_calls "$wf" | awk '$1 == "init" { print $2 }' | LC_ALL=C sort | tr '\n' ' ')
+        [ "${got% }" = "$want" ] || echo "$name inits: ${got:-nothing }- its job builds: ${want:-nothing}"
+    done
+}
+# The newest tag of a submodule is there to check out once the submodule is inited and its tags are
+# fetched. The openWakeWord version check names the submodule's checkout by its tag, so it needs the
+# tags of a full init, or a fetch of them after a shallow one. The whisper, llama and OpenCV checks
+# read the gitlink alone.
+order_faults() {
+    local wf
+    for wf in "$@"; do
+        sync_calls "$wf" | awk -v name="$(basename "$wf" .yml)" '
+            BEGIN { oww = "vendor/openwakeword-android-kt" }
+            function has(set, dir) { return (dir in set) || ("*" in set) }
+            $1 == "init" { init[$2]; if ($3 != "shallow") full[$2] }
+            $1 == "tags" && has(init, $2) { tagged[$2] }
+            $1 == "check" && $2 == "openwakeword" && !has(full, oww) && !(oww in tagged) {
+                print name " runs the " $2 " check before the submodule it reads has its tags"
+            }
+            $1 == "newest" { bumps++ }
+            $1 == "newest" && !($2 in tagged) {
+                print name " checks out the newest tag of " $2 " without fetching its tags first"
+            }
+            END { if (!bumps) print name " checks out no newest tag in a submodule" }'
+    done
+}
+# The setup action takes the licence input under one name, and only warns about an input it does not
+# define. LICENCE_WORKFLOWS lists the workflows held to that name.
+LICENCE_WORKFLOWS=(.github/workflows/sync-*.yml)
+licence_faults() {
+    local wf text
+    for wf in "$@"; do
+        text=$(uncommented "$wf")
+        case "$text" in *accept-android-licenses*)
+            echo "$(basename "$wf" .yml) names accept-android-licenses, which the setup action does not define" ;;
+        esac
+        case "$text" in *"accept-android-sdk-licenses: true"*) ;; *)
+            echo "$(basename "$wf" .yml) does not pass accept-android-sdk-licenses: true" ;;
+        esac
+    done
+}
+
+# `none_of OK BAD FAULTS` is the verdict on real workflows, FAULTS being what a check printed for them.
+none_of() {
+    if [ -z "$3" ]; then ok "$1"; else bad "$2" "$(printf '%s' "$3" | tr '\n' ';')"; fi
+}
+none_of "no sync fetches submodules recursively" "a sync fetches submodules recursively" \
+    "$(recursion_faults .github/workflows/sync-*.yml)"
+for wf in .github/workflows/sync-*.yml; do
+    name=$(basename "$wf" .yml)
+    builds=$(sync_builds "$name")
+    none_of "$name: inits what its job builds and no other: ${builds:-no submodule}" \
+        "$name: does not init exactly what its job builds" "$(init_faults "$wf")"
+done
+for name in whisper llama opencv openwakeword; do
+    none_of "sync-$name: inits the submodule and fetches its tags before it checks out the newest" \
+        "sync-$name: a step reads a submodule that is not ready for it" \
+        "$(order_faults ".github/workflows/sync-$name.yml")"
+done
+none_of "${#LICENCE_WORKFLOWS[@]} workflows pass the licence input under the name the setup action defines" \
+    "a workflow passes the licence input under another name" \
+    "$(licence_faults "${LICENCE_WORKFLOWS[@]}")"
+
+# Each check has to find a fault planted in a scratch copy of a real sync. `finds CHECK SYNC FAULT
+# SAYS SED-ARGUMENT...` makes the copy with sed and wants a line that holds SAYS.
+scratch SYNCS
+finds() {
+    local check=$1 sync=".github/workflows/$2.yml" copy="$SYNCS/$2.yml" fault=$3 says=$4 faults
+    shift 4
+    sed -E "$@" "$sync" > "$copy"
+    faults=$("$check" "$copy")
+    if cmp -s "$sync" "$copy"; then
+        bad "$fault could not be planted in a sync: the check is untested"
+    elif [[ "$faults" == *"$says"* ]]; then
+        ok "$fault in a sync is found"
+    else
+        bad "$fault in a sync is NOT found (the check proves nothing)" "$faults"
+    fi
+}
+finds recursion_faults sync-vosk "a planted submodules: recursive" "goes into nested submodules" \
+    -e 's/submodules: false/submodules: recursive/'
+finds recursion_faults sync-opencv "a planted git submodule update --recursive" "goes into nested submodules" \
+    -e 's/submodule update --init/submodule update --init --recursive/'
+finds init_faults sync-newpipe-extractor "an init of every submodule" "inits: * " \
+    -e 's/submodules: false/submodules: true/'
+finds init_faults sync-vosk "an init of a submodule the job does not build" "inits: vendor/makeacopy-upstream " \
+    -e 's|run: chmod .*|run: git submodule update --init vendor/makeacopy-upstream|'
+finds init_faults sync-vosk "an init of every submodule behind other words" "inits: * " \
+    -e 's|run: chmod .*|run: until X=0 timeout 9 git -c a=b -C . submodule update --init; do sleep 9; done|'
+finds init_faults sync-openwakeword "a commented-out init of the submodule the job builds" "inits: nothing " \
+    -e 's/run: git submodule/# &/'
+finds init_faults sync-llama "a missing init of one of the submodules the job builds" \
+    "inits: vendor/OpenCL-Headers vox-commander/src/main/cpp/llama.cpp - " \
+    -e 's|vox-commander/src/main/cpp/whisper\.cpp ||'
+for name in whisper llama; do
+    finds order_faults "sync-$name" "a commented-out fetch of the $name tags" \
+        "newest tag of vox-commander/src/main/cpp/$name.cpp without fetching" \
+        -e 's/git fetch --tags/# &/'
+done
+finds order_faults sync-openwakeword "a version check ahead of the init it needs" "check before the submodule" \
+    -e 's/run: git submodule .*/run: planted/' \
+    -e 's|run: \./scripts/vox check .*|run: git submodule update --init vendor/openwakeword-android-kt|' \
+    -e 's|run: planted|run: ./scripts/vox check openwakeword --report|'
+finds order_faults sync-openwakeword "a version check after a shallow init" "check before the submodule" \
+    -e 's/submodule update --init/submodule update --init --depth 1/'
+finds licence_faults sync-ppocr-sdk "the licence input under its old name" "names accept-android-licenses" \
+    -e 's/accept-android-sdk-licenses/accept-android-licenses/'
+finds licence_faults sync-opencv "a commented-out licence input" "does not pass accept-android-sdk-licenses" \
+    -e 's/accept-android-sdk-licenses/# &/'
+
+cp .github/workflows/sync-vosk.yml "$SYNCS/sync-planted.yml"
+if [[ "$(init_faults "$SYNCS/sync-planted.yml")" == *"no entry"* ]]; then
+    ok "a sync that the expected list does not name is found"
+else
+    bad "a sync that the expected list does not name passes unseen"
+fi
+
+# The same faults, each on a line that is commented out, in a sync that has none.
+cp .github/workflows/sync-whisper.yml "$SYNCS/sync-whisper.yml"
+cat >> "$SYNCS/sync-whisper.yml" <<'EOF'
+      # - uses: actions/checkout@v7
+      #   with:
+      #     submodules: recursive
+      #     accept-android-licenses: true
+      - run: |
+          # git submodule update --init --recursive vendor/makeacopy-upstream
+          true # git submodule update --init vendor/opencv
+EOF
+faults=$(for check in recursion_faults init_faults order_faults licence_faults; do
+             "$check" "$SYNCS/sync-whisper.yml"
+         done)
+if [ -z "$faults" ]; then
+    ok "a commented-out line trips none of these checks"
+else
+    bad "a commented-out line trips one of these checks" "$(printf '%s' "$faults" | tr '\n' ';')"
+fi
+
 log_blue "── the release workflows do the same things ────────────────"
 # Six workflows publish with the same stakes, and each gate exists only in the file it was pasted
 # into. A gate present in five of six is invisible from inside any one of them: the sixth simply
@@ -1764,6 +2004,73 @@ for var in ANDROID_NDK_HOME ANDROID_NDK_ROOT; do
     fi
 done
 
+log_blue "── a native build inits its own submodule ──────────────────"
+# A checkout that has not initialised the engine's submodule, built with the real git: the sandbox is
+# a repository whose index holds the gitlink over an empty directory. The upstream of that gitlink is
+# a repository beside it with a submodule of its own, `nested`. The build inits the engine's sources
+# and leaves the nested directory empty. The upstream then gets a release tag on a commit that is on
+# no branch, which a fetch that does not ask for the tags leaves out, and the next build names it.
+#
+# `fixture_repo DIR FILE` makes DIR a repository of its own with one commit, which holds FILE.
+# `native_gitlink DIR PATH UPSTREAM` records the commit of the repository at UPSTREAM as the
+# submodule PATH in the index of the repository at DIR.
+fixture_repo() {
+    (
+        mkdir -p "$1" || exit 1
+        cd "$1" || exit 1
+        git init -q . || exit 1
+        git config user.email t@t || exit 1
+        git config user.name t || exit 1
+        git config commit.gpgsign false || exit 1
+        echo source > "$2" || exit 1
+        git add "$2" || exit 1
+        git commit -qm one
+    ) > /dev/null 2>&1
+}
+native_gitlink() {
+    git config -f "$1/.gitmodules" "submodule.$2.path" "$2" || return 1
+    git config -f "$1/.gitmodules" "submodule.$2.url" "$3" || return 1
+    git -C "$1" update-index --add --cacheinfo "160000,$(git -C "$3" rev-parse HEAD),$2"
+}
+native_uninitialised() {
+    local dir=$1 link="vox-commander/src/main/cpp/$2.cpp"
+    native_sandbox "$dir" "$2" || return 1
+    rm "$dir/bin/git" "$dir/$link/CMakeLists.txt" || return 1
+    fixture_repo "$dir/nested" CMakeLists.txt || return 1
+    fixture_repo "$dir/upstream" CMakeLists.txt || return 1
+    native_gitlink "$dir/upstream" nested "$dir/nested" || return 1
+    git -C "$dir/upstream" add .gitmodules || return 1
+    git -C "$dir/upstream" commit -qm nested || return 1
+    git init -q "$dir" || return 1
+    native_gitlink "$dir" "$link" "$dir/upstream"
+}
+for engine in llama whisper; do
+    scratch NATIVE
+    native_tags "$engine"
+    if ! native_uninitialised "$NATIVE" "$engine" > /dev/null 2>&1; then
+        bad "the $engine sandbox with an uninitialised submodule could not be made"
+        continue
+    fi
+    sources="$NATIVE/vox-commander/src/main/cpp/$engine.cpp"
+    GIT_ALLOW_PROTOCOL="file" native_run "$NATIVE" "$engine"; rc=$?
+    if [ "$rc" -eq 0 ] && [ -f "$sources/CMakeLists.txt" ] && [ ! -e "$sources/nested/CMakeLists.txt" ]; then
+        ok "a $engine build with no sources inits its submodule, and no submodule nested in it"
+    else
+        bad "a $engine build with no sources does not init its submodule, or inits one nested in it" \
+            "exit $rc, sources: $(cd "$sources" 2>/dev/null && find . -name CMakeLists.txt | tr '\n' ' '), output ends: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    fi
+
+    release=$(git -C "$NATIVE/upstream" commit-tree -m release "HEAD^{tree}")
+    git -C "$NATIVE/upstream" tag "$latest" "$release"
+    GIT_ALLOW_PROTOCOL="file" native_run "$NATIVE" "$engine"; rc=$?
+    if [ "$rc" -eq 0 ] && grep -qF "release $latest is available" "$NATIVE/out"; then
+        ok "a $engine build fetches the tags of its submodule"
+    else
+        bad "a $engine build does not fetch the tags of its submodule" \
+            "exit $rc, output: $(head -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    fi
+done
+
 log_blue "── a runtime publish needs its pin inputs committed ────────"
 # The release tag comes from the index and the libraries from the working tree, so a publish goes
 # on only when every pin input is as committed: otherwise it names the changed path and stops before
@@ -1777,16 +2084,7 @@ fixture_submodules() {
     local dir=$1 engine link head
     for engine in llama whisper; do
         link="vox-commander/src/main/cpp/$engine.cpp"
-        (
-            cd "$dir/$link" || exit 1
-            git init -q . || exit 1
-            git config user.email t@t || exit 1
-            git config user.name t || exit 1
-            git config commit.gpgsign false || exit 1
-            echo source > source.c || exit 1
-            git add source.c || exit 1
-            git commit -qm one
-        ) > /dev/null 2>&1 || return 1
+        fixture_repo "$dir/$link" source.c || return 1
         head=$(cd "$dir/$link" && git rev-parse HEAD) || return 1
         (cd "$dir" && git update-index --cacheinfo "160000,$head,$link") || return 1
     done
