@@ -1109,22 +1109,40 @@ done
 
 # `native_sandbox DIR ENGINE` puts a tree of its own around a copy of ENGINE's build script and of
 # scripts/lib: an engine source directory that needs no submodule, an NDK folder with a strip tool
-# and an OpenMP runtime, and a bin directory whose git, cmake, nm and gh are stubs. The stub cmake
-# writes CMakeCache.txt for a configure, a libOpenCL.a holding `built` for a build of a tree named
-# *-opencl-stub, and the engine's library for any other build. The stub git answers the tag
-# questions from STUB_LATEST_TAG and STUB_HEAD_TAG and logs its calls to DIR/git.log. The two
-# publish scripts and the dispatcher are files that only append their call to DIR/published, and the
-# stub gh appends its own to DIR/gh.log, so a publish by any route leaves a line and reaches nothing.
+# and an OpenMP runtime, a version catalogue that pins an NDK no machine has, and a bin directory
+# whose git, cmake, nm and gh are stubs. The strip tool exits with STUB_STRIP_EXIT, 0 when unset.
+#
+# The stub cmake writes CMakeCache.txt for a configure, a libOpenCL.a holding `built` for a build of
+# a tree named *-opencl-stub, and the engine's library for any other build. It logs each call to
+# DIR/cmake.log under the name of its step: shim-configure, shim-build, configure or build. The step
+# STUB_CMAKE_FAIL names fails, a configure after it has written its cache, as cmake's does; with
+# STUB_CMAKE_FAIL=shim-library the shim build ends well and leaves no library. Before an engine
+# build the stub copies the files of DIR/arrives, when there is such a directory, into jniLibs with
+# their times: the libraries another build deploys while this one compiles. With STUB_BUILD_HOLD
+# set, an engine build first writes the pid of the script that called it to DIR/building and waits,
+# 10 s at most, until DIR/go exists, so a case can act while the build runs and then let it end.
+#
+# The stub git keeps the revision that is checked out in DIR/head, $NATIVE_PIN at first: `rev-parse`
+# prints it and `checkout` replaces it. It answers the tag questions from STUB_LATEST_TAG and
+# STUB_HEAD_TAG and logs its calls to DIR/git.log. The two publish scripts and the dispatcher are
+# files that only append their call to DIR/published, and the stub gh appends its own to DIR/gh.log,
+# so a publish by any route leaves a line and reaches nothing.
+NATIVE_PIN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 native_sandbox() {
     local dir=$1 engine=$2 cpp="$1/vox-commander/src/main/cpp" ndk="$1/ndk/toolchains/llvm/prebuilt/host" tool
-    mkdir -p "$dir/scripts/lib" "$dir/bin" "$ndk/bin" "$ndk/lib/aarch64" \
+    mkdir -p "$dir/scripts/lib" "$dir/bin" "$dir/gradle" "$ndk/bin" "$ndk/lib/aarch64" \
         "$cpp/llama.cpp" "$cpp/whisper.cpp" "$cpp/llama-build" || return 1
     cp "$VOX_ROOT/scripts/check_$engine.sh" "$dir/scripts/" || return 1
     cp "$VOX_ROOT"/scripts/lib/*.sh "$dir/scripts/lib/" || return 1
     : > "$cpp/llama.cpp/CMakeLists.txt"
     : > "$cpp/whisper.cpp/CMakeLists.txt"
     : > "$ndk/lib/aarch64/libomp.so"
-    printf '#!/bin/bash\nexit 0\n' > "$ndk/bin/llvm-strip"
+    cat > "$ndk/bin/llvm-strip" <<'EOF'
+#!/bin/bash
+exit "${STUB_STRIP_EXIT:-0}"
+EOF
+    printf 'ndk = "0.0.0-sandbox"\n' > "$dir/gradle/libs.versions.toml"
+    printf '%s\n' "$NATIVE_PIN" > "$dir/head"
     for tool in vox publish_llama_libs.sh publish_whisper_libs.sh; do
         cat > "$dir/scripts/$tool" <<'EOF'
 #!/bin/bash
@@ -1139,18 +1157,23 @@ EOF
     cat > "$dir/bin/git" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$SANDBOX/git.log"
+prev=""
 for a in "$@"; do
+    if [ "$prev" = checkout ]; then
+        printf '%s\n' "$a" > "$SANDBOX/head"
+        exit 0
+    fi
     case "$a" in
-        rev-parse) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; exit 0 ;;
+        rev-parse) cat "$SANDBOX/head"; exit 0 ;;
         tag) [ -z "${STUB_LATEST_TAG:-}" ] || echo "$STUB_LATEST_TAG"; exit 0 ;;
         describe) [ -n "${STUB_HEAD_TAG:-}" ] || exit 1; echo "$STUB_HEAD_TAG"; exit 0 ;;
     esac
+    prev=$a
 done
 exit 0
 EOF
     cat > "$dir/bin/cmake" <<'EOF'
 #!/bin/bash
-printf '%s\n' "$*" >> "$SANDBOX/cmake.log"
 tree=""; build=""; prev=""
 for a in "$@"; do
     case "$prev" in
@@ -1159,16 +1182,35 @@ for a in "$@"; do
     esac
     prev=$a
 done
+step=configure
 if [ -n "$build" ]; then
-    case "$build" in
-        *-opencl-stub) echo built > "$build/libOpenCL.a" ;;
-        *) echo engine > "$build/$STUB_ENGINE_LIB" ;;
-    esac
+    step=build
+    case "$build" in *-opencl-stub) step=shim-build ;; esac
 elif [ -n "$tree" ]; then
-    mkdir -p "$tree" && : > "$tree/CMakeCache.txt"
-else
-    : > CMakeCache.txt
+    step=shim-configure
 fi
+printf '%s: %s\n' "$step" "$*" >> "$SANDBOX/cmake.log"
+fail="${STUB_CMAKE_FAIL:-}"
+case "$step" in
+    shim-configure) mkdir -p "$tree" && : > "$tree/CMakeCache.txt" ;;
+    configure) : > CMakeCache.txt ;;
+    shim-build)
+        [ "$fail" = shim-build ] || [ "$fail" = shim-library ] || echo built > "$build/libOpenCL.a" ;;
+    build)
+        if [ -n "${STUB_BUILD_HOLD:-}" ]; then
+            echo "$PPID" > "$SANDBOX/building"
+            n=0
+            while [ ! -e "$SANDBOX/go" ] && [ "$n" -lt 100 ]; do
+                sleep 0.1
+                n=$((n + 1))
+            done
+        fi
+        if [ -d "$SANDBOX/arrives" ]; then
+            cp -p "$SANDBOX"/arrives/* "$SANDBOX/vox-commander/src/main/jniLibs/arm64-v8a/"
+        fi
+        [ "$fail" = build ] || echo engine > "$build/$STUB_ENGINE_LIB" ;;
+esac
+[ "$fail" != "$step" ]
 EOF
     cat > "$dir/bin/nm" <<'EOF'
 #!/bin/bash
@@ -1190,14 +1232,20 @@ native_run() {
     ) < /dev/null > "$dir/out" 2>&1
 }
 
+# `native_tags ENGINE` puts in latest and head_tag a release tag and an older one that is checked
+# out, in the engine's own form: b-numbers for llama, v-versions for whisper.
+native_tags() {
+    latest=b9999; head_tag=b1
+    [ "$1" = llama ] || { latest=v9.9.9; head_tag=v1.0.0; }
+}
+
 # One sandbox for each engine, four builds in a row. The first builds the stub of a new build tree. The
 # stub's library is then overwritten with `stale` before each later build: a build with no flag
 # leaves it, a forced one puts a built one in its place. Neither the forced build nor an upgrade to
 # a newer tag leaves a line in DIR/published or DIR/gh.log.
 for engine in llama whisper; do
     scratch NATIVE
-    latest=b9999; head_tag=b1
-    [ "$engine" = llama ] || { latest=v9.9.9; head_tag=v1.0.0; }
+    native_tags "$engine"
     if ! native_sandbox "$NATIVE" "$engine" || ! native_run "$NATIVE" "$engine" \
             || [ ! -f "$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a/lib$engine.so" ]; then
         bad "the stubbed $engine build does not run to its deploy" \
@@ -1241,6 +1289,284 @@ for engine in llama whisper; do
     else
         bad "an upgrade of $engine to a newer tag publishes, or checks out no tag" \
             "exit $rc: $(cat "$NATIVE/published" "$NATIVE/gh.log" 2>/dev/null | head -2 | tr '\n' ' ')"
+    fi
+done
+
+log_blue "── a failed native build puts back what it changed ─────────"
+# Each case has a sandbox of its own. `native_before DIR ENGINE` makes it as a tree is before an
+# upgrade: the sources at $NATIVE_PIN and, in jniLibs, each library the engine deploys holding
+# `previous`. `native_upgrade DIR ENGINE` runs the build with --upgrade while the stub git offers
+# the newer tag of `native_tags`, and leaves the exit status in rc. `native_put_back DIR ENGINE`
+# says that the sources are at $NATIVE_PIN again and that each of those libraries holds `previous`;
+# `native_seen DIR ENGINE` is the detail line of a case that fails.
+#
+# `native_hold DIR ENGINE [flag]` starts the build in the background with the stub cmake holding
+# the engine build, and returns once that build runs: non-zero when the script ended before it, or
+# when it has not begun within 10 s. `native_release DIR` lets the build end, waits for the script
+# and leaves its exit status in rc.
+native_before() {
+    local jni="$1/vox-commander/src/main/jniLibs/arm64-v8a"
+    native_sandbox "$1" "$2" || return 1
+    mkdir -p "$jni" || return 1
+    echo previous > "$jni/lib$2.so"
+    [ "$2" = llama ] || echo previous > "$jni/libomp.so"
+}
+native_upgrade() {
+    native_tags "$2"
+    STUB_LATEST_TAG=$latest STUB_HEAD_TAG=$head_tag native_run "$1" "$2" --upgrade
+    rc=$?
+}
+native_put_back() {
+    local jni="$1/vox-commander/src/main/jniLibs/arm64-v8a"
+    [ "$(cat "$1/head" 2>/dev/null)" = "$NATIVE_PIN" ] || return 1
+    [ "$(cat "$jni/lib$2.so" 2>/dev/null)" = previous ] || return 1
+    [ "$2" = llama ] || [ "$(cat "$jni/libomp.so" 2>/dev/null)" = previous ]
+}
+native_seen() {
+    printf 'exit %s, sources at %s, lib%s.so holds: %s' "$rc" "$(cat "$1/head" 2>/dev/null)" "$2" \
+        "$(cat "$1/vox-commander/src/main/jniLibs/arm64-v8a/lib$2.so" 2>/dev/null)"
+}
+native_hold() {
+    local n=0
+    rm -f "$1/building" "$1/go"
+    STUB_BUILD_HOLD=1 native_run "$@" &
+    NATIVE_JOB=$!
+    while [ ! -s "$1/building" ] && [ "$n" -lt 100 ] && kill -0 "$NATIVE_JOB" 2>/dev/null; do
+        sleep 0.1
+        n=$((n + 1))
+    done
+    [ -s "$1/building" ]
+}
+native_release() {
+    : > "$1/go"
+    wait "$NATIVE_JOB"
+    rc=$?
+}
+
+# After the upgrade checkout a build can stop at the NDK lookup, at the configure of the OpenCL
+# shim, at its build, or at the check that the build left a library. The NDK lookup fails with the
+# sandbox's NDK folder gone: VOX_NDK then names no folder and the catalogue pins an NDK no machine
+# has. A case holds only when the run checked out the newer tag and stopped at the exit it names:
+# the last step the stub cmake logged is that exit's, and it logged none before the NDK lookup.
+for engine in llama whisper; do
+    for fault in ndk shim-configure shim-build shim-library; do
+        scratch NATIVE
+        if ! native_before "$NATIVE" "$engine"; then
+            bad "the $engine sandbox for a failed $fault could not be made"
+            continue
+        fi
+        what="NDK lookup"; last=""
+        case "$fault" in
+            ndk) rm -rf "$NATIVE/ndk" ;;
+            shim-configure) what="shim configure"; last=$fault ;;
+            shim-build) what="shim build"; last=$fault ;;
+            shim-library) what="shim check"; last=shim-build ;;
+        esac
+        STUB_CMAKE_FAIL=$fault native_upgrade "$NATIVE" "$engine"
+        if [ "$rc" -eq 0 ] || ! grep -q "^checkout $latest" "$NATIVE/git.log" 2>/dev/null \
+                || [ "$(tail -1 "$NATIVE/cmake.log" 2>/dev/null | cut -d: -f1)" != "$last" ]; then
+            bad "the stubbed $engine upgrade does not stop at the $what (it proves nothing)" \
+                "exit $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+        elif native_put_back "$NATIVE" "$engine"; then
+            ok "a failed $what after an upgrade of $engine leaves the previous pin and library"
+        else
+            bad "a failed $what after an upgrade of $engine leaves the newer tag checked out" \
+                "$(native_seen "$NATIVE" "$engine")"
+        fi
+    done
+done
+
+# The strip tool runs once the new library is in jniLibs, so its failure is an exit after the
+# deploy began. With a library there before the upgrade, that one is back; with none, none is left.
+for before in previous none; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" llama; then
+        bad "the llama sandbox for a failed strip could not be made"
+        continue
+    fi
+    lib="$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a/libllama.so"
+    state="the previous library"
+    [ "$before" = previous ] || { rm -f "$lib"; state="no library where there was none"; }
+    STUB_STRIP_EXIT=1 native_upgrade "$NATIVE" llama
+    now=$(cat "$lib" 2>/dev/null || echo none)
+    if [ "$rc" -eq 0 ] || ! grep -q 'Deploying' "$NATIVE/out" 2>/dev/null; then
+        bad "the stubbed llama upgrade does not stop at the strip (it proves nothing)" \
+            "exit $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    elif [ "$(cat "$NATIVE/head" 2>/dev/null)" = "$NATIVE_PIN" ] && [ "$now" = "$before" ]; then
+        ok "a failed strip after an upgrade of llama leaves the previous pin and $state"
+    else
+        bad "a failed strip after an upgrade of llama does not leave the previous pin and $state" \
+            "exit $rc, sources at $(cat "$NATIVE/head" 2>/dev/null), libllama.so holds: $now"
+    fi
+done
+
+# A TERM reaches the script alone while the engine build of an upgrade runs. bash runs the trap of a
+# signal once the command it waits for has ended, so the case lets the build end after the signal.
+# The script then ends with 143, the status a shell reports for TERM, and has put the pin back.
+for engine in llama whisper; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" "$engine"; then
+        bad "the $engine sandbox for a TERM during the build could not be made"
+        continue
+    fi
+    native_tags "$engine"
+    STUB_LATEST_TAG=$latest STUB_HEAD_TAG=$head_tag native_hold "$NATIVE" "$engine" --upgrade
+    began=$?
+    [ "$began" -ne 0 ] || kill -s TERM "$(cat "$NATIVE/building")" 2>/dev/null
+    native_release "$NATIVE"
+    if [ "$began" -ne 0 ]; then
+        bad "the stubbed $engine upgrade does not reach its build (it proves nothing)" \
+            "exit $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    elif [ "$rc" -eq 143 ] && native_put_back "$NATIVE" "$engine"; then
+        ok "a TERM during the build after an upgrade of $engine leaves the previous pin and library"
+    else
+        bad "a TERM during the build after an upgrade of $engine leaves the newer tag checked out" \
+            "$(native_seen "$NATIVE" "$engine")"
+    fi
+done
+
+# The backup folder goes while the build runs, as a clean of untracked files takes it, and the
+# build then fails. The rollback has no copy to compare a library in jniLibs with or to put back:
+# it removes none of them and says that it is incomplete.
+for engine in llama whisper; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" "$engine"; then
+        bad "the $engine sandbox for a backup folder that goes could not be made"
+        continue
+    fi
+    native_tags "$engine"
+    STUB_CMAKE_FAIL=build STUB_LATEST_TAG=$latest STUB_HEAD_TAG=$head_tag \
+        native_hold "$NATIVE" "$engine" --upgrade
+    began=$?
+    rm -rf "$NATIVE/scripts/.${engine}_backup"
+    native_release "$NATIVE"
+    if [ "$began" -ne 0 ] || [ "$rc" -eq 0 ]; then
+        bad "the stubbed $engine upgrade does not fail in its build (it proves nothing)" \
+            "exit $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    elif native_put_back "$NATIVE" "$engine" && grep -q 'Rollback incomplete' "$NATIVE/out"; then
+        ok "a failed $engine build whose backup folder is gone keeps its libraries and says so"
+    else
+        bad "a failed $engine build whose backup folder is gone removes a library or says nothing" \
+            "$(native_seen "$NATIVE" "$engine"), lines that say incomplete: $(grep -c 'Rollback incomplete' "$NATIVE/out")"
+    fi
+done
+
+# An upgrade is configured and its build fails. The sources go back, and the two trees that were
+# configured from the newer tag go with them, so the next build makes both again.
+for engine in llama whisper; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" "$engine"; then
+        bad "the $engine sandbox for an upgrade that fails in its build could not be made"
+        continue
+    fi
+    STUB_CMAKE_FAIL=build native_upgrade "$NATIVE" "$engine"
+    first=$rc
+    rm -f "$NATIVE/cmake.log"
+    native_run "$NATIVE" "$engine"; rc=$?
+    steps=$(cut -d: -f1 "$NATIVE/cmake.log" 2>/dev/null | tr '\n' ' ')
+    if [ "$first" -ne 0 ] && [ "$rc" -eq 0 ] \
+            && [ "$steps" = "shim-configure shim-build configure build " ]; then
+        ok "the $engine build after an upgrade that failed in its build makes both trees again"
+    else
+        bad "the $engine build after an upgrade that failed in its build keeps a tree of the newer tag" \
+            "exits $first then $rc, steps of the second build: $steps"
+    fi
+done
+
+# jniLibs holds llama's library beside whisper's, and a llama build can deploy while whisper
+# compiles: the stub cmake puts a libllama.so there during the build that then fails. It differs
+# from the one that was there when the whisper build began, and its time is before or after that
+# build's snapshot.
+for age in older newer; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" whisper; then
+        bad "the whisper sandbox for a libllama.so $age than the snapshot could not be made"
+        continue
+    fi
+    lib="$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a/libllama.so"
+    echo "llama at the snapshot" > "$lib"
+    mkdir -p "$NATIVE/arrives"
+    echo "llama deployed since" > "$NATIVE/arrives/libllama.so"
+    stamp=200001010000
+    [ "$age" = older ] || stamp=203001010000
+    touch -t "$stamp" "$NATIVE/arrives/libllama.so"
+    STUB_CMAKE_FAIL=build native_upgrade "$NATIVE" whisper
+    if [ "$rc" -ne 0 ] && cmp -s "$NATIVE/arrives/libllama.so" "$lib"; then
+        ok "a failed whisper build leaves a libllama.so $age than its snapshot byte for byte"
+    else
+        bad "a failed whisper build overwrites a libllama.so $age than its snapshot" \
+            "exit $rc, libllama.so holds: $(cat "$lib" 2>/dev/null)"
+    fi
+done
+
+# The backup folder of an earlier whisper run holds a library that jniLibs no longer does. The
+# snapshot of this run holds the libraries whisper deploys, as jniLibs has them now, and no other
+# file: neither that library nor llama's.
+scratch NATIVE
+if ! native_before "$NATIVE" whisper; then
+    bad "the whisper sandbox for a backup folder with an earlier library could not be made"
+else
+    jni="$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a"
+    echo llama > "$jni/libllama.so"
+    mkdir -p "$NATIVE/scripts/.whisper_backup"
+    echo earlier > "$NATIVE/scripts/.whisper_backup/libggml-base.so"
+    STUB_CMAKE_FAIL=build native_upgrade "$NATIVE" whisper
+    if [ "$rc" -ne 0 ] && [ ! -e "$jni/libggml-base.so" ]; then
+        ok "a failed whisper build restores no library that only its backup folder held"
+    else
+        bad "a failed whisper build restores a library that only its backup folder held" \
+            "exit $rc, libggml-base.so in jniLibs holds: $(cat "$jni/libggml-base.so" 2>/dev/null)"
+    fi
+    held=$(cd "$NATIVE/scripts/.whisper_backup" 2>/dev/null && printf '%s ' *)
+    if [ "$held" = "libomp.so libwhisper.so " ]; then
+        ok "the whisper snapshot holds whisper's libraries of this run and no other file"
+    else
+        bad "the whisper snapshot holds a file that is not a whisper library of this run" \
+            "it holds: $held"
+    fi
+fi
+
+# cmake writes CMakeCache.txt for a configure that fails as well, and so does the stub. A build
+# that reads that file as a finished configure would skip the configure from then on. The first
+# build here moves no source, so both its trees stay: the second configures again and builds, and
+# has no shim to build.
+for engine in llama whisper; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" "$engine"; then
+        bad "the $engine sandbox for a failed configure could not be made"
+        continue
+    fi
+    STUB_CMAKE_FAIL=configure native_run "$NATIVE" "$engine"; first=$?
+    rm -f "$NATIVE/cmake.log"
+    native_run "$NATIVE" "$engine"; rc=$?
+    steps=$(cut -d: -f1 "$NATIVE/cmake.log" 2>/dev/null | tr '\n' ' ')
+    if [ "$first" -ne 0 ] && [ "$rc" -eq 0 ] && [ "$steps" = "configure build " ]; then
+        ok "the $engine build after a failed configure configures again"
+    else
+        bad "the $engine build after a failed configure skips the configure, or builds the shim again" \
+            "exits $first then $rc, steps of the second build: $steps"
+    fi
+done
+
+# A build that fails with the sources where it found them has no revision to go back to. It checks
+# out nothing, so a branch that is checked out in the submodule stays checked out, and it keeps both
+# its trees: the next build has only to build.
+for engine in llama whisper; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" "$engine"; then
+        bad "the $engine sandbox for a failed build with no upgrade could not be made"
+        continue
+    fi
+    STUB_CMAKE_FAIL=build native_run "$NATIVE" "$engine"; rc=$?
+    rm -f "$NATIVE/cmake.log"
+    native_run "$NATIVE" "$engine"; second=$?
+    steps=$(cut -d: -f1 "$NATIVE/cmake.log" 2>/dev/null | tr '\n' ' ')
+    if [ "$rc" -ne 0 ] && ! grep -q checkout "$NATIVE/git.log" 2>/dev/null \
+            && [ "$second" -eq 0 ] && [ "$steps" = "build " ]; then
+        ok "a failed $engine build that moved no source checks out nothing and keeps its trees"
+    else
+        bad "a failed $engine build that moved no source checks a revision out, or loses a tree" \
+            "exits $rc then $second, steps of the second build: $steps, git ran: $(grep checkout "$NATIVE/git.log" 2>/dev/null | head -1)"
     fi
 done
 

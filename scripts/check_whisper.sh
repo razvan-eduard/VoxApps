@@ -5,6 +5,8 @@ set -e
 # Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/native_rollback.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/native_rollback.sh"
 
 # --- BASIC PATHS ---
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,6 +14,10 @@ WHISPER_DIR="$PROJECT_ROOT/vox-commander/src/main/cpp/whisper.cpp"
 PROJECT_JNI_DIR="$PROJECT_ROOT/vox-commander/src/main/jniLibs/arm64-v8a"
 BACKUP_DIR="$PROJECT_ROOT/scripts/.whisper_backup"
 BUILD_DIR="build-android-hybrid"
+# The libraries the deploy step puts in jniLibs, as `find -name` patterns: the engine, the ggml
+# libraries of a build that links ggml dynamically, and the OpenMP runtime. The snapshot and the
+# rollback take these and no other file of that directory, which also holds llama's library.
+WHISPER_LIBS=("libwhisper.so" "libggml*.so" "libomp.so")
 
 # --- ARGUMENT PARSING ---
 FORCE_REBUILD=false
@@ -30,26 +36,6 @@ OPENCL_HEADERS_DIR="$PROJECT_ROOT/vendor/OpenCL-Headers"
 OPENCL_SHIM_DIR="$PROJECT_ROOT/vox-commander/src/main/cpp/opencl-shim"
 OPENCL_STAGE_DIR="$WHISPER_DIR/$BUILD_DIR-opencl-stub"
 
-# --- ROLLBACK FUNCTION ---
-perform_rollback() {
-    log_error "🚨 BUILD FAILED! Initiating automatic rollback..."
-
-    if [ -n "$PREVIOUS_GIT_REV" ]; then
-        log_warn "🔄 Rolling back Whisper.cpp source to revision: $PREVIOUS_GIT_REV"
-        cd "$WHISPER_DIR" || exit 1
-        git checkout "$PREVIOUS_GIT_REV" --quiet
-    fi
-
-    if [ -d "$BACKUP_DIR" ] && [ "$(ls -A "$BACKUP_DIR")" ]; then
-        log_warn "📦 Restoring previous stable binaries to jniLibs..."
-        mkdir -p "$PROJECT_JNI_DIR"
-        cp "$BACKUP_DIR"/*.so "$PROJECT_JNI_DIR/"
-    fi
-
-    log_info "✅ Rollback complete. Application remains functional at previous stable state."
-    exit 1
-}
-
 # --- 1. PRE-CHECK & SOURCE SNAPSHOT ---
 if [ ! -f "$WHISPER_DIR/CMakeLists.txt" ]; then
     log_blue "🔄 Missing Whisper sources. Initializing submodule..."
@@ -61,7 +47,11 @@ if [ ! -f "$WHISPER_DIR/CMakeLists.txt" ]; then
 fi
 
 cd "$WHISPER_DIR" || exit 1
-PREVIOUS_GIT_REV=$(git rev-parse HEAD)
+# From this call on, an exit with a non-zero status puts back the revision and the libraries this
+# run changed, whether an `exit 1`, a command failing under `set -e` or a signal makes it. The two
+# trees are configured from these sources: a rollback that checks the sources out removes both.
+vox_native_snapshot_source "Whisper.cpp" "$WHISPER_DIR" \
+    "$WHISPER_DIR/$BUILD_DIR" "$OPENCL_STAGE_DIR"
 
 # Check for official STABLE releases (Tags)
 git fetch --tags > /dev/null 2>&1
@@ -93,11 +83,8 @@ if [ "$LATEST_STABLE_TAG" != "$CURRENT_HEAD_TAG" ] && [ "$LATEST_STABLE_TAG" != 
 fi
 
 # --- 2. BINARY SNAPSHOT ---
-if [ -d "$PROJECT_JNI_DIR" ] && [ "$(ls -A "$PROJECT_JNI_DIR")" ]; then
-    log_blue "📸 Creating safety backup of current .so libraries..."
-    mkdir -p "$BACKUP_DIR"
-    cp "$PROJECT_JNI_DIR"/*.so "$BACKUP_DIR/"
-fi
+log_blue "📸 Creating safety backup of current Whisper libraries..."
+vox_native_snapshot_libs "$PROJECT_JNI_DIR" "$BACKUP_DIR" "${WHISPER_LIBS[@]}"
 
 # --- 3. BUILD EXECUTION ---
 NDK_PATH=$(vox_android_ndk) || {
@@ -145,13 +132,16 @@ if [ ! -f "CMakeCache.txt" ]; then
       -DCMAKE_BUILD_TYPE=Release \
       -DOpenCL_INCLUDE_DIR="$OPENCL_HEADERS_DIR" \
       -DOpenCL_LIBRARY="$OPENCL_STUB_LIB"; then
-        perform_rollback
+        # cmake writes its cache for a configure that fails too. Without the cache the next run
+        # configures again.
+        rm -f CMakeCache.txt
+        exit 1
     fi
 fi
 
 log_info "🚀 Compiling..."
 if ! cmake --build . --config Release -j 8; then
-    perform_rollback
+    exit 1
 fi
 
 # --- 4. VERIFICATION & DEPLOYMENT ---
@@ -171,5 +161,5 @@ if [ -f "$LIB_WHISPER" ] && nm -D "$LIB_WHISPER" | grep -q "whisper_init"; then
     log_info "🎉 build successful and deployed."
 else
     log_error "❌ Integrity check FAILED!"
-    perform_rollback
+    exit 1
 fi

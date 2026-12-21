@@ -11,6 +11,8 @@ set -e
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/native_rollback.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/native_rollback.sh"
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LLAMA_DIR="$PROJECT_ROOT/vox-commander/src/main/cpp/llama.cpp"
@@ -33,27 +35,6 @@ for arg in "$@"; do
     esac
 done
 
-perform_rollback() {
-    log_error "🚨 BUILD FAILED! Initiating automatic rollback..."
-
-    if [ -n "$PREVIOUS_GIT_REV" ]; then
-        log_warn "🔄 Rolling back llama.cpp source to revision: $PREVIOUS_GIT_REV"
-        cd "$LLAMA_DIR" || exit 1
-        git checkout "$PREVIOUS_GIT_REV" --quiet
-    fi
-
-    # Only this engine's binary: the directory also holds whisper's libraries, which are not ours
-    # to restore.
-    if [ -f "$BACKUP_DIR/libllama.so" ]; then
-        log_warn "📦 Restoring previous stable libllama.so to jniLibs..."
-        mkdir -p "$PROJECT_JNI_DIR"
-        cp "$BACKUP_DIR/libllama.so" "$PROJECT_JNI_DIR/"
-    fi
-
-    log_info "✅ Rollback complete. Application remains functional at previous stable state."
-    exit 1
-}
-
 # --- 1. PRE-CHECK & SOURCE SNAPSHOT ---
 if [ ! -f "$LLAMA_DIR/CMakeLists.txt" ]; then
     log_blue "🔄 Missing llama.cpp sources. Initializing submodule..."
@@ -63,7 +44,11 @@ if [ ! -f "$LLAMA_DIR/CMakeLists.txt" ]; then
 fi
 
 cd "$LLAMA_DIR" || exit 1
-PREVIOUS_GIT_REV=$(git rev-parse HEAD)
+# From this call on, an exit with a non-zero status puts back the revision and the library this
+# run changed, whether an `exit 1`, a command failing under `set -e` or a signal makes it. The two
+# trees are configured from these sources: a rollback that checks the sources out removes both.
+vox_native_snapshot_source "llama.cpp" "$LLAMA_DIR" \
+    "$WRAPPER_DIR/$BUILD_DIR" "$OPENCL_STAGE_DIR"
 
 git fetch --tags > /dev/null 2>&1
 # llama.cpp releases are b-number tags, not semver.
@@ -93,11 +78,10 @@ if [ "$LATEST_STABLE_TAG" != "$CURRENT_HEAD_TAG" ] && [ "$LATEST_STABLE_TAG" != 
 fi
 
 # --- 2. BINARY SNAPSHOT ---
-if [ -f "$PROJECT_JNI_DIR/libllama.so" ]; then
-    log_blue "📸 Creating safety backup of current libllama.so..."
-    mkdir -p "$BACKUP_DIR"
-    cp "$PROJECT_JNI_DIR/libllama.so" "$BACKUP_DIR/"
-fi
+# Only this engine's library: the directory also holds whisper's libraries, which this build
+# neither deploys nor restores.
+log_blue "📸 Creating safety backup of current libllama.so..."
+vox_native_snapshot_libs "$PROJECT_JNI_DIR" "$BACKUP_DIR" "libllama.so"
 
 # --- 3. BUILD EXECUTION ---
 NDK_PATH=$(vox_android_ndk) || {
@@ -148,13 +132,16 @@ if [ ! -f "CMakeCache.txt" ]; then
       -DCMAKE_BUILD_TYPE=Release \
       -DOpenCL_INCLUDE_DIR="$OPENCL_HEADERS_DIR" \
       -DOpenCL_LIBRARY="$OPENCL_STUB_LIB"; then
-        perform_rollback
+        # cmake writes its cache for a configure that fails too. Without the cache the next run
+        # configures again.
+        rm -f CMakeCache.txt
+        exit 1
     fi
 fi
 
 log_info "🚀 Compiling..."
 if ! cmake --build . --config Release -j 8; then
-    perform_rollback
+    exit 1
 fi
 
 # --- 4. VERIFICATION & DEPLOYMENT ---
@@ -178,5 +165,5 @@ if [ -f "$LIB_LLAMA" ] && nm -D "$LIB_LLAMA" | grep -q "Java_com_voxapps_llamacp
     log_info "🎉 build successful and deployed ($(du -h "$PROJECT_JNI_DIR/libllama.so" | cut -f1) stripped)."
 else
     log_error "❌ Integrity check FAILED!"
-    perform_rollback
+    exit 1
 fi
