@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,7 +33,19 @@ PUBLISHED = ROOT / "remote-schemas"
 # files rather than being one of them.
 NOT_PUBLISHED = {"manifest.json"}
 
+# The fields that name an object within its list, in the order they are tried.
+IDENTITY = ("id", "name", "category", "code", "pattern", "label")
+
 problems: list[str] = []
+
+
+def identity(value) -> str:
+    """The name an object goes by within its list, or "" for a value that has none."""
+    if isinstance(value, dict):
+        for field in IDENTITY:
+            if value.get(field):
+                return f"{field}={value[field]}"
+    return ""
 
 
 def entries(value, path: str = "") -> dict[str, list]:
@@ -40,6 +53,9 @@ def entries(value, path: str = "") -> dict[str, list]:
 
     Comparing per list rather than per file is what makes the message useful — "banks is missing
     Pluxee" instead of "the files differ".
+
+    An object in a list is placed by its identity, so its index in either copy does not matter.
+    Those that share an identity, or have none, are numbered in their order.
     """
     found: dict[str, list] = {}
     if isinstance(value, dict):
@@ -48,8 +64,12 @@ def entries(value, path: str = "") -> dict[str, list]:
     elif isinstance(value, list) and all(not isinstance(x, (dict, list)) for x in value):
         found[path] = value
     elif isinstance(value, list):
-        for index, child in enumerate(value):
-            found.update(entries(child, f"{path}[{index}]"))
+        seen: Counter[str] = Counter()
+        for child in value:
+            name = identity(child)
+            place = f"{name}#{seen[name]}" if seen[name] or not name else name
+            seen[name] += 1
+            found.update(entries(child, f"{path}[{place}]"))
     return found
 
 

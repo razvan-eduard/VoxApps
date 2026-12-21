@@ -186,11 +186,11 @@ if [ -f "$CANARY" ]; then
 fi
 
 log_blue "── schema parity ───────────────────────────────────────────"
-if python3 scripts/check_schema_parity.py >/dev/null 2>&1; then
+if ./scripts/vox schemas parity >/dev/null 2>&1; then
     ok "every shipped schema entry is also published"
 else
     bad "an app ships a schema entry the repository does not publish" \
-        "run: python3 scripts/check_schema_parity.py"
+        "run: ./scripts/vox schemas parity"
 fi
 
 # The published copy replaces the shipped one on any install that has fetched, so a term added to
@@ -205,12 +205,125 @@ d = json.load(io.open(p, encoding='utf-8'), object_pairs_hook=collections.Ordere
 d["banks"].append("ZZParityCanary")
 io.open(p, 'w', encoding='utf-8').write(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
 PYEOF
-    if python3 scripts/check_schema_parity.py >/dev/null 2>&1; then
+    if ./scripts/vox schemas parity >/dev/null 2>&1; then
         bad "parity PASSED with a shipped-only term (it proves nothing)"
     else
         ok "parity fails on a term shipped but not published"
     fi
     restore "$PARITY_VICTIM"
+fi
+
+# Publishing an object no app ships yet is allowed wherever it stands in its list, so each shipped
+# object is compared with its published namesake. The object published ahead here holds every endpoint
+# of the shipped one behind it, the unpublished endpoint included. `plant_backend FILE WHAT` adds that
+# endpoint to the first backend, or puts a backend ahead with no endpoints (empty) or with all (full),
+# or puts two with no identity at the end, the first with all (nameless).
+PARITY_SHIPPED="vox-commander/src/main/assets/schemas/media_services.json"
+PARITY_PUBLISHED="remote-schemas/commander/media_services.json"
+plant_backend() {
+    python3 - "$@" <<'PYEOF'
+import json, io, sys
+path, planted = sys.argv[1:]
+d = json.load(io.open(path, encoding='utf-8'))
+first = d["backends"][0]
+endpoints = first["endpoints"] + ["https://parity-canary.example"]
+if planted == "endpoint":
+    first["endpoints"] = endpoints
+elif planted == "nameless":
+    d["backends"] += [{"endpoints": endpoints}, {"endpoints": []}]
+else:
+    d["backends"].insert(0, {"id": "parity-canary", "endpoints": endpoints if planted == "full" else []})
+io.open(path, 'w', encoding='utf-8').write(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
+PYEOF
+}
+backup "$PARITY_PUBLISHED"
+plant_backend "$PARITY_PUBLISHED" empty
+if out=$(./scripts/vox schemas parity 2>&1); then
+    ok "an object published ahead of the shipped ones is no mismatch"
+else
+    bad "an object published ahead of the shipped ones is reported as a mismatch" \
+        "$(printf '%s\n' "$out" | grep '^  - ' | head -1)"
+fi
+restore "$PARITY_PUBLISHED"
+backup "$PARITY_PUBLISHED"
+backup "$PARITY_SHIPPED"
+plant_backend "$PARITY_PUBLISHED" full
+plant_backend "$PARITY_SHIPPED" endpoint
+out=$(./scripts/vox schemas parity 2>&1)
+found=$(printf '%s\n' "$out" | grep '^  - ')
+if [ "$(printf '%s\n' "$found" | grep -c .)" -eq 1 ] \
+        && [[ "$found" == *"is missing ['https://parity-canary.example']"* ]]; then
+    ok "an endpoint missing from an object behind one published ahead is the one mismatch reported"
+else
+    bad "an endpoint missing from an object behind one published ahead is not the one mismatch reported" \
+        "$(printf '%s\n' "${found:-$out}" | tail -2 | tr '\n' ' ')"
+fi
+restore "$PARITY_PUBLISHED" "$PARITY_SHIPPED"
+backup "$PARITY_SHIPPED"
+plant_backend "$PARITY_SHIPPED" nameless
+out=$(./scripts/vox schemas parity 2>&1)
+if [[ "$out" == *"'backends[#0].endpoints' is missing"* ]]; then
+    ok "a mismatch in the first of two objects with no identity is reported"
+else
+    bad "a mismatch in the first of two objects with no identity is hidden by the second"
+fi
+restore "$PARITY_SHIPPED"
+
+log_blue "── schema validation ───────────────────────────────────────"
+# The two PYTHON variables keep Python from reading the C locale as UTF-8, so its encoding is ASCII:
+# there too the schemas are read as UTF-8 and every finding can be printed.
+if out=$(LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 ./scripts/vox schemas validate 2>&1); then
+    ok "the published schemas pass validation in an ASCII locale"
+else
+    bad "the published schemas do not pass validation in an ASCII locale" \
+        "$(printf '%s\n' "$out" | tail -1)"
+fi
+
+# `refuses WHAT MESSAGE` makes stdin the one schema of a folder: the validator has to fail on it with
+# MESSAGE among its lines, and not with a traceback.
+scratch SCHEMAS
+refuses() {
+    local out rc
+    cat > "$SCHEMAS/planted.json"
+    out=$(./scripts/vox schemas validate "$SCHEMAS" 2>&1); rc=$?
+    if [ "$rc" -eq 1 ] && [[ "$out" == *"$2"* ]] && [[ "$out" != *Traceback* ]]; then
+        ok "validation fails on $1"
+    else
+        bad "validation does not fail as it should on $1" "exit $rc: $(printf '%s\n' "$out" | tail -1)"
+    fi
+}
+refuses "a probe that is an absolute URL to another host in upper case" "leaves the service's own host" \
+    <<< '{"services": [{"id": "s", "endpoint": "https://api.example", "probe_url": "HTTPS://other.example/v1"}]}'
+refuses "a probe that is an absolute URL to the service's own host" "probe_url must be a path" \
+    <<< '{"services": [{"id": "s", "endpoint": "https://api.example", "probe_url": "HTTP://api.example/v1"}]}'
+# The probe is an absolute URL and leaves the host; the endpoint has the one fault.
+refuses "a probe and an endpoint whose host cannot be parsed" " 3 problem(s)" <<'EOF'
+{"services": [{"id": "p", "endpoint": "https://api.example", "probe_url": "https://[bad/v1"},
+              {"id": "e", "endpoint": "https://[bad/v1", "probe_url": "/v1"}]}
+EOF
+LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 \
+    refuses "a file that is not UTF-8, in an ASCII locale" "planted.json: not valid UTF-8" \
+    < <(printf '{"services": [], "note": "caf\xe9"}\n')
+refuses "a document that is a list" "planted.json: the top level is not an object" <<< '[{"services": []}]'
+# The first section is sound and each of the other three has one fault.
+refuses "a fault in each section behind the first" " 3 problem(s)" <<'EOF'
+{"categories": [], "integrations": [{"id": "i"}], "backends": [{"id": "b", "default": true}], "services": [{"id": "s"}]}
+EOF
+refuses "each section that does not hold objects" " 5 problem(s)" <<'EOF'
+{"engines": [], "categories": null, "integrations": {}, "backends": ["b"], "services": 1}
+EOF
+
+# The workflow reaches both checks through the dispatcher, so an edit of the dispatcher starts it too.
+SCHEMA_WF=$(sed 's/^[[:space:]]*//' .github/workflows/validate-schemas.yml)
+fault=""
+printf '%s\n' "$SCHEMA_WF" | grep -q '^[^#]*python' && fault="it runs python directly; "
+for line in '- run: ./scripts/vox schemas validate' '- run: ./scripts/vox schemas parity' '- "scripts/vox"'; do
+    printf '%s\n' "$SCHEMA_WF" | grep -qxF -- "$line" || fault="${fault}it has no line $line; "
+done
+if [ -z "$fault" ]; then
+    ok "validate-schemas.yml runs both schema checks through vox and starts on an edit of it"
+else
+    bad "validate-schemas.yml bypasses vox" "$fault"
 fi
 
 log_blue "── schema signing ──────────────────────────────────────────"

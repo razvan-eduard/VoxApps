@@ -51,6 +51,7 @@ Usage: ./scripts/vox <flow> [command] [args...]
   native llama                 Build llama.cpp from the pinned submodule
 
   schemas validate             Validate the shipped schema JSON
+  schemas parity               Is every schema entry an app ships also published?
   schemas sign                 Sign the schemas (needs the private key)
   schemas verify               Check the manifest signature and every hash
   schemas keygen [out.pem]     Create a signing keypair (once, ever)
@@ -163,11 +164,12 @@ case "$FLOW" in
     schemas)
         case "${1:-}" in
             validate) exec python3 scripts/validate_schemas.py "${@:2}" ;;
+            parity)   exec python3 scripts/check_schema_parity.py ;;
             sign)     exec bash scripts/sign_schemas.sh sign ;;
             verify)   exec bash scripts/sign_schemas.sh verify ;;
             keygen)      exec bash scripts/sign_schemas.sh keygen "${2:-}" ;;
             hash-models) exec bash scripts/hash_models.sh "${@:2}" ;;
-            *) die "schemas needs a command: validate | sign | verify | keygen | hash-models" ;;
+            *) die "schemas needs a command: validate | parity | sign | verify | keygen | hash-models" ;;
         esac
         ;;
 
