@@ -35,9 +35,8 @@ for arg in "$@"; do
 done
 
 verify_remote() {
-    local repo base lib tmp rc=0
-    repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-    base="https://github.com/$repo/releases/download/$TAG"
+    local base lib tmp rc=0
+    base="https://github.com/$REPO/releases/download/$TAG"
     for lib in "${LIBS[@]}"; do
         tmp=$(mktemp)
         if ! curl -sSLf --max-time 900 -o "$tmp" "$base/$lib"; then
@@ -77,6 +76,10 @@ if ! gh auth status &> /dev/null; then
     exit 1
 fi
 
+# The repository the release goes to. It is resolved before anything is created, so a checkout gh
+# finds no repository for stops the publish here.
+REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+
 # --- VERIFY LIBS EXIST ---
 for lib in "${LIBS[@]}"; do
     if [ ! -f "$JNI_DIR/$lib" ]; then
@@ -94,7 +97,7 @@ else
     log_info "Creating release '$TAG'..."
     gh release create "$TAG" \
         --title "llama.cpp Native Library (arm64-v8a) — ${LLAMA_COMMIT:0:12}" \
-        --notes "Compiled from llama.cpp $LLAMA_COMMIT for Android arm64-v8a (CPU backend, static ggml). Downloaded on demand by builds pinning that commit; the tag names the build so an app cannot be served a different one." \
+        --notes "Compiled from llama.cpp $LLAMA_COMMIT for Android arm64-v8a: a hybrid CPU and OpenCL build with ggml linked statically. Downloaded on demand by app builds with the build pin $LLAMA_PIN; the tag names that pin, so an app cannot be served a different build." \
         --target main
 fi
 
@@ -147,6 +150,4 @@ if $VERIFY; then
 fi
 
 log_info "🎉 Published ${#NEEDS_UPLOAD[@]} lib(s) to release '$TAG'"
-# Named from the same place the app builds its download URLs (core/identity VoxRepo), rather than
-# repeating a repository name that has already been changed once.
-log_info "   Download URL: https://github.com/razvan-eduard/VoxApps/releases/download/$TAG/libllama.so"
+log_info "   Download URL: https://github.com/$REPO/releases/download/$TAG/libllama.so"

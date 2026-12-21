@@ -1201,15 +1201,17 @@ for engine in llama whisper; do
 done
 
 # A stub gh for the cases from here to the end of the publish cases. It appends each call to the
-# file STUB_GH_LOG names, says it is logged in, answers a plain `release view` as no such release
-# and one with --json as a release with no asset, and accepts a create or an upload without doing
-# anything.
+# file STUB_GH_LOG names, says it is logged in, resolves the repository to $GH_STUB_REPO, or fails
+# to with STUB_GH_NO_REPO set, answers a plain `release view` as no such release and one with --json
+# as a release with no asset, and accepts a create or an upload without doing anything.
+export GH_STUB_REPO=someone-else/VoxFork
 scratch GH_STUB
 cat > "$GH_STUB/gh" <<'EOF'
 #!/bin/bash
 [ -z "${STUB_GH_LOG:-}" ] || printf '%s\n' "$*" >> "$STUB_GH_LOG"
 case "${1:-} ${2:-}" in
     "auth status"|"release create"|"release upload") exit 0 ;;
+    "repo view") [ -z "${STUB_GH_NO_REPO:-}" ] || exit 1; echo "$GH_STUB_REPO"; exit 0 ;;
     "release view")
         for a in "$@"; do
             [ "$a" != --json ] || exit 0
@@ -1347,14 +1349,15 @@ for engine in llama whisper; do
     fi
 done
 
-# `native_sandbox DIR ENGINE` puts a tree of its own around a copy of ENGINE's build script and of
-# scripts/lib: an engine source directory that needs no submodule, an NDK folder with a strip tool
-# and an OpenMP runtime, a version catalogue that pins $NATIVE_NDK_PIN, an NDK no machine has, and
-# a bin directory whose git, cmake, nm and gh are stubs. The strip tool exits with STUB_STRIP_EXIT, 0 when unset.
+# `native_sandbox DIR ENGINE` puts a tree of its own around a copy of ENGINE's build script, of the
+# version check the whisper build calls and of scripts/lib: an engine source directory that needs no
+# submodule, an NDK folder with a strip tool and an OpenMP runtime, a version catalogue that pins
+# $NATIVE_NDK_PIN, an NDK no machine has, and a bin directory whose git, cmake, nm and gh are stubs.
+# The strip tool exits with STUB_STRIP_EXIT, 0 when unset.
 #
 # The stub cmake writes CMakeCache.txt for a configure, a libOpenCL.a holding `built` for a build of
-# a tree named *-opencl-stub, and the engine's library for any other build. It logs each call to
-# DIR/cmake.log under the name of its step: shim-configure, shim-build, configure or build. The step
+# a tree named *-opencl-stub, and the engine's library beside a libggml-base.so for any other build.
+# It logs each call to DIR/cmake.log under the name of its step: shim-configure, shim-build, configure or build. The step
 # STUB_CMAKE_FAIL names fails, a configure after it has written its cache, as cmake's does; with
 # STUB_CMAKE_FAIL=shim-library the shim build ends well and leaves no library. Before an engine
 # build the stub copies the files of DIR/arrives, when there is such a directory, into jniLibs with
@@ -1364,16 +1367,20 @@ done
 #
 # The stub git keeps the revision that is checked out in DIR/head, $NATIVE_PIN at first: `rev-parse`
 # prints it and `checkout` replaces it. It answers the tag questions from STUB_LATEST_TAG and
-# STUB_HEAD_TAG and logs its calls to DIR/git.log. The two publish scripts and the dispatcher are
-# files that only append their call to DIR/published, and the stub gh appends its own to DIR/gh.log,
-# so a publish by any route leaves a line and reaches nothing.
+# STUB_HEAD_TAG: the first is in the submodule for `tag` and upstream for `ls-remote`, at another
+# commit than $NATIVE_PIN, and `rev-parse` finds no tag. It logs its calls to DIR/git.log. The stub
+# nm lists a JNI export of each engine and a whisper_init symbol, or with STUB_NM_NO_JNI set that
+# symbol alone. The two publish scripts and the dispatcher are files that only append their call to
+# DIR/published, and the stub gh appends its own to DIR/gh.log, so a publish by any route leaves a
+# line and reaches nothing.
 NATIVE_PIN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 NATIVE_NDK_PIN=0.0.0-sandbox
 native_sandbox() {
     local dir=$1 engine=$2 cpp="$1/vox-commander/src/main/cpp" ndk="$1/ndk/toolchains/llvm/prebuilt/host" tool
     mkdir -p "$dir/scripts/lib" "$dir/bin" "$dir/gradle" "$ndk/bin" "$ndk/lib/aarch64" \
         "$cpp/llama.cpp" "$cpp/whisper.cpp" "$cpp/llama-build" || return 1
-    cp "$VOX_ROOT/scripts/check_$engine.sh" "$dir/scripts/" || return 1
+    cp "$VOX_ROOT/scripts/check_$engine.sh" "$VOX_ROOT/scripts/check_whisper_version.sh" \
+        "$dir/scripts/" || return 1
     cp "$VOX_ROOT"/scripts/lib/*.sh "$dir/scripts/lib/" || return 1
     : > "$cpp/llama.cpp/CMakeLists.txt"
     : > "$cpp/whisper.cpp/CMakeLists.txt"
@@ -1405,7 +1412,14 @@ for a in "$@"; do
         exit 0
     fi
     case "$a" in
-        rev-parse) cat "$SANDBOX/head"; exit 0 ;;
+        rev-parse)
+            case "$*" in *refs/tags/*) exit 1 ;; esac
+            cat "$SANDBOX/head"; exit 0 ;;
+        fetch) exit 0 ;;
+        ls-remote)
+            [ -z "${STUB_LATEST_TAG:-}" ] \
+                || printf '%040d\trefs/tags/%s\n' 1 "$STUB_LATEST_TAG"
+            exit 0 ;;
         tag) [ -z "${STUB_LATEST_TAG:-}" ] || echo "$STUB_LATEST_TAG"; exit 0 ;;
         describe) [ -n "${STUB_HEAD_TAG:-}" ] || exit 1; echo "$STUB_HEAD_TAG"; exit 0 ;;
     esac
@@ -1449,14 +1463,17 @@ case "$step" in
         if [ -d "$SANDBOX/arrives" ]; then
             cp -p "$SANDBOX"/arrives/* "$SANDBOX/vox-commander/src/main/jniLibs/arm64-v8a/"
         fi
+        echo ggml > "$build/libggml-base.so"
         [ "$fail" = build ] || echo engine > "$build/$STUB_ENGINE_LIB" ;;
 esac
 [ "$fail" != "$step" ]
 EOF
     cat > "$dir/bin/nm" <<'EOF'
 #!/bin/bash
-echo "0000000000000000 T Java_com_voxapps_llamacpp_LlamaBridgeImpl_nativeLoadModel"
-echo "0000000000000000 T Java_com_whispercpp_whisper_WhisperLib_00024Companion_initContext"
+if [ -z "${STUB_NM_NO_JNI:-}" ]; then
+    echo "0000000000000000 T Java_com_voxapps_llamacpp_LlamaBridgeImpl_nativeLoadModel"
+    echo "0000000000000000 T Java_com_whispercpp_whisper_WhisperLib_00024Companion_initContext"
+fi
 echo "0000000000000000 T whisper_init_from_file_with_params"
 EOF
     chmod +x "$dir"/bin/* "$dir/scripts/vox" "$dir"/scripts/*.sh "$ndk/bin/llvm-strip"
@@ -1482,8 +1499,10 @@ native_tags() {
 
 # One sandbox for each engine, four builds in a row. The first builds the stub of a new build tree. The
 # stub's library is then overwritten with `stale` before each later build: a build with no flag
-# leaves it, a forced one puts a built one in its place. Neither the forced build nor an upgrade to
-# a newer tag leaves a line in DIR/published or DIR/gh.log.
+# leaves it, a forced one and an upgrade to a newer tag put a built one in its place, and the
+# upgrade also removes the build tree with a file left in it. Neither of those two leaves a line in
+# DIR/published or DIR/gh.log. After the first build jniLibs holds what the engine deploys and not
+# the ggml library of its build tree.
 for engine in llama whisper; do
     scratch NATIVE
     native_tags "$engine"
@@ -1497,6 +1516,14 @@ for engine in llama whisper; do
     if [ ! -f "$stub_lib" ]; then
         bad "the stubbed $engine build leaves no single OpenCL stub library" "found: $stub_lib"
         continue
+    fi
+    held=$(cd "$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a" && printf '%s ' *)
+    own="libllama.so "
+    [ "$engine" = llama ] || own="libomp.so libwhisper.so "
+    if [ "$held" = "$own" ]; then
+        ok "a $engine build deploys its own libraries and no ggml library of its build tree"
+    else
+        bad "a $engine build does not deploy its own libraries alone" "jniLibs holds: $held"
     fi
 
     echo stale > "$stub_lib"
@@ -1523,6 +1550,9 @@ for engine in llama whisper; do
     fi
 
     rm -f "$NATIVE/published" "$NATIVE/gh.log" "$NATIVE/git.log"
+    echo stale > "$stub_lib"
+    older="${stub_lib%-opencl-stub/*}/older"
+    : > "$older"
     STUB_LATEST_TAG=$latest STUB_HEAD_TAG=$head_tag native_run "$NATIVE" "$engine" --upgrade; rc=$?
     if [ "$rc" -eq 0 ] && grep -q "^checkout $latest" "$NATIVE/git.log" 2>/dev/null \
             && [ ! -e "$NATIVE/published" ] && [ ! -s "$NATIVE/gh.log" ]; then
@@ -1530,6 +1560,12 @@ for engine in llama whisper; do
     else
         bad "an upgrade of $engine to a newer tag publishes, or checks out no tag" \
             "exit $rc: $(cat "$NATIVE/published" "$NATIVE/gh.log" 2>/dev/null | head -2 | tr '\n' ' ')"
+    fi
+    if [ "$rc" -eq 0 ] && [ ! -e "$older" ] && [ "$(cat "$stub_lib" 2>/dev/null)" = built ]; then
+        ok "an upgrade of $engine to a newer tag builds in new trees"
+    else
+        bad "an upgrade of $engine to a newer tag keeps a tree of the older revision" \
+            "exit $rc, the stub library holds: $(cat "$stub_lib" 2>/dev/null), left in the build tree: $(ls "$older" 2>/dev/null)"
     fi
 done
 
@@ -1796,30 +1832,32 @@ for age in older newer; do
     fi
 done
 
-# The backup folder of an earlier whisper run holds a library that jniLibs no longer does. The
-# snapshot of this run holds the libraries whisper deploys, as jniLibs has them now, and no other
-# file: neither that library nor llama's.
+# Two failed whisper builds, the second with one of whisper's two libraries gone from jniLibs, so the
+# backup folder of the first holds a library that jniLibs no longer does. The snapshot of each holds
+# the libraries whisper deploys, as jniLibs has them then, and no other file: not llama's, nor the
+# one that is gone.
 scratch NATIVE
 if ! native_before "$NATIVE" whisper; then
     bad "the whisper sandbox for a backup folder with an earlier library could not be made"
 else
     jni="$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a"
     echo llama > "$jni/libllama.so"
-    mkdir -p "$NATIVE/scripts/.whisper_backup"
-    echo earlier > "$NATIVE/scripts/.whisper_backup/libggml-base.so"
     STUB_CMAKE_FAIL=build native_upgrade "$NATIVE" whisper
-    if [ "$rc" -ne 0 ] && [ ! -e "$jni/libggml-base.so" ]; then
+    both=$(cd "$NATIVE/scripts/.whisper_backup" 2>/dev/null && printf '%s ' *)
+    rm -f "$jni/libomp.so"
+    STUB_CMAKE_FAIL=build native_upgrade "$NATIVE" whisper
+    if [ "$rc" -ne 0 ] && [ ! -e "$jni/libomp.so" ]; then
         ok "a failed whisper build restores no library that only its backup folder held"
     else
         bad "a failed whisper build restores a library that only its backup folder held" \
-            "exit $rc, libggml-base.so in jniLibs holds: $(cat "$jni/libggml-base.so" 2>/dev/null)"
+            "exit $rc, libomp.so in jniLibs holds: $(cat "$jni/libomp.so" 2>/dev/null)"
     fi
     held=$(cd "$NATIVE/scripts/.whisper_backup" 2>/dev/null && printf '%s ' *)
-    if [ "$held" = "libomp.so libwhisper.so " ]; then
+    if [ "$both" = "libomp.so libwhisper.so " ] && [ "$held" = "libwhisper.so " ]; then
         ok "the whisper snapshot holds whisper's libraries of this run and no other file"
     else
-        bad "the whisper snapshot holds a file that is not a whisper library of this run" \
-            "it holds: $held"
+        bad "the whisper snapshot does not hold whisper's libraries of this run alone" \
+            "with both in jniLibs it holds: $both; with libomp.so gone: $held"
     fi
 fi
 
@@ -1866,6 +1904,21 @@ for engine in llama whisper; do
             "exits $rc then $second, steps of the second build: $steps, git ran: $(grep checkout "$NATIVE/git.log" 2>/dev/null | head -1)"
     fi
 done
+
+# The whisper build compiles a library whose dynamic symbols hold whisper_init and none of the JNI
+# exports the app calls. The integrity check refuses it, and jniLibs keeps the libraries it held.
+scratch NATIVE
+if ! native_before "$NATIVE" whisper; then
+    bad "the whisper sandbox for a library without its JNI exports could not be made"
+else
+    STUB_NM_NO_JNI=1 native_run "$NATIVE" whisper; rc=$?
+    if [ "$rc" -ne 0 ] && grep -q 'Integrity check FAILED' "$NATIVE/out" \
+            && native_put_back "$NATIVE" whisper; then
+        ok "a libwhisper.so without its JNI exports fails the integrity check and is not deployed"
+    else
+        bad "a libwhisper.so without its JNI exports is deployed" "$(native_seen "$NATIVE" whisper)"
+    fi
+fi
 
 log_blue "── a native build stops where its fault is ─────────────────"
 # The llama deploy strips its library with the NDK's llvm-strip, and the whisper deploy copies the
@@ -2008,8 +2061,12 @@ log_blue "── a native build inits its own submodule ────────
 # A checkout that has not initialised the engine's submodule, built with the real git: the sandbox is
 # a repository whose index holds the gitlink over an empty directory. The upstream of that gitlink is
 # a repository beside it with a submodule of its own, `nested`. The build inits the engine's sources
-# and leaves the nested directory empty. The upstream then gets a release tag on a commit that is on
-# no branch, which a fetch that does not ask for the tags leaves out, and the next build names it.
+# and leaves the nested directory empty. The upstream of llama then gets a release tag on a commit
+# that is on no branch, which a fetch that does not ask for the tags leaves out, and the next build
+# names it.
+#
+# GIT_ALLOW_PROTOCOL lets git use a path on this machine and no URL, so none of these builds reaches
+# the network, and the version check the whisper build calls gets no answer for its GitHub URL.
 #
 # `fixture_repo DIR FILE` makes DIR a repository of its own with one commit, which holds FILE.
 # `native_gitlink DIR PATH UPSTREAM` records the commit of the repository at UPSTREAM as the
@@ -2042,7 +2099,8 @@ native_uninitialised() {
     git -C "$dir/upstream" add .gitmodules || return 1
     git -C "$dir/upstream" commit -qm nested || return 1
     git init -q "$dir" || return 1
-    native_gitlink "$dir" "$link" "$dir/upstream"
+    native_gitlink "$dir" "$link" "$dir/upstream" || return 1
+    git -C "$dir" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm pin
 }
 for engine in llama whisper; do
     scratch NATIVE
@@ -2060,6 +2118,7 @@ for engine in llama whisper; do
             "exit $rc, sources: $(cd "$sources" 2>/dev/null && find . -name CMakeLists.txt | tr '\n' ' '), output ends: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
     fi
 
+    [ "$engine" = llama ] || continue
     release=$(git -C "$NATIVE/upstream" commit-tree -m release "HEAD^{tree}")
     git -C "$NATIVE/upstream" tag "$latest" "$release"
     GIT_ALLOW_PROTOCOL="file" native_run "$NATIVE" "$engine"; rc=$?
@@ -2070,6 +2129,126 @@ for engine in llama whisper; do
             "exit $rc, output: $(head -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
     fi
 done
+
+log_blue "── the whisper upgrade offer follows its version check ─────"
+# One sandbox made as those of the section above, whose first build inits the submodule. Its pin gets
+# the release tag v1.7.1 upstream, and the cases then tag further commits there, none on a branch.
+#
+# `with_upstream REPO COMMAND...` runs the command with the repository at REPO in place of the GitHub
+# URL the version check asks, and with git kept off the network as above. `tag_upstream TAG` puts an
+# annotated TAG on a new commit upstream and leaves that commit in release. `offer_run REPO [flag]`
+# runs the whisper build that way and leaves its status in rc and the submodule's commit in at;
+# `offer_seen` is the detail line of a case that fails.
+with_upstream() {
+    local repo=$1
+    shift
+    GIT_ALLOW_PROTOCOL="file" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$repo.insteadOf" \
+        GIT_CONFIG_VALUE_0="https://github.com/ggerganov/whisper.cpp.git" "$@"
+}
+tag_upstream() {
+    release=$(git -C "$NATIVE/upstream" commit-tree -m "$1" "HEAD^{tree}") \
+        && git -C "$NATIVE/upstream" tag --no-sign -a -m "$1" "$1" "$release"
+}
+offer_run() {
+    local repo=$1
+    shift
+    with_upstream "$repo" native_run "$NATIVE" whisper "$@"
+    rc=$?
+    at=$(git -C "$sources" rev-parse HEAD)
+}
+offer_seen() {
+    printf 'exit %s, submodule at %s, output: %s' "$rc" "${at:0:9}" \
+        "$(head -3 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+}
+scratch NATIVE
+sources="$NATIVE/vox-commander/src/main/cpp/whisper.cpp"
+rc=""; at=""
+if ! native_uninitialised "$NATIVE" whisper > /dev/null 2>&1 || ! offer_run "$NATIVE/upstream" \
+        || [ "$rc" -ne 0 ] || ! git -C "$NATIVE/upstream" tag --no-sign v1.7.1; then
+    bad "the whisper sandbox for the upgrade offer could not be made" "$(offer_seen)"
+else
+    pinned=$at
+
+    tag_upstream v1.7.2-pre
+    offer_run "$NATIVE/upstream"
+    report=$(with_upstream "$NATIVE/upstream" \
+        bash "$NATIVE/scripts/check_whisper_version.sh" --report 2>/dev/null)
+    if [ "$rc" -eq 0 ] && ! grep -q 'available' "$NATIVE/out" \
+            && printf '%s\n' "$report" | grep -qx 'latest_tag=v1.7.1'; then
+        ok "a pre-release tag is offered by neither the whisper build nor its version check"
+    else
+        bad "a pre-release tag is offered by the whisper build or its version check" \
+            "$(offer_seen), reported: $(printf '%s' "$report" | tr '\n' ' ')"
+    fi
+
+    tag_upstream v1.7.2
+    offer_run "$NATIVE/upstream"
+    held=$(git -C "$sources" tag -l | tr '\n' ' ')
+    if [ "$rc" -eq 0 ] && grep -qF "release v1.7.2 is available. (You are on: ${pinned:0:7}" "$NATIVE/out" \
+            && [ "$at" = "$pinned" ] && [ -z "$held" ]; then
+        ok "a whisper build names a newer release and fetches no tag for it"
+    else
+        bad "a whisper build does not name a newer release, or fetches a tag for it" \
+            "$(offer_seen), tags in the submodule: $held"
+    fi
+
+    offer_run "$NATIVE/upstream" --upgrade
+    if [ "$rc" -eq 0 ] && [ "$at" = "$release" ]; then
+        ok "a whisper build with --upgrade fetches the newer release and checks it out"
+    else
+        bad "a whisper build with --upgrade does not check the newer release out" "$(offer_seen)"
+    fi
+
+    # The release is checked out and the commit HEAD records is still the older one, which the version
+    # check goes by. The submodule holds the tag after a fetch of it, and lacks it after a fetch of
+    # the commit alone.
+    for held in "with its tag" "without its tag"; do
+        [ "$held" = "with its tag" ] || git -C "$sources" tag -d v1.7.2 > /dev/null 2>&1
+        offer_run "$NATIVE/upstream"
+        if [ "$rc" -eq 0 ] && [ "$at" = "$release" ] && ! grep -q 'available' "$NATIVE/out"; then
+            ok "a release checked out $held and not committed is not offered again"
+        else
+            bad "a release checked out $held and not committed is offered again" "$(offer_seen)"
+        fi
+    done
+
+    # From here on the submodule's remote is gone. The version check still answers for a newer release,
+    # and the submodule first holds its tag, so its commit is known and the fetch is what fails.
+    checked_out=$at
+    tag_upstream v1.7.3
+    git -C "$sources" fetch -q origin tag v1.7.3
+    git -C "$sources" remote set-url origin "$NATIVE/gone"
+    offer_run "$NATIVE/upstream" --upgrade
+    if [ "$rc" -ne 0 ] && [ "$at" = "$checked_out" ] && grep -q 'Could not fetch v1\.7\.3' "$NATIVE/out"; then
+        ok "an upgrade whose tag cannot be fetched stops the whisper build and says so"
+    else
+        bad "an upgrade whose tag cannot be fetched goes on, or stops with no line that says why" \
+            "$(offer_seen)"
+    fi
+    # Without that tag the commit of the release cannot be looked up, and with no network there is no
+    # release to look up. A plain build then goes on, and one asked for an upgrade runs no step.
+    git -C "$sources" tag -d v1.7.3 > /dev/null 2>&1
+    for repo in upstream gone; do
+        what="with no answer from the submodule's remote"
+        [ "$repo" = upstream ] || what="with no network"
+        offer_run "$NATIVE/$repo"
+        if [ "$rc" -eq 0 ] && [ "$at" = "$checked_out" ] && ! grep -q 'available' "$NATIVE/out" \
+                && grep -q 'successful and deployed' "$NATIVE/out"; then
+            ok "a whisper build $what goes on, and offers nothing"
+        else
+            bad "a whisper build $what ends, or offers a release" "$(offer_seen)"
+        fi
+        rm -f "$NATIVE/cmake.log"
+        offer_run "$NATIVE/$repo" --upgrade
+        if [ "$rc" -eq 1 ] && [ "$at" = "$checked_out" ] && [ ! -e "$NATIVE/cmake.log" ] \
+                && grep -q 'No upgrade: could not read' "$NATIVE/out"; then
+            ok "a whisper build $what stops before it builds when an upgrade is asked for"
+        else
+            bad "a whisper build $what builds, or gives no reason, when an upgrade is asked for" \
+                "$(offer_seen)"
+        fi
+    done
+fi
 
 log_blue "── a runtime publish needs its pin inputs committed ────────"
 # The release tag comes from the index and the libraries from the working tree, so a publish goes
@@ -2133,6 +2312,35 @@ else
             ok "$engine publish: with every pin input committed it uploads"
         else
             bad "$engine publish: stops with every pin input committed (its refusals prove nothing)" "$(seen)"
+        fi
+
+        # The release that publish created says what it holds: its title and notes are on one line of
+        # the stub gh's log. Neither gives the build pin as a commit.
+        created=$(grep '^release create ' "$PUB/gh.log")
+        pin=$(bash "$PUB/repo/scripts/${engine}_build_pin.sh")
+        says=no
+        case "$engine: $created" in
+            *"CPU backend"* | *".cpp ${pin:0:12}"* | *[Cc]"ommit"*"${pin:0:12}"*) ;;
+            "llama: "*"a hybrid CPU and OpenCL build"*"build pin $pin"*) says=yes ;;
+            "whisper: "*"build pin ${pin:0:12} --notes "*"Build pin $pin"*) says=yes ;;
+        esac
+        if [ "$says" = yes ]; then
+            ok "$engine publish: the new release's title and notes say what it holds"
+        else
+            bad "$engine publish: the new release's title and notes do not say what it holds" "$created"
+        fi
+        last=$(tail -1 "$PUB/out")
+        if [[ $last == *"https://github.com/$GH_STUB_REPO/releases/download/$engine-libs-${pin:0:12}/"* ]]; then
+            ok "$engine publish: the last line names the repository gh resolved"
+        else
+            bad "$engine publish: the last line does not name the repository gh resolved" "$last"
+        fi
+
+        STUB_GH_NO_REPO=1 publish "$engine"
+        if [ "$rc" -ne 0 ] && grep -q '^repo view ' "$PUB/gh.log" && ! wrote; then
+            ok "$engine publish: a repository gh cannot resolve stops it before it creates a release"
+        else
+            bad "$engine publish: goes on with a repository gh cannot resolve" "$(seen)"
         fi
 
         cp "$PUB/repo/$victim" "$PUB/kept"

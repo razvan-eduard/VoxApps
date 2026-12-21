@@ -14,10 +14,10 @@ WHISPER_DIR="$PROJECT_ROOT/vox-commander/src/main/cpp/whisper.cpp"
 PROJECT_JNI_DIR="$PROJECT_ROOT/vox-commander/src/main/jniLibs/arm64-v8a"
 BACKUP_DIR="$PROJECT_ROOT/scripts/.whisper_backup"
 BUILD_DIR="build-android-hybrid"
-# The libraries the deploy step puts in jniLibs, as `find -name` patterns: the engine, the ggml
-# libraries of a build that links ggml dynamically, and the OpenMP runtime. The snapshot and the
-# rollback take these and no other file of that directory, which also holds llama's library.
-WHISPER_LIBS=("libwhisper.so" "libggml*.so" "libomp.so")
+# The libraries the deploy step puts in jniLibs, as `find -name` patterns: the engine, which ggml is
+# linked into statically, and the OpenMP runtime. The snapshot and the rollback take these and no
+# other file of that directory, which also holds llama's library.
+WHISPER_LIBS=("libwhisper.so" "libomp.so")
 
 # --- ARGUMENT PARSING ---
 FORCE_REBUILD=false
@@ -51,18 +51,51 @@ cd "$WHISPER_DIR" || exit 1
 # run changed, whether an `exit 1`, a command failing under `set -e` or a signal makes it.
 vox_native_snapshot_source "Whisper.cpp" "$WHISPER_DIR"
 
-# Check for official STABLE releases (Tags)
-git fetch --tags > /dev/null 2>&1
-LATEST_STABLE_TAG=$(git tag -l "v*" | sort -V | tail -1)
-CURRENT_HEAD_TAG=$(git describe --tags --exact-match 2>/dev/null || echo "not-a-tag")
+# The newest release is the latest_tag check_whisper_version.sh reports: that script says which
+# upstream tags are releases, and fetches none of them into the submodule. Whether the release is an
+# upgrade is decided here, by the revision that is checked out: that script goes by the commit HEAD
+# records for the submodule, which a bump that is not committed leaves behind. It reports no
+# latest_tag when upstream cannot be reached.
+LATEST_STABLE_TAG=$(bash "$PROJECT_ROOT/scripts/check_whisper_version.sh" --report 2>/dev/null \
+    | sed -n 's/^latest_tag=//p')
+# The submodule can lack the tag of its own revision, so a revision with no tag here goes by its id.
+CURRENT_HEAD_TAG=$(git describe --tags --exact-match 2>/dev/null || git rev-parse --short HEAD)
 
 UPGRADE_TRIGGERED=false
 
-if [ "$LATEST_STABLE_TAG" != "$CURRENT_HEAD_TAG" ] && [ "$LATEST_STABLE_TAG" != "" ]; then
+# Prints the commit of the newest release: by the submodule's own tag, or by its remote's when it
+# holds none. The remote lists an annotated tag twice, last with the commit it points at.
+latest_release_commit() {
+    git rev-parse --verify --quiet "refs/tags/$LATEST_STABLE_TAG^{commit}" \
+        || git ls-remote origin "refs/tags/$LATEST_STABLE_TAG" "refs/tags/$LATEST_STABLE_TAG^{}" \
+            2>/dev/null | tail -1 | cut -f1
+}
+
+# Checks the newest release out. Its tag is fetched here, since nothing before an upgrade needs it.
+checkout_latest_release() {
+    if ! git fetch --quiet origin tag "$LATEST_STABLE_TAG"; then
+        log_error "❌ Could not fetch $LATEST_STABLE_TAG into the whisper.cpp submodule: no upgrade."
+        exit 1
+    fi
+    git checkout "$LATEST_STABLE_TAG" --quiet
+    UPGRADE_TRIGGERED=true
+}
+
+LATEST_STABLE_COMMIT=""
+[ -z "$LATEST_STABLE_TAG" ] || LATEST_STABLE_COMMIT=$(latest_release_commit)
+
+if [ -z "$LATEST_STABLE_COMMIT" ]; then
+    # With no newest release, or none whose commit is known, the one checked out may be the newest:
+    # nothing is offered, and an upgrade that was asked for is not replaced by a build without it.
+    if [ "$MANUAL_UPGRADE" = true ]; then
+        log_error "❌ No upgrade: could not read the whisper.cpp releases (network?). Nothing was built."
+        exit 1
+    fi
+    log_warn "⚠️ Could not read the whisper.cpp releases (network?): building the sources as they are."
+elif [ "$LATEST_STABLE_COMMIT" != "$(git rev-parse HEAD)" ]; then
     if [ "$MANUAL_UPGRADE" = true ]; then
         log_info "🚀 Manual upgrade requested. Switching to $LATEST_STABLE_TAG..."
-        git checkout "$LATEST_STABLE_TAG" --quiet
-        UPGRADE_TRIGGERED=true
+        checkout_latest_release
     elif [ -t 0 ]; then
         # Running in a real terminal, we can ask
         log_warn "🆕 NEW STABLE RELEASE AVAILABLE: $LATEST_STABLE_TAG (You are on: $CURRENT_HEAD_TAG)"
@@ -70,8 +103,7 @@ if [ "$LATEST_STABLE_TAG" != "$CURRENT_HEAD_TAG" ] && [ "$LATEST_STABLE_TAG" != 
         read -r REPLY
         if [[ $REPLY =~ ^[Yy]$ ]]; then
             log_info "🚀 Upgrading source to stable tag $LATEST_STABLE_TAG..."
-            git checkout "$LATEST_STABLE_TAG" --quiet
-            UPGRADE_TRIGGERED=true
+            checkout_latest_release
         fi
     else
         # Running in Android Studio / Non-interactive
@@ -163,11 +195,12 @@ fi
 log_blue "🧪 Verifying binary integrity..."
 LIB_WHISPER=$(find . -name "libwhisper.so" | head -1)
 
-if [ -f "$LIB_WHISPER" ] && nm -D "$LIB_WHISPER" | grep -q "whisper_init"; then
+# The JNI exports are the check: they are what the app calls, and a library without them loads and
+# then answers no call.
+if [ -f "$LIB_WHISPER" ] && nm -D "$LIB_WHISPER" | grep -q "Java_com_whispercpp_whisper_"; then
     log_info "✅ Integrity check passed. Deploying..."
     mkdir -p "$PROJECT_JNI_DIR"
     cp "$LIB_WHISPER" "$PROJECT_JNI_DIR/"
-    find . -name "libggml*.so" -exec cp {} "$PROJECT_JNI_DIR/" \;
     cp "$OMP_PATH" "$PROJECT_JNI_DIR/"
     log_info "🎉 build successful and deployed."
 else
