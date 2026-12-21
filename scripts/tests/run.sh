@@ -23,9 +23,84 @@ cd "$VOX_ROOT" || exit 1
 
 PASS=0
 FAIL=0
+SKIP=0
 
 ok()   { PASS=$((PASS + 1)); printf "  ${GREEN}✓${NC} %s\n" "$1"; }
 bad()  { FAIL=$((FAIL + 1)); printf "  ${RED}✗${NC} %s\n" "$1"; [ -n "${2:-}" ] && printf "      %s\n" "$2"; }
+# A case that cannot run here (no authenticated gh, no network) is neither a pass nor a failure:
+# `skip "what" "why"` prints it as skipped and counts it in a tally of its own.
+skip() { SKIP=$((SKIP + 1)); printf "  ${YELLOW}-${NC} %s: skipped (%s)\n" "$1" "$2"; }
+
+# A case that plants a fault in a tracked file calls `backup FILE` first, edits FILE, and calls
+# `restore FILE` once it has its verdict. The copy is FILE.testbak, written under another name and
+# renamed into place, so a FILE.testbak that exists is always whole. Every file backed up is also
+# restored when the script ends, whatever ends it: each signal trap turns its signal into an `exit`
+# with the status a shell reports for that signal, and the EXIT trap restores, deaf to further
+# signals until it is done.
+PLANTED=()
+backup()  { PLANTED+=("$1"); cp -p "$1" "$1.testbak.part" && mv -f "$1.testbak.part" "$1.testbak"; }
+restore() {
+    local f
+    for f in "$@"; do
+        [ ! -f "$f.testbak" ] || mv -f "$f.testbak" "$f"
+        rm -f "$f.testbak.part"
+    done
+}
+trap 'trap "" INT TERM HUP; restore ${PLANTED[@]+"${PLANTED[@]}"}' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# With VOX_TEST_PROBE_FILE set, this script only plants a fault in that file and ends as
+# VOX_TEST_PROBE_END says: by the `exit` below, or by that signal, which arrives while a foreground
+# child still has the file to write to, as a case's own child has. It never reaches a case, so the
+# cases below can run it without starting a suite of their own.
+if [ -n "${VOX_TEST_PROBE_FILE:-}" ]; then
+    backup "$VOX_TEST_PROBE_FILE"
+    printf 'planted\n' >> "$VOX_TEST_PROBE_FILE"
+    if [ "${VOX_TEST_PROBE_END:-exit}" != exit ]; then
+        (
+            kill -s "$VOX_TEST_PROBE_END" $$
+            sleep 0.1
+            printf 'late\n' >> "$VOX_TEST_PROBE_FILE"
+            : > "$VOX_TEST_PROBE_FILE.child-done"
+        )
+    fi
+    exit 3
+fi
+
+log_blue "── a planted fault never outlives the run ──────────────────"
+# The probe above, run on a throwaway file once per way a run can end. Each time the file must read
+# as it did before, with no backup beside it. A signal must also find the run waiting for its child
+# before it restores, or the child's last write would land on the restored file. A signal this run
+# was started with ignored reaches no trap, so it leaves no interrupt to check.
+PROBE_DIR=$(mktemp -d)
+for end in exit INT TERM HUP; do
+    how="its own exit"; want=3
+    if [ "$end" != exit ]; then
+        how="SIG$end"; want=$((128 + $(kill -l "$end")))
+        if ! bash -c 'trap "exit 0" "$0"; kill -s "$0" $$; exit 1' "$end"; then
+            skip "a run ended by $how leaves no planted fault and no backup" "$how is ignored in this run"
+            continue
+        fi
+    fi
+    rm -f "$PROBE_DIR"/victim*
+    printf 'original\n' > "$PROBE_DIR/victim"
+    VOX_TEST_PROBE_FILE="$PROBE_DIR/victim" VOX_TEST_PROBE_END=$end \
+        bash "$VOX_ROOT/scripts/tests/run.sh" >/dev/null 2>&1
+    rc=$?
+    waited=yes
+    [ "$end" = exit ] || [ -e "$PROBE_DIR/victim.child-done" ] || waited=no
+    backups=$(find "$PROBE_DIR" -name '*.testbak*' | wc -l | tr -d ' ')
+    if [ "$rc" -eq "$want" ] && [ "$waited" = yes ] && [ "$backups" -eq 0 ] \
+            && [ "$(cat "$PROBE_DIR/victim")" = original ]; then
+        ok "a run ended by $how leaves no planted fault and no backup"
+    else
+        bad "a run ended by $how does not undo its planted fault" \
+            "exit $rc (expected $want), waited for its child: $waited, backups left: $backups, the file holds: $(tr '\n' ' ' < "$PROBE_DIR/victim")"
+    fi
+done
+rm -rf "$PROBE_DIR"
 
 CHECKS=(vosk newpipe-extractor openwakeword opencv ppocr-sdk whisper llama docquad)
 
@@ -71,14 +146,14 @@ fi
 # is the failure that shipped three adaptations nobody had captured as patches.
 CANARY="core/wakeword/src/main/kotlin/com/rementia/openwakeword/lib/ml/MelSpectrogram.kt"
 if [ -f "$CANARY" ]; then
-    cp "$CANARY" "$CANARY.testbak"
+    backup "$CANARY"
     printf '\n// unrecorded edit — the invariant must notice this\n' >> "$CANARY"
     if ./scripts/vox patches verify wakeword >/dev/null 2>&1; then
         bad "verify PASSED with an unrecorded edit present (it proves nothing)"
     else
         ok "verify fails on an unrecorded edit"
     fi
-    mv "$CANARY.testbak" "$CANARY"
+    restore "$CANARY"
     if [ -z "$(git status --porcelain "$CANARY")" ]; then
         ok "canary restored, tree clean"
     else
@@ -98,7 +173,7 @@ fi
 # the asset alone reaches nobody. A guard that cannot see that is worse than none.
 PARITY_VICTIM="vox-expenses/src/main/assets/schemas/field_vocabularies.json"
 if [ -f "$PARITY_VICTIM" ]; then
-    cp "$PARITY_VICTIM" "$PARITY_VICTIM.testbak"
+    backup "$PARITY_VICTIM"
     python3 - "$PARITY_VICTIM" <<'PYEOF'
 import json, io, sys, collections
 p = sys.argv[1]
@@ -111,7 +186,7 @@ PYEOF
     else
         ok "parity fails on a term shipped but not published"
     fi
-    mv "$PARITY_VICTIM.testbak" "$PARITY_VICTIM"
+    restore "$PARITY_VICTIM"
 fi
 
 log_blue "── schema signing ──────────────────────────────────────────"
@@ -125,14 +200,18 @@ if [ -f remote-schemas/manifest.json ] && [ -f remote-schemas/manifest.json.sig 
     # A verifier that only ever passes proves nothing: the apps refuse a schema the manifest does
     # not cover, so this check has to notice an edited one.
     VICTIM="remote-schemas/commander/normalization.json"
-    cp "$VICTIM" "$VICTIM.testbak"
-    printf ' ' >> "$VICTIM"
-    if ./scripts/vox schemas verify >/dev/null 2>&1; then
-        bad "verify PASSED with an edited schema (it proves nothing)"
+    if [ ! -f "$VICTIM" ]; then
+        bad "no $VICTIM — the edited-schema canary has no schema to edit"
     else
-        ok "verify fails on an edited schema"
+        backup "$VICTIM"
+        printf ' ' >> "$VICTIM"
+        if ./scripts/vox schemas verify >/dev/null 2>&1; then
+            bad "verify PASSED with an edited schema (it proves nothing)"
+        else
+            ok "verify fails on an edited schema"
+        fi
+        restore "$VICTIM"
     fi
-    mv "$VICTIM.testbak" "$VICTIM"
 else
     bad "no signed manifest — the apps will refuse every schema change from this repo"
 fi
@@ -206,7 +285,7 @@ MIRROR_TEMPLATE="schemas-repo/.github/workflows/mirror.yml"
 if [ ! -f "$MIRROR_TEMPLATE" ]; then
     bad "no $MIRROR_TEMPLATE — the fork-ready repository has no mirror to compare against"
 elif ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
-    ok "live mirror workflow: skipped (no authenticated gh)"
+    skip "live mirror workflow" "no authenticated gh"
 else
     # To a file, not a variable: command substitution strips trailing newlines, which shows up as a
     # drift the file does not have.
@@ -214,7 +293,7 @@ else
     gh api repos/razvan-eduard/VoxApps-schemas/contents/.github/workflows/mirror.yml \
         -q '.content' 2>/dev/null | base64 -d > "$LIVE_COPY" 2>/dev/null
     if [ ! -s "$LIVE_COPY" ]; then
-        ok "live mirror workflow: skipped (unreachable)"
+        skip "live mirror workflow" "unreachable"
     elif diff -q "$LIVE_COPY" "$MIRROR_TEMPLATE" >/dev/null 2>&1; then
         ok "live mirror workflow matches this template"
     else
@@ -258,7 +337,7 @@ fi
 # directions are exercised: the real pin must pass, and a pin nothing was published for must fail.
 # --report keeps exit 0 by contract, which is why the gating form is what is tested here.
 if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
-    ok "whisper-published gate both ways: skipped (no authenticated gh)"
+    skip "whisper-published gate both ways" "no authenticated gh"
 else
     if ./scripts/vox check whisper-published >/dev/null 2>&1; then
         ok "the gate passes on the real pin"
@@ -307,7 +386,7 @@ else
 fi
 
 if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
-    ok "llama-published gate both ways: skipped (no authenticated gh)"
+    skip "llama-published gate both ways" "no authenticated gh"
 else
     if ./scripts/vox check llama-published >/dev/null 2>&1; then
         ok "the llama gate passes on the real pin"
@@ -484,10 +563,13 @@ log_blue "── writer and reader agree on the library lists ──────
 # copies together — the 0.20 incident was exactly a writer and its readers disagreeing.
 # The end marker is a line that is only `)` or `),` — a `)` inside a comment must not close the
 # range early, and the quoted-name grep keeps commented-out entries and prose out of the list.
-so_list() {
+# so_seq prints the names in the order the file lists them; so_list sorts them, for the copies
+# where only membership counts.
+so_seq() {
     sed -n "/$2/,/^[[:space:]]*),\{0,1\}[[:space:]]*$/p" "$1" \
-        | grep -oE '"lib[A-Za-z0-9._-]+\.so"' | tr -d '"' | sort
+        | grep -oE '"lib[A-Za-z0-9._-]+\.so"' | tr -d '"'
 }
+so_list() { so_seq "$1" "$2" | sort; }
 
 WEM="vox-commander/src/main/java/com/voxapps/commander/data/remote/WhisperEngineManager.kt"
 W_KT=$(so_list "$WEM" 'WHISPER_LIBS = listOf(')
@@ -504,11 +586,12 @@ fi
 
 # In the Kotlin copy order is load semantics: the list is walked into System.load() calls and
 # libwhisper.so NEEDs libomp.so, so libomp must come first. The other copies only name files.
-first=$(sed -n '/WHISPER_LIBS = listOf(/,/)/p' "$WEM" | grep -oE 'lib(omp|whisper)\.so' | head -1)
+first=$(so_seq "$WEM" 'WHISPER_LIBS = listOf(' | head -1)
 if [ "$first" = "libomp.so" ]; then
     ok "the engine loads libomp before libwhisper"
 else
-    bad "WHISPER_LIBS no longer loads libomp first — libwhisper cannot resolve its dependency"
+    bad "WHISPER_LIBS no longer loads libomp first — libwhisper cannot resolve its dependency" \
+        "first listed: ${first:-nothing}"
 fi
 
 LEM="vox-commander/src/main/java/com/voxapps/commander/data/remote/LlamaEngineManager.kt"
@@ -589,13 +672,36 @@ log_blue "── the LLM runtime ships inside the default APK ──────
 # not produce. The lean `full` variant still strips it out to a release asset. Asserted as
 # placement, not prose: the llama exclusion must live inside the full-mode branch, never beside
 # whisper's unconditional one.
-llama_excl_line=$(grep -n 'jniLibs.excludes.addAll(llamaLibs' vox-commander/build.gradle.kts | cut -d: -f1)
-full_branch_line=$(grep -n 'if (dlcMode == "full")' vox-commander/build.gradle.kts | head -1 | cut -d: -f1)
-if [ -n "$llama_excl_line" ] && [ -n "$full_branch_line" ] && [ "$llama_excl_line" -gt "$full_branch_line" ]; then
+#
+# The branch is the block from the `if (dlcMode == "full") {` line to the brace that closes it,
+# found by brace depth, so its else block and the rest of the release block are outside it. Every
+# line that excludes the llama libraries is counted as inside or outside, inside meaning the branch
+# is open both before and after the line; a line comment is dropped first, so a brace or an
+# exclusion in one counts for nothing.
+read -r llama_in llama_out llama_out_lines <<< "$(awk -v branch='if (dlcMode == "full") {' '
+    {
+        code = $0
+        sub(/^\/\/.*/, "", code)
+        sub(/[ \t]\/\/.*/, "", code)
+        was = depth
+        from = (depth > 0) ? 1 : index(code, branch)
+        if (from) for (i = from; i <= length(code); i++) {
+            c = substr(code, i, 1)
+            if (c == "{") depth++
+            else if (c == "}" && --depth == 0) break
+        }
+        if (code ~ /excludes/ && code ~ /llamaLibs|libllama/) {
+            if (was > 0 && depth > 0) inside++
+            else { outside++; lines = lines (lines ? "," : "") NR }
+        }
+    }
+    END { print inside + 0, outside + 0, lines }
+' vox-commander/build.gradle.kts)"
+if [ "${llama_in:-0}" -ge 1 ] && [ "${llama_out:-1}" -eq 0 ]; then
     ok "libllama.so is excluded only by the lean (full) variant"
 else
     bad "the llama exclusion is not inside the full-mode branch — the default APK may ship without its LLM runtime" \
-        "exclude=$llama_excl_line full-branch=$full_branch_line"
+        "exclusions inside the branch: ${llama_in:-?}, outside: ${llama_out:-?}${llama_out_lines:+ (line $llama_out_lines)}"
 fi
 
 log_blue "── both engines are hybrid CPU+OpenCL builds ──────────"
@@ -778,12 +884,12 @@ fi
 # The catalogue pin with its `v` dropped, restored byte for byte afterwards.
 TOML=gradle/libs.versions.toml
 TOML_SUM=$(cksum < "$TOML")
-cp "$TOML" "$TOML.testbak"
+backup "$TOML"
 sed -E 's/^(newpipeExtractor = ")v/\1/' "$TOML.testbak" > "$TOML"
 out=$(PATH="$STUB_BIN:$PATH" STUB_CURL_URL_1=jitpack.io \
       STUB_CURL_BODY_1='{ "version" : "v999.0.0", "latestOk" : "v999.0.0" }' \
       ./scripts/vox check newpipe-extractor --report 2>/dev/null); rc=$?
-mv "$TOML.testbak" "$TOML"
+restore "$TOML"
 if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qE '^current=v[0-9]+\.[0-9]+\.[0-9]+$' \
         && printf '%s\n' "$out" | grep -qx 'has_update=true'; then
     ok "newpipe-extractor: a pin without its v prefix is read and compared"
@@ -799,8 +905,8 @@ rm -rf "$STUB_BIN"
 
 echo
 if [ "$FAIL" -eq 0 ]; then
-    log_info "✅ $PASS passed."
+    log_info "✅ $PASS passed, $SKIP skipped."
 else
-    log_error "❌ $FAIL failed, $PASS passed."
+    log_error "❌ $FAIL failed, $PASS passed, $SKIP skipped."
 fi
 exit $(( FAIL > 0 ? 1 : 0 ))
