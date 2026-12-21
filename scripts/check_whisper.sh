@@ -48,10 +48,8 @@ fi
 
 cd "$WHISPER_DIR" || exit 1
 # From this call on, an exit with a non-zero status puts back the revision and the libraries this
-# run changed, whether an `exit 1`, a command failing under `set -e` or a signal makes it. The two
-# trees are configured from these sources: a rollback that checks the sources out removes both.
-vox_native_snapshot_source "Whisper.cpp" "$WHISPER_DIR" \
-    "$WHISPER_DIR/$BUILD_DIR" "$OPENCL_STAGE_DIR"
+# run changed, whether an `exit 1`, a command failing under `set -e` or a signal makes it.
+vox_native_snapshot_source "Whisper.cpp" "$WHISPER_DIR"
 
 # Check for official STABLE releases (Tags)
 git fetch --tags > /dev/null 2>&1
@@ -88,12 +86,29 @@ vox_native_snapshot_libs "$PROJECT_JNI_DIR" "$BACKUP_DIR" "${WHISPER_LIBS[@]}"
 
 # --- 3. BUILD EXECUTION ---
 NDK_PATH=$(vox_android_ndk) || {
-    # vox_android_ndk has already said which version is wanted and how to get it; repeating
-    # "install an NDK" here would contradict it, since any NDK is exactly what will not do.
-    log_error "❌ The pinned Android NDK is not available."
-    log_error "   The line above says which version and how to install it."
+    # vox_android_ndk has already said why it gives no NDK: the pinned version and how to install
+    # it, an override that names no folder, or no SDK to look in. This line marks where the build
+    # stops.
+    log_error "❌ No Android NDK this build may use: the lines above say why."
     exit 1
 }
+
+# The deploy step copies the NDK's OpenMP runtime beside libwhisper.so: the app loads it before
+# the engine. It is the libomp.so of a folder named aarch64, whatever the path above that folder
+# holds. It is looked for here, before a build tree is cleaned or anything is compiled, so an NDK
+# without it stops the build at once. `find -L`: the NDK folder, or one below it, can be a symlink,
+# as in an SDK tree assembled from them, and a find that follows none matches nothing there.
+OMP_PATH=$(find -L "$NDK_PATH" -path "*/aarch64/libomp.so" | head -n 1)
+if [ ! -f "$OMP_PATH" ]; then
+    log_error "❌ No aarch64 libomp.so under $NDK_PATH."
+    log_error "   The deploy needs it, so the build stops before it compiles."
+    exit 1
+fi
+
+# From here on the run writes both trees from the sources that are checked out, so a rollback that
+# checks the sources out removes both. A stop above this line leaves them as an earlier build
+# configured them.
+vox_native_build_trees "$WHISPER_DIR/$BUILD_DIR" "$OPENCL_STAGE_DIR"
 
 if [ "$UPGRADE_TRIGGERED" = true ] || [ "$FORCE_REBUILD" = true ]; then
     log_warn "🔥 Cleaning build directory..."
@@ -153,11 +168,7 @@ if [ -f "$LIB_WHISPER" ] && nm -D "$LIB_WHISPER" | grep -q "whisper_init"; then
     mkdir -p "$PROJECT_JNI_DIR"
     cp "$LIB_WHISPER" "$PROJECT_JNI_DIR/"
     find . -name "libggml*.so" -exec cp {} "$PROJECT_JNI_DIR/" \;
-
-    OMP_PATH=$(find "$NDK_PATH" -name "libomp.so" | grep "aarch64" | head -n 1)
-    if [ -f "$OMP_PATH" ]; then
-        cp "$OMP_PATH" "$PROJECT_JNI_DIR/"
-    fi
+    cp "$OMP_PATH" "$PROJECT_JNI_DIR/"
     log_info "🎉 build successful and deployed."
 else
     log_error "❌ Integrity check FAILED!"

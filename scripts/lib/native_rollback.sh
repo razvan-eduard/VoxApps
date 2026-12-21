@@ -3,33 +3,42 @@
 # check_llama.sh and check_whisper.sh.
 #
 # A build script calls vox_native_snapshot_source before it can check out another revision of the
-# engine's sources, and vox_native_snapshot_libs before it can write a library. From the first of
-# those calls on, the script's EXIT trap is vox_native_exit, which runs vox_native_rollback when
-# the script ends with a non-zero status, and an INT, a TERM or a HUP ends the script through that
-# trap with the status a shell reports for the signal. A failure exit therefore only has to exit:
-# whichever line it is on, and whether an `exit 1`, a command failing under `set -e` or one of
-# those signals makes it, what the run changed is put back. bash runs the trap of a signal once the
-# command it waits for has ended.
+# engine's sources, vox_native_snapshot_libs before it can write a library, and
+# vox_native_build_trees before it writes a build tree. From the first of those calls on, the
+# script's EXIT trap is vox_native_exit, which runs vox_native_rollback when the script ends with a
+# non-zero status, and an INT, a TERM or a HUP ends the script through that trap with the status a
+# shell reports for the signal. A failure exit therefore only has to exit: whichever line it is on,
+# and whether an `exit 1`, a command failing under `set -e` or one of those signals makes it, what
+# the run changed is put back. bash runs the trap of a signal once the command it waits for has
+# ended.
 
-# vox_native_snapshot_source <engine name> <source directory> <build tree>...
+# vox_native_snapshot_source <engine name> <source directory>
 #
-# Records the commit the engine's sources are checked out at and the build trees that are configured
-# from those sources, then sets the EXIT trap and the three signal traps. Returns non-zero, with
-# nothing recorded and no trap set, when git names no commit.
+# Records the commit the engine's sources are checked out at, with no build tree, then sets the EXIT
+# trap and the three signal traps. Returns non-zero, with nothing recorded and no trap set, when git
+# names no commit.
 vox_native_snapshot_source() {
     local rev
     rev=$(git -C "$2" rev-parse HEAD) || return 1
     [ -n "$rev" ] || return 1
     VOX_NATIVE_NAME=$1
     VOX_NATIVE_SOURCE_DIR=$2
-    shift 2
-    VOX_NATIVE_TREES=("$@")
+    VOX_NATIVE_TREES=()
     VOX_NATIVE_REV=$rev
     VOX_NATIVE_SNAPSHOT=false
     trap vox_native_exit EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
+}
+
+# vox_native_build_trees <build tree>...
+#
+# Records the build trees, at the point where the run starts to write them from the sources that
+# are checked out. Before this call the run has written none: the trees, when there are any, are
+# those of an earlier build.
+vox_native_build_trees() {
+    VOX_NATIVE_TREES=("$@")
 }
 
 # vox_native_snapshot_libs <jniLibs directory> <backup directory> <pattern>...
@@ -78,8 +87,10 @@ vox_native_own_libs() {
 # inside a build tree that this removes.
 #
 # The sources are checked out at the recorded commit when they are at another one. That checkout is
-# a change of source revision, so the recorded build trees, configured from the other revision, are
-# removed with it; a run that moved no source keeps its trees.
+# a change of source revision, so the build trees this run began to write from the other revision,
+# those vox_native_build_trees recorded, are removed with it. A run that moved no source keeps its
+# trees, and so does a run that ends before it records them: they are still configured from the
+# commit the sources go back to.
 #
 # When the libraries were recorded, the recorded list says what jniLibs held. A recorded library
 # that differs from its copy in the backup, or is gone, is copied back with its times. An own

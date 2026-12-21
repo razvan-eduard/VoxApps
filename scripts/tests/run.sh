@@ -1109,8 +1109,8 @@ done
 
 # `native_sandbox DIR ENGINE` puts a tree of its own around a copy of ENGINE's build script and of
 # scripts/lib: an engine source directory that needs no submodule, an NDK folder with a strip tool
-# and an OpenMP runtime, a version catalogue that pins an NDK no machine has, and a bin directory
-# whose git, cmake, nm and gh are stubs. The strip tool exits with STUB_STRIP_EXIT, 0 when unset.
+# and an OpenMP runtime, a version catalogue that pins $NATIVE_NDK_PIN, an NDK no machine has, and
+# a bin directory whose git, cmake, nm and gh are stubs. The strip tool exits with STUB_STRIP_EXIT, 0 when unset.
 #
 # The stub cmake writes CMakeCache.txt for a configure, a libOpenCL.a holding `built` for a build of
 # a tree named *-opencl-stub, and the engine's library for any other build. It logs each call to
@@ -1128,6 +1128,7 @@ done
 # files that only append their call to DIR/published, and the stub gh appends its own to DIR/gh.log,
 # so a publish by any route leaves a line and reaches nothing.
 NATIVE_PIN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+NATIVE_NDK_PIN=0.0.0-sandbox
 native_sandbox() {
     local dir=$1 engine=$2 cpp="$1/vox-commander/src/main/cpp" ndk="$1/ndk/toolchains/llvm/prebuilt/host" tool
     mkdir -p "$dir/scripts/lib" "$dir/bin" "$dir/gradle" "$ndk/bin" "$ndk/lib/aarch64" \
@@ -1141,7 +1142,7 @@ native_sandbox() {
 #!/bin/bash
 exit "${STUB_STRIP_EXIT:-0}"
 EOF
-    printf 'ndk = "0.0.0-sandbox"\n' > "$dir/gradle/libs.versions.toml"
+    printf 'ndk = "%s"\n' "$NATIVE_NDK_PIN" > "$dir/gradle/libs.versions.toml"
     printf '%s\n' "$NATIVE_PIN" > "$dir/head"
     for tool in vox publish_llama_libs.sh publish_whisper_libs.sh; do
         cat > "$dir/scripts/$tool" <<'EOF'
@@ -1345,9 +1346,10 @@ native_release() {
 
 # After the upgrade checkout a build can stop at the NDK lookup, at the configure of the OpenCL
 # shim, at its build, or at the check that the build left a library. The NDK lookup fails with the
-# sandbox's NDK folder gone: VOX_NDK then names no folder and the catalogue pins an NDK no machine
-# has. A case holds only when the run checked out the newer tag and stopped at the exit it names:
-# the last step the stub cmake logged is that exit's, and it logged none before the NDK lookup.
+# sandbox's NDK folder gone: VOX_NDK then names no folder, and the lookup refuses an override that
+# names none. A case holds only when the run checked out the newer tag and stopped at the exit it
+# names: the last step the stub cmake logged is that exit's, and it logged none before the NDK
+# lookup.
 for engine in llama whisper; do
     for fault in ndk shim-configure shim-build shim-library; do
         scratch NATIVE
@@ -1399,6 +1401,29 @@ for before in previous none; do
             "exit $rc, sources at $(cat "$NATIVE/head" 2>/dev/null), libllama.so holds: $now"
     fi
 done
+
+# The NDK's libomp.so is there when the whisper build looks for it and gone when the deploy copies
+# it: the case removes it while the stub cmake holds the engine build. That is an exit after the
+# deploy began, with the new libwhisper.so in jniLibs already, and the previous one is back.
+scratch NATIVE
+if ! native_before "$NATIVE" whisper; then
+    bad "the whisper sandbox for a deploy that fails after its first copy could not be made"
+else
+    native_tags whisper
+    STUB_LATEST_TAG=$latest STUB_HEAD_TAG=$head_tag native_hold "$NATIVE" whisper --upgrade
+    began=$?
+    find "$NATIVE/ndk" -name libomp.so -exec rm -f {} +
+    native_release "$NATIVE"
+    if [ "$began" -ne 0 ] || ! grep -q 'Deploying' "$NATIVE/out" 2>/dev/null; then
+        bad "the stubbed whisper upgrade does not reach its deploy (it proves nothing)" \
+            "exit $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    elif [ "$rc" -ne 0 ] && native_put_back "$NATIVE" whisper; then
+        ok "a whisper deploy that fails after its first copy puts the previous libraries back"
+    else
+        bad "a whisper deploy that fails after its first copy leaves the new libwhisper.so" \
+            "$(native_seen "$NATIVE" whisper)"
+    fi
+fi
 
 # A TERM reaches the script alone while the engine build of an upgrade runs. bash runs the trap of a
 # signal once the command it waits for has ended, so the case lets the build end after the signal.
@@ -1470,6 +1495,38 @@ for engine in llama whisper; do
     else
         bad "the $engine build after an upgrade that failed in its build keeps a tree of the newer tag" \
             "exits $first then $rc, steps of the second build: $steps"
+    fi
+done
+
+# An upgrade stops before the run has written a tree: at the check for the file the engine's deploy
+# takes from the NDK, which follows the NDK lookup. The two trees of the build before it are still
+# configured from the pin the sources go back to, so both stay and the next build has only to
+# build.
+for engine in llama whisper; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" "$engine"; then
+        bad "the $engine sandbox for an upgrade that stops before it writes a tree could not be made"
+        continue
+    fi
+    needs="$NATIVE/ndk/toolchains/llvm/prebuilt/host/bin/llvm-strip"
+    [ "$engine" = llama ] || needs="$NATIVE/ndk/toolchains/llvm/prebuilt/host/lib/aarch64/libomp.so"
+    native_run "$NATIVE" "$engine"; first=$?
+    mv "$needs" "$needs.away"
+    native_upgrade "$NATIVE" "$engine"
+    mv "$needs.away" "$needs"
+    rm -f "$NATIVE/cmake.log"
+    native_run "$NATIVE" "$engine"; second=$?
+    steps=$(cut -d: -f1 "$NATIVE/cmake.log" 2>/dev/null | tr '\n' ' ')
+    if [ "$first" -ne 0 ] || [ "$rc" -eq 0 ] \
+            || ! grep -q "^checkout $latest" "$NATIVE/git.log" 2>/dev/null; then
+        bad "the stubbed $engine upgrade does not stop after a build that ended well (it proves nothing)" \
+            "exits $first then $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    elif [ "$second" -eq 0 ] && [ "$steps" = "build " ] \
+            && [ "$(cat "$NATIVE/head" 2>/dev/null)" = "$NATIVE_PIN" ]; then
+        ok "an upgrade of $engine that stops before it writes a tree keeps both trees"
+    else
+        bad "an upgrade of $engine that stops before it writes a tree removes a tree" \
+            "exits $first, $rc, $second, sources at $(cat "$NATIVE/head" 2>/dev/null), steps of the last build: $steps"
     fi
 done
 
@@ -1567,6 +1624,143 @@ for engine in llama whisper; do
     else
         bad "a failed $engine build that moved no source checks a revision out, or loses a tree" \
             "exits $rc then $second, steps of the second build: $steps, git ran: $(grep checkout "$NATIVE/git.log" 2>/dev/null | head -1)"
+    fi
+done
+
+log_blue "── a native build stops where its fault is ─────────────────"
+# The llama deploy strips its library with the NDK's llvm-strip, and the whisper deploy copies the
+# NDK's aarch64 libomp.so beside its own library. An NDK that lacks the file an engine needs stops
+# that engine's build as soon as the NDK is found: the stub cmake runs no step, jniLibs keeps what
+# it held, and the output names the file and says neither `stripped` nor `deployed`. After an
+# upgrade checkout the stop puts the pin back, as every failure exit does.
+for engine in llama whisper; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" "$engine"; then
+        bad "the $engine sandbox for an NDK that lacks a file could not be made"
+        continue
+    fi
+    lacks=llvm-strip
+    [ "$engine" = llama ] || lacks=libomp.so
+    find "$NATIVE/ndk" -name "$lacks" -exec rm -f {} +
+    native_upgrade "$NATIVE" "$engine"
+    if ! grep -q "^checkout $latest" "$NATIVE/git.log" 2>/dev/null; then
+        bad "the stubbed $engine upgrade checks out no newer tag (it proves nothing)" \
+            "exit $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    elif [ "$rc" -ne 0 ] && [ ! -e "$NATIVE/cmake.log" ] && grep -q "$lacks" "$NATIVE/out" \
+            && ! grep -qE 'stripped|deployed' "$NATIVE/out" && native_put_back "$NATIVE" "$engine"; then
+        ok "an NDK with no $lacks stops the $engine build before it compiles, and the upgrade goes back"
+    else
+        bad "an NDK with no $lacks does not stop the $engine build before it compiles" \
+            "$(native_seen "$NATIVE" "$engine"), steps: $(cut -d: -f1 "$NATIVE/cmake.log" 2>/dev/null | tr '\n' ' ')"
+    fi
+done
+
+# The OpenMP runtime is the libomp.so of a folder named aarch64. Here the host folder of the NDK
+# has that word in its name and the only libomp.so is in the folder of another architecture: the
+# whisper build stops as it does with none.
+scratch NATIVE
+prebuilt="$NATIVE/ndk/toolchains/llvm/prebuilt"
+if ! native_before "$NATIVE" whisper || ! mv "$prebuilt/host" "$prebuilt/linux-aarch64" \
+        || ! mv "$prebuilt/linux-aarch64/lib/aarch64" "$prebuilt/linux-aarch64/lib/arm"; then
+    bad "the whisper sandbox for a libomp.so of another architecture could not be made"
+else
+    native_run "$NATIVE" whisper; rc=$?
+    if [ "$rc" -ne 0 ] && [ ! -e "$NATIVE/cmake.log" ] && grep -q 'libomp\.so' "$NATIVE/out"; then
+        ok "a libomp.so of another architecture stops the whisper build, in an NDK whose path holds aarch64"
+    else
+        bad "the whisper build takes a libomp.so of another architecture in an NDK whose path holds aarch64" \
+            "exit $rc, steps: $(cut -d: -f1 "$NATIVE/cmake.log" 2>/dev/null | tr '\n' ' ')"
+    fi
+fi
+
+# A Windows NDK names its strip tool llvm-strip.exe. An NDK that holds only that name builds and
+# deploys as one that holds llvm-strip does.
+scratch NATIVE
+prebuilt="$NATIVE/ndk/toolchains/llvm/prebuilt"
+if ! native_before "$NATIVE" llama \
+        || ! mv "$prebuilt/host/bin/llvm-strip" "$prebuilt/host/bin/llvm-strip.exe"; then
+    bad "the llama sandbox for an NDK whose strip tool is llvm-strip.exe could not be made"
+else
+    native_run "$NATIVE" llama; rc=$?
+    if [ "$rc" -eq 0 ] && grep -q stripped "$NATIVE/out" \
+            && [ "$(cat "$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a/libllama.so" 2>/dev/null)" = engine ]; then
+        ok "an NDK whose strip tool is llvm-strip.exe builds and deploys llama"
+    else
+        bad "an NDK whose strip tool is llvm-strip.exe stops the llama build" \
+            "exit $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    fi
+fi
+
+# An NDK reached through symlinks, as an SDK tree assembled from them is: VOX_NDK names a symlink to
+# the NDK folder, and the host folder under `prebuilt`, below the folder the strip lookup starts in,
+# is a symlink too. The lookups of the two files follow both, so each engine builds and deploys.
+for engine in llama whisper; do
+    scratch NATIVE
+    prebuilt="$NATIVE/ndk.real/toolchains/llvm/prebuilt"
+    if ! native_before "$NATIVE" "$engine" || ! mv "$NATIVE/ndk" "$NATIVE/ndk.real" \
+            || ! ln -s "$NATIVE/ndk.real" "$NATIVE/ndk" || ! mv "$prebuilt/host" "$NATIVE/host.real" \
+            || ! ln -s "$NATIVE/host.real" "$prebuilt/host"; then
+        bad "the $engine sandbox for an NDK behind symlinks could not be made"
+        continue
+    fi
+    native_run "$NATIVE" "$engine"; rc=$?
+    if [ "$rc" -eq 0 ] \
+            && [ "$(cat "$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a/lib$engine.so" 2>/dev/null)" = engine ]; then
+        ok "an NDK behind symlinks builds and deploys $engine"
+    else
+        bad "an NDK behind symlinks stops the $engine build" \
+            "exit $rc: $(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+    fi
+done
+
+# VOX_NDK names no folder while the NDK the catalogue pins is installed, in the SDK that ANDROID_HOME
+# names. The lookup refuses the override by name, and no build runs with the pinned NDK in its
+# place.
+for engine in llama whisper; do
+    scratch NATIVE
+    if ! native_before "$NATIVE" "$engine" || ! mkdir -p "$NATIVE/sdk/ndk" \
+            || ! mv "$NATIVE/ndk" "$NATIVE/sdk/ndk/$NATIVE_NDK_PIN"; then
+        bad "the $engine sandbox for a VOX_NDK that names no folder could not be made"
+        continue
+    fi
+    ANDROID_HOME="$NATIVE/sdk" native_run "$NATIVE" "$engine"; rc=$?
+    if [ "$rc" -ne 0 ] && [ ! -e "$NATIVE/cmake.log" ] \
+            && grep -F "$NATIVE/ndk" "$NATIVE/out" 2>/dev/null | grep -q VOX_NDK; then
+        ok "a VOX_NDK that names no folder stops the $engine build, with the pinned NDK installed"
+    else
+        bad "a VOX_NDK that names no folder lets the $engine build go on with the pinned NDK" \
+            "exit $rc, built with: $(grep -o 'CMAKE_TOOLCHAIN_FILE=[^ ]*' "$NATIVE/cmake.log" 2>/dev/null | head -1)"
+    fi
+done
+
+# The NDK lookup with no SDK to find. The script below runs it over the catalogue of $NATIVE with
+# vox_android_sdk replaced by a function that finds none: one of the paths the real one reads is
+# fixed, and a machine that has it could not run the case. `ndk_with_no_sdk VAR PATH` runs that
+# script with VAR set to PATH and no other NDK variable. The lookup returns the folder VAR names
+# when its name ends in the pinned version, and none for a folder of another version.
+scratch NATIVE
+mkdir -p "$NATIVE/gradle" "$NATIVE/kept/$NATIVE_NDK_PIN" "$NATIVE/kept/another"
+printf 'ndk = "%s"\n' "$NATIVE_NDK_PIN" > "$NATIVE/gradle/libs.versions.toml"
+cat > "$NATIVE/lookup.sh" <<'EOF'
+#!/bin/bash
+source "$1/scripts/lib/common.sh"
+vox_android_sdk() { return 1; }
+PROJECT_ROOT=$2
+vox_android_ndk
+EOF
+ndk_with_no_sdk() {
+    env -u VOX_NDK -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT "$1=$2" \
+        bash "$NATIVE/lookup.sh" "$VOX_ROOT" "$NATIVE" 2>/dev/null
+}
+for var in ANDROID_NDK_HOME ANDROID_NDK_ROOT; do
+    pinned=$(ndk_with_no_sdk "$var" "$NATIVE/kept/$NATIVE_NDK_PIN"); rc=$?
+    other=$(ndk_with_no_sdk "$var" "$NATIVE/kept/another"); other_rc=$?
+    if [ "$rc" -eq 0 ] && [ "$pinned" = "$NATIVE/kept/$NATIVE_NDK_PIN" ] \
+            && [ "$other_rc" -ne 0 ] && [ -z "$other" ]; then
+        ok "with no SDK found, the NDK lookup returns the pinned NDK that $var names, and no other"
+    else
+        bad "with no SDK found, the NDK lookup does not return the pinned NDK that $var names" \
+            "exit $rc, returned: $pinned; for another NDK exit $other_rc, returned: $other"
     fi
 done
 

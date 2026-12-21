@@ -45,10 +45,8 @@ fi
 
 cd "$LLAMA_DIR" || exit 1
 # From this call on, an exit with a non-zero status puts back the revision and the library this
-# run changed, whether an `exit 1`, a command failing under `set -e` or a signal makes it. The two
-# trees are configured from these sources: a rollback that checks the sources out removes both.
-vox_native_snapshot_source "llama.cpp" "$LLAMA_DIR" \
-    "$WRAPPER_DIR/$BUILD_DIR" "$OPENCL_STAGE_DIR"
+# run changed, whether an `exit 1`, a command failing under `set -e` or a signal makes it.
+vox_native_snapshot_source "llama.cpp" "$LLAMA_DIR"
 
 git fetch --tags > /dev/null 2>&1
 # llama.cpp releases are b-number tags, not semver.
@@ -85,12 +83,29 @@ vox_native_snapshot_libs "$PROJECT_JNI_DIR" "$BACKUP_DIR" "libllama.so"
 
 # --- 3. BUILD EXECUTION ---
 NDK_PATH=$(vox_android_ndk) || {
-    # vox_android_ndk has already said which version is wanted and how to get it; repeating
-    # "install an NDK" here would contradict it, since any NDK is exactly what will not do.
-    log_error "❌ The pinned Android NDK is not available."
-    log_error "   The line above says which version and how to install it."
+    # vox_android_ndk has already said why it gives no NDK: the pinned version and how to install
+    # it, an override that names no folder, or no SDK to look in. This line marks where the build
+    # stops.
+    log_error "❌ No Android NDK this build may use: the lines above say why."
     exit 1
 }
+
+# The deploy step strips the library with this tool, which a Windows NDK names llvm-strip.exe. It
+# is looked for here, before a build tree is cleaned or anything is compiled, so an NDK without it
+# stops the build at once. `find -L`: this folder, or one below it, can be a symlink, as in an SDK
+# tree assembled from them, and a find that follows none matches nothing there.
+STRIP_TOOL=$(find -L "$NDK_PATH/toolchains/llvm/prebuilt" \
+    \( -name "llvm-strip" -o -name "llvm-strip.exe" \) | head -1)
+if [ -z "$STRIP_TOOL" ]; then
+    log_error "❌ No llvm-strip under $NDK_PATH/toolchains/llvm/prebuilt."
+    log_error "   The deploy needs it, so the build stops before it compiles."
+    exit 1
+fi
+
+# From here on the run writes both trees from the sources that are checked out, so a rollback that
+# checks the sources out removes both. A stop above this line leaves them as an earlier build
+# configured them.
+vox_native_build_trees "$WRAPPER_DIR/$BUILD_DIR" "$OPENCL_STAGE_DIR"
 
 if [ "$UPGRADE_TRIGGERED" = true ] || [ "$FORCE_REBUILD" = true ]; then
     log_warn "🔥 Cleaning build directory..."
@@ -158,10 +173,7 @@ if [ -f "$LIB_LLAMA" ] && nm -D "$LIB_LLAMA" | grep -q "Java_com_voxapps_llamacp
     # AGP's strip task — unstripped it is ~60 MB of debug symbols around ~8 MB of code. The dynamic
     # (Java_*) symbols survive; the unstripped original stays in the build directory for
     # symbolication.
-    STRIP_TOOL=$(find "$NDK_PATH/toolchains/llvm/prebuilt" -name "llvm-strip" | head -1)
-    if [ -n "$STRIP_TOOL" ]; then
-        "$STRIP_TOOL" --strip-unneeded "$PROJECT_JNI_DIR/libllama.so"
-    fi
+    "$STRIP_TOOL" --strip-unneeded "$PROJECT_JNI_DIR/libllama.so"
     log_info "🎉 build successful and deployed ($(du -h "$PROJECT_JNI_DIR/libllama.so" | cut -f1) stripped)."
 else
     log_error "❌ Integrity check FAILED!"

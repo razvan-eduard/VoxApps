@@ -90,11 +90,15 @@ vox_ndk_version() {
 # different compiler is the failure this exists to prevent.
 vox_android_ndk() {
     local sdk want candidate
-    if [ -n "${VOX_NDK:-}" ] && [ -d "${VOX_NDK}" ]; then
-        printf '%s' "$VOX_NDK"; return 0
+    if [ -n "${VOX_NDK:-}" ]; then
+        [ -d "$VOX_NDK" ] && { printf '%s' "$VOX_NDK"; return 0; }
+        # An override that names no folder ends the lookup: going on to the pin would build with
+        # another NDK than the one asked for.
+        echo "ERROR: VOX_NDK names no folder: $VOX_NDK" >&2
+        echo "       Point it at an installed NDK, or unset it to build with the pinned one." >&2
+        return 1
     fi
     want=$(vox_ndk_version)
-    sdk=$(vox_android_sdk) || return 1
     # Only once the pin has had its say: an ambient NDK that happens to be the pinned one is fine.
     if [ -n "$want" ]; then
         for candidate in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
@@ -104,6 +108,12 @@ vox_android_ndk() {
         for candidate in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
             [ -n "$candidate" ] && [ -d "$candidate" ] && { printf '%s' "$candidate"; return 0; }
         done
+    fi
+    # The SDK is looked for only here: an NDK that one of those two variables names needs none.
+    if ! sdk=$(vox_android_sdk); then
+        echo "ERROR: no Android SDK found, so no NDK${want:+ $want} under one." >&2
+        echo "       Set ANDROID_HOME to it, or VOX_NDK to a specific NDK to override deliberately." >&2
+        return 1
     fi
     if [ -n "$want" ]; then
         [ -d "$sdk/ndk/$want" ] && { printf '%s' "$sdk/ndk/$want"; return 0; }
@@ -119,6 +129,7 @@ vox_android_ndk() {
         [ -n "$candidate" ] && { printf '%s' "$sdk/ndk/$candidate"; return 0; }
     fi
     [ -d "$sdk/ndk-bundle" ] && { printf '%s' "$sdk/ndk-bundle"; return 0; }
+    echo "ERROR: no NDK found under $sdk." >&2
     return 1
 }
 
