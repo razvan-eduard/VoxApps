@@ -410,8 +410,8 @@ Gradle task — see [§18](#18-dependency-graph)). The Kotlin side talks to it t
   prompt — under one sequence, every hook call evicted the preloaded NLU prefix and the next voice
   command repaid the whole prefill (and vice versa). The slots share one KV pool of `n_ctx` cells
   (4096 — every model in the lineup is served with at least a 4096-token context); when a call plus
-  the *other* slot's resident prefix cannot coexist, the other slot is evicted and repays its
-  prefill on its own next call.
+  every cell the *other* slot holds (its prompt, the tokens it generated and what a cancelled call
+  left) cannot coexist, the other slot is evicted and repays its prefill on its own next call.
 - **Longest-common-prefix KV reuse.** Per slot, the bridge compares the incoming prompt's tokens
   against the cached ones, keeps the longest common prefix resident, and decodes only from the
   divergence point. There is no per-call teardown; the next call trims the context back to the

@@ -1,15 +1,14 @@
 // The OpenCL import shim: every CL entry point ggml uses, forwarded through dlopen at runtime.
 //
-// Linking the real loader put "libOpenCL.so" into DT_NEEDED, and a hard DT_NEEDED is all-or-
-// nothing: on a device without the vendor driver the engine library itself refuses to load, which
-// killed the default NLU engine outright on every non-Qualcomm device (found by the emulator
-// smoke test, whose dlopen failed before a single test ran). This file is what ggml links
-// instead — a static archive, so the final .so has no OpenCL dependency at all.
+// Linking the real loader puts "libOpenCL.so" into DT_NEEDED, and a DT_NEEDED entry is all-or-
+// nothing: on a device without the vendor driver the engine library itself refuses to load, CPU
+// path included. This file is what ggml links instead — a static archive, so the final .so has no
+// OpenCL dependency at all.
 //
-// At runtime the first CL call dlopens the vendor driver. Present: every call forwards, and the
-// GPU works exactly as before. Absent: clGetPlatformIDs reports zero platforms, which is the
-// answer ggml's backend init already handles — device count zero, capacity query null, and the
-// probe's NO_GPU_BACKEND outcome instead of a dead library.
+// At runtime the first CL call dlopens the vendor driver. Present: every call forwards to it.
+// Absent: clGetPlatformIDs reports zero platforms, which ggml's backend init takes as no GPU: the
+// device count is zero, llama's capacity query returns null and its GPU probe ends with
+// NO_GPU_BACKEND, while the engine library loads and runs on the CPU.
 //
 // Symbols are hidden: each engine carries its own copy, and an exported clFoo from one library
 // must never satisfy a lookup from another.
@@ -38,14 +37,17 @@
     X(clEnqueueBarrierWithWaitList)\
     X(clEnqueueCopyBuffer)         \
     X(clEnqueueFillBuffer)         \
+    X(clEnqueueMapBuffer)          \
     X(clEnqueueMarkerWithWaitList) \
     X(clEnqueueNDRangeKernel)      \
     X(clEnqueueReadBuffer)         \
+    X(clEnqueueUnmapMemObject)     \
     X(clEnqueueWriteBuffer)        \
     X(clFinish)                    \
     X(clFlush)                     \
     X(clGetDeviceIDs)              \
     X(clGetDeviceInfo)             \
+    X(clGetKernelSubGroupInfo)     \
     X(clGetKernelWorkGroupInfo)    \
     X(clGetPlatformIDs)            \
     X(clGetPlatformInfo)           \
@@ -181,6 +183,11 @@ VOX_HIDDEN cl_int clGetKernelWorkGroupInfo(cl_kernel kernel, cl_device_id device
     return p_clGetKernelWorkGroupInfo(kernel, device, param_name, param_value_size, param_value, param_value_size_ret);
 }
 
+VOX_HIDDEN cl_int clGetKernelSubGroupInfo(cl_kernel kernel, cl_device_id device, cl_kernel_sub_group_info param_name, size_t input_value_size, const void *input_value, size_t param_value_size, void *param_value, size_t *param_value_size_ret) {
+    VOX_GUARD(clGetKernelSubGroupInfo) return CL_INVALID_OPERATION;
+    return p_clGetKernelSubGroupInfo(kernel, device, param_name, input_value_size, input_value, param_value_size, param_value, param_value_size_ret);
+}
+
 VOX_HIDDEN cl_int clEnqueueNDRangeKernel(cl_command_queue command_queue, cl_kernel kernel, cl_uint work_dim, const size_t *global_work_offset, const size_t *global_work_size, const size_t *local_work_size, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
     VOX_GUARD(clEnqueueNDRangeKernel) return CL_INVALID_OPERATION;
     return p_clEnqueueNDRangeKernel(command_queue, kernel, work_dim, global_work_offset, global_work_size, local_work_size, num_events_in_wait_list, event_wait_list, event);
@@ -204,6 +211,16 @@ VOX_HIDDEN cl_int clEnqueueCopyBuffer(cl_command_queue command_queue, cl_mem src
 VOX_HIDDEN cl_int clEnqueueFillBuffer(cl_command_queue command_queue, cl_mem buffer, const void *pattern, size_t pattern_size, size_t offset, size_t size, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
     VOX_GUARD(clEnqueueFillBuffer) return CL_INVALID_OPERATION;
     return p_clEnqueueFillBuffer(command_queue, buffer, pattern, pattern_size, offset, size, num_events_in_wait_list, event_wait_list, event);
+}
+
+VOX_HIDDEN void *clEnqueueMapBuffer(cl_command_queue command_queue, cl_mem buffer, cl_bool blocking_map, cl_map_flags map_flags, size_t offset, size_t size, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event, cl_int *errcode_ret) {
+    VOX_GUARD(clEnqueueMapBuffer) { if (errcode_ret) *errcode_ret = CL_INVALID_OPERATION; return NULL; }
+    return p_clEnqueueMapBuffer(command_queue, buffer, blocking_map, map_flags, offset, size, num_events_in_wait_list, event_wait_list, event, errcode_ret);
+}
+
+VOX_HIDDEN cl_int clEnqueueUnmapMemObject(cl_command_queue command_queue, cl_mem memobj, void *mapped_ptr, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
+    VOX_GUARD(clEnqueueUnmapMemObject) return CL_INVALID_OPERATION;
+    return p_clEnqueueUnmapMemObject(command_queue, memobj, mapped_ptr, num_events_in_wait_list, event_wait_list, event);
 }
 
 VOX_HIDDEN cl_int clEnqueueBarrierWithWaitList(cl_command_queue command_queue, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {

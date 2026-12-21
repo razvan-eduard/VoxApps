@@ -10,9 +10,9 @@
 
 #define LOG_TAG "LibWhisper"
 
-// The GPU micro-test that lived here is gone: no Kotlin caller bound it, and the
-// isolated probe process answers the same question with a real model on the real
-// inference path, which is the only answer worth persisting.
+// This bridge has no GPU test of its own. Whether the GPU works on a device is answered by the
+// isolated probe process, which runs a real model through these same entry points, so a native
+// crash in the driver ends that process and not the app.
 
 extern "C"
 JNIEXPORT jlong JNICALL
@@ -25,7 +25,7 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_initContext(
     const char* path = env->GetStringUTFChars(modelPath, nullptr);
 
     whisper_context_params params = whisper_context_default_params();
-    params.use_gpu = useGpu; // CRITICAL FIX: Respect the flag from Kotlin
+    params.use_gpu = useGpu; // the caller decides; whisper's own default is true
 
     __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, "Initializing context with path: %s, useGpu: %d", path, useGpu);
 

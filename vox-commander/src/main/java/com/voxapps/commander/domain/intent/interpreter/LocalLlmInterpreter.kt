@@ -192,6 +192,9 @@ class LocalLlmInterpreter(
      *  serializer ([LlamaBridge.cancel] excepted, by design). */
     private val mutex = Mutex()
 
+    /** The id of the latest [LlamaBridge.complete], counted up under [mutex]. */
+    private var lastCall = 0L
+
     /**
      * The user's *active* intent selection — what a caller means when it does not say which model
      * it wants. Null when no model is selected at all.
@@ -441,8 +444,12 @@ class LocalLlmInterpreter(
     /**
      * [LlamaBridge.complete] with cancellation wired through: the native call blocks this (IO)
      * thread, and cancelling the coroutine — the caller's scope dying, or [withTimeoutOrNull]'s
-     * 90s backstop — flips the native abort flag so the call returns within ~a token instead of
-     * holding the [mutex] for the rest of the decode.
+     * 90s backstop — cancels the native call so it returns as soon as it observes that (see
+     * [LlamaBridge.cancel]) instead of holding the [mutex] for the rest of the generation.
+     *
+     * The cancel names its call. The handler runs on whichever thread cancels: at once, ahead of
+     * the native call, when the coroutine is already cancelled here, and possibly after the native
+     * call has returned and the next one has begun.
      */
     private suspend fun completeCancellable(
         systemPrompt: String,
@@ -452,9 +459,10 @@ class LocalLlmInterpreter(
         temperature: Float = 0.1f,
         slot: Int = LlamaBridge.SLOT_NLU
     ): String? = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { bridge.cancel(handle) }
+        val call = ++lastCall
+        cont.invokeOnCancellation { bridge.cancel(handle, call) }
         val result = runCatching {
-            bridge.complete(handle, systemPrompt, userText, grammar, maxTokens, temperature, slot)
+            bridge.complete(handle, systemPrompt, userText, grammar, maxTokens, temperature, slot, call)
         }
         if (cont.isActive) {
             cont.resumeWith(result)

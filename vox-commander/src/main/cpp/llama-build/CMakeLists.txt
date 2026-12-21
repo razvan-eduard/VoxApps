@@ -48,6 +48,13 @@ get_filename_component(VOX_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../..
 add_compile_options("-ffile-prefix-map=${VOX_REPO_ROOT}=.")
 add_link_options("-Wl,--build-id=none")
 
+# --- 16 KB PAGES ---
+# The loader maps a LOAD segment only where its alignment covers the device's page size, and this
+# NDK's linker aligns to 4 KB unless told otherwise. 16 KB is the larger of the two page sizes
+# arm64 Android uses, and a library aligned to it loads on both. It lives here for the same reason
+# as the flags above: it shapes the library, so a change to it moves the tag.
+add_link_options("-Wl,-z,max-page-size=16384")
+
 add_subdirectory(../llama.cpp llama.cpp)
 
 add_library(

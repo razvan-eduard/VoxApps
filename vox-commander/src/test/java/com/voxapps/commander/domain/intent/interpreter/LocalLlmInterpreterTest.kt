@@ -15,8 +15,11 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -37,7 +40,8 @@ import java.util.Collections
  *  - the grammar is built and actually handed to the sampler on every NLU call, never silently
  *    dropped (free-text output that *sometimes* parses is the worst failure shape);
  *  - preload loads the model once and pays the prefill once;
- *  - a cancelled native call surfaces as "no intent", not a crash or a hang.
+ *  - a cancelled native call surfaces as "no intent", not a crash or a hang;
+ *  - a cancel names the call it is meant for, whether or not that call has begun.
  */
 class LocalLlmInterpreterTest {
 
@@ -47,6 +51,11 @@ class LocalLlmInterpreterTest {
         val completeCalls = Collections.synchronizedList(mutableListOf<Triple<String, String, String>>())
         val completeSlots = Collections.synchronizedList(mutableListOf<Int>())
         val completeMaxTokens = Collections.synchronizedList(mutableListOf<Int>())
+        /** Every [complete] and [cancel] in the order they arrived, each with the call id it carries. */
+        val callEvents = Collections.synchronizedList(mutableListOf<Pair<String, Long>>())
+        /** Run inside [loadModel] and [complete], where a test puts what happens meanwhile. */
+        var onLoad: () -> Unit = {}
+        var onComplete: () -> Unit = {}
         /** Errors thrown by upcoming [complete] calls, one per call, before any recording of a
          *  response — mimics the native fit check, which rejects before generating. */
         val completeErrors = ArrayDeque<RuntimeException>()
@@ -59,21 +68,24 @@ class LocalLlmInterpreterTest {
         override fun loadModel(path: String, nCtx: Int, nThreads: Int, nGpuLayers: Int): Long {
             loadCalls.add(path)
             loadGpuLayers.add(nGpuLayers)
+            onLoad()
             return nextHandle
         }
         override fun freeModel(handle: Long) { freeCount++ }
         override fun jsonSchemaToGrammar(schemaJson: String): String = "root ::= \"x\""
         override fun complete(
             handle: Long, systemPrompt: String, userText: String,
-            grammarGbnf: String, maxTokens: Int, temperature: Float, slot: Int
+            grammarGbnf: String, maxTokens: Int, temperature: Float, slot: Int, call: Long
         ): String? {
+            callEvents.add("complete" to call)
+            onComplete()
             completeCalls.add(Triple(systemPrompt, userText, grammarGbnf))
             completeSlots.add(slot)
             completeMaxTokens.add(maxTokens)
             completeErrors.removeFirstOrNull()?.let { throw it }
             return response
         }
-        override fun cancel(handle: Long) {}
+        override fun cancel(handle: Long, call: Long) { callEvents.add("cancel" to call) }
         override fun clearMemory(handle: Long) {}
         override fun contextTokenCount(handle: Long): Int = 0
         override fun lastTimings(handle: Long): LongArray? = null
@@ -176,6 +188,33 @@ class LocalLlmInterpreterTest {
         bridge.response = null
 
         assertNull(interpreter().processCommand("play scorpions", null))
+    }
+
+    @Test
+    fun `a coroutine cancelled before the native call starts cancels that call`() = runTest {
+        // Cancelled while the model loads, so the call that follows is reached already cancelled.
+        lateinit var command: Job
+        bridge.onLoad = { command.cancel() }
+        command = launch(start = CoroutineStart.LAZY) { interpreter().processCommand("play scorpions", null) }
+        command.join()
+
+        assertEquals(listOf("cancel" to 1L, "complete" to 1L), bridge.callEvents.toList())
+    }
+
+    @Test
+    fun `cancelling a running call names it and the next call has a higher id`() = runTest {
+        val i = interpreter()
+        lateinit var command: Job
+        bridge.onComplete = { command.cancel() }
+        command = launch(start = CoroutineStart.LAZY) { i.processCommand("play scorpions", null) }
+        command.join()
+        bridge.onComplete = {}
+        i.rawPrompt("summarize this", null)
+
+        assertEquals(
+            listOf("complete" to 1L, "cancel" to 1L, "complete" to 2L),
+            bridge.callEvents.toList()
+        )
     }
 
     @Test

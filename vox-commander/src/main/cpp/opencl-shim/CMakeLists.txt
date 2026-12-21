@@ -12,3 +12,7 @@ add_library(OpenCL STATIC opencl_shim.c)
 target_include_directories(OpenCL PRIVATE "${OPENCL_HEADERS_DIR}")
 # Hidden visibility so each engine's copy of the cl* symbols stays its own.
 target_compile_options(OpenCL PRIVATE -fvisibility=hidden)
+# The archive's debug info goes into the engine's library with its code, so the repository root is
+# mapped out of it as in the engine builds, which are CMake projects of their own.
+get_filename_component(VOX_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.." ABSOLUTE)
+target_compile_options(OpenCL PRIVATE "-ffile-prefix-map=${VOX_REPO_ROOT}=.")
