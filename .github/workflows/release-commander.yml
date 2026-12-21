@@ -173,10 +173,10 @@ jobs:
         run: |
           cp vox-commander/build/outputs/apk/release/vox-commander-release.apk \
              VoxCommander-${{ steps.version.outputs.tag }}.apk
-          echo "apk_path=VoxCommander-${{ steps.version.outputs.tag }}.apk" >> $GITHUB_OUTPUT
+          echo "apk_path=VoxCommander-${{ steps.version.outputs.tag }}.apk" >> "$GITHUB_OUTPUT"
           cp vox-commander/build/outputs/bundle/release/vox-commander-release.aab \
              VoxCommander-${{ steps.version.outputs.tag }}.aab
-          echo "aab_path=VoxCommander-${{ steps.version.outputs.tag }}.aab" >> $GITHUB_OUTPUT
+          echo "aab_path=VoxCommander-${{ steps.version.outputs.tag }}.aab" >> "$GITHUB_OUTPUT"
 
       # A signed APK is the one thing this workflow cannot be wrong about: an unsigned or
       # wrongly-signed build installs over nothing and, for a signature-level IPC app, silently
@@ -257,7 +257,7 @@ jobs:
             # Scoped to this app's own directory, and restricted to user-facing commit
             # types (feat/fix/perf) — otherwise the changelog lists every other app's
             # (and docs/chore/ci) commits too.
-            git log ${RANGE} --pretty=format:"- %s (%h)" --no-merges -- vox-commander/ \
+            git log "${RANGE}" --pretty=format:"- %s (%h)" --no-merges -- vox-commander/ \
               | grep -iE '^- (feat|fix|perf)(\(|!?:)' || echo "- Maintenance update"
             echo ""
             echo ""

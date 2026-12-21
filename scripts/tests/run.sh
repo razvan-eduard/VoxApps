@@ -46,18 +46,36 @@ restore() {
         rm -f "$f.testbak.part"
     done
 }
-trap 'trap "" INT TERM HUP; restore ${PLANTED[@]+"${PLANTED[@]}"}' EXIT
+
+# `scratch NAME` makes a directory for a section's own files and puts its path in the variable
+# NAME. The EXIT trap removes every such directory once the planted files are restored, so none
+# outlives the run, whatever ends it. A directory that cannot be made ends the run.
+SCRATCH=()
+scratch() {
+    local dir
+    if ! dir=$(mktemp -d) || [ -z "$dir" ]; then
+        log_error "❌ mktemp made no scratch directory"
+        exit 1
+    fi
+    SCRATCH+=("$dir")
+    printf -v "$1" '%s' "$dir"
+}
+trap 'trap "" INT TERM HUP; restore ${PLANTED[@]+"${PLANTED[@]}"}
+      rm -rf ${SCRATCH[@]+"${SCRATCH[@]}"}' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# With VOX_TEST_PROBE_FILE set, this script only plants a fault in that file and ends as
-# VOX_TEST_PROBE_END says: by the `exit` below, or by that signal, which arrives while a foreground
-# child still has the file to write to, as a case's own child has. It never reaches a case, so the
-# cases below can run it without starting a suite of their own.
+# With VOX_TEST_PROBE_FILE set, this script only plants a fault in that file, makes a scratch
+# directory whose path it writes to a file beside it, and ends as VOX_TEST_PROBE_END says: by the
+# `exit` below, or by that signal, which arrives while a foreground child still has the file to
+# write to, as a case's own child has. It never reaches a case, so the cases below can run it
+# without starting a suite of their own.
 if [ -n "${VOX_TEST_PROBE_FILE:-}" ]; then
     backup "$VOX_TEST_PROBE_FILE"
     printf 'planted\n' >> "$VOX_TEST_PROBE_FILE"
+    scratch PROBE_SCRATCH
+    printf '%s\n' "$PROBE_SCRATCH" > "$VOX_TEST_PROBE_FILE.scratch"
     if [ "${VOX_TEST_PROBE_END:-exit}" != exit ]; then
         (
             kill -s "$VOX_TEST_PROBE_END" $$
@@ -71,16 +89,18 @@ fi
 
 log_blue "── a planted fault never outlives the run ──────────────────"
 # The probe above, run on a throwaway file once per way a run can end. Each time the file must read
-# as it did before, with no backup beside it. A signal must also find the run waiting for its child
-# before it restores, or the child's last write would land on the restored file. A signal this run
-# was started with ignored reaches no trap, so it leaves no interrupt to check.
+# as it did before, with no backup beside it, and the probe's scratch directory must be gone. A
+# signal must also find the run waiting for its child before it restores, or the child's last write
+# would land on the restored file. A signal this run was started with ignored reaches no trap, so
+# it leaves no interrupt to check.
 PROBE_DIR=$(mktemp -d)
 for end in exit INT TERM HUP; do
     how="its own exit"; want=3
     if [ "$end" != exit ]; then
         how="SIG$end"; want=$((128 + $(kill -l "$end")))
         if ! bash -c 'trap "exit 0" "$0"; kill -s "$0" $$; exit 1' "$end"; then
-            skip "a run ended by $how leaves no planted fault and no backup" "$how is ignored in this run"
+            skip "a run ended by $how leaves no planted fault, backup or scratch directory" \
+                "$how is ignored in this run"
             continue
         fi
     fi
@@ -92,12 +112,15 @@ for end in exit INT TERM HUP; do
     waited=yes
     [ "$end" = exit ] || [ -e "$PROBE_DIR/victim.child-done" ] || waited=no
     backups=$(find "$PROBE_DIR" -name '*.testbak*' | wc -l | tr -d ' ')
+    made=$(cat "$PROBE_DIR/victim.scratch" 2>/dev/null)
+    scratch_gone=no
+    [ -z "$made" ] || [ -e "$made" ] || scratch_gone=yes
     if [ "$rc" -eq "$want" ] && [ "$waited" = yes ] && [ "$backups" -eq 0 ] \
-            && [ "$(cat "$PROBE_DIR/victim")" = original ]; then
-        ok "a run ended by $how leaves no planted fault and no backup"
+            && [ "$scratch_gone" = yes ] && [ "$(cat "$PROBE_DIR/victim")" = original ]; then
+        ok "a run ended by $how leaves no planted fault, backup or scratch directory"
     else
-        bad "a run ended by $how does not undo its planted fault" \
-            "exit $rc (expected $want), waited for its child: $waited, backups left: $backups, the file holds: $(tr '\n' ' ' < "$PROBE_DIR/victim")"
+        bad "a run ended by $how does not undo its planted fault or its scratch directory" \
+            "exit $rc (expected $want), waited for its child: $waited, backups left: $backups, scratch directory gone: $scratch_gone, the file holds: $(tr '\n' ' ' < "$PROBE_DIR/victim")"
     fi
 done
 rm -rf "$PROBE_DIR"
@@ -754,13 +777,20 @@ done
 log_blue "── upstream checks with the network stubbed ────────────────"
 # A stub bin directory first on PATH stands in for the network. `curl` answers per URL from
 # STUB_CURL_<n> pairs, answers every URL with the HTTP error page STUB_CURL_ERROR_PAGE (exit 22 under
-# --fail, as the real one), or fails as unreachable; `git` answers `ls-remote`, `fetch` and an `ls-tree` of
-# the stubbed upstream commit itself and hands every other command to the real git.
+# --fail, as the real one), or fails as unreachable, and writes its answer to the file `-o` names
+# when there is one; `git` answers `ls-remote`, `fetch` and an `ls-tree` of the stubbed upstream
+# commit itself and hands every other command to the real git.
 STUB_BIN=$(mktemp -d)
 REAL_GIT=$(command -v git)
 cat > "$STUB_BIN/curl" <<'EOF'
 #!/bin/bash
 url="${*: -1}"
+out=""; prev=""
+for a in "$@"; do
+    [ "$prev" != -o ] || out="$a"
+    prev="$a"
+done
+[ -z "$out" ] || exec > "$out"
 if [ -n "${STUB_CURL_ERROR_PAGE:-}" ]; then
     for a in "$@"; do
         case "$a" in --fail|-f*|-[a-zA-Z]*f*) exit 22 ;; esac
@@ -826,7 +856,11 @@ if [ -e vendor/makeacopy-upstream/.git ]; then
             "$(printf '%s' "$all" | grep -m1 'no longer exists upstream')"
     fi
 else
-    bad "docquad: vendor/makeacopy-upstream not initialized, stubbed checks not run"
+    # Both cases read the pinned commit out of the checkout, so neither runs without one.
+    skip "docquad: a changed ported file keeps stdout key=value only" \
+        "vendor/makeacopy-upstream is not initialized"
+    skip "docquad: a failed upstream fetch fails the check, ported files not reported gone" \
+        "vendor/makeacopy-upstream is not initialized"
 fi
 
 for name in newpipe_extractor vosk; do
@@ -900,6 +934,333 @@ if [ "$(cksum < "$TOML")" = "$TOML_SUM" ]; then
     ok "catalogue restored byte for byte"
 else
     bad "catalogue NOT restored — $TOML differs from before the test"
+fi
+
+log_blue "── actionlint over the workflows ───────────────────────────"
+# actionlint checks every workflow under .github/workflows, and shellcheck, called by it, checks
+# each of their `run:` blocks. Of a reusable workflow it also checks each call against the inputs
+# and secrets the workflow declares. Of a local action it checks the metadata only, the inputs and
+# outputs, and only through a workflow that uses the action: the steps of a composite action, their
+# `run:` blocks included, are not linted. Its binary comes from the release archive pinned in
+# scripts/lib/actionlint.sh.
+# shellcheck source=scripts/lib/actionlint.sh
+source "$VOX_ROOT/scripts/lib/actionlint.sh"
+scratch LINT
+
+# The download, driven through the stubbed curl: what arrives is kept only under the sha256 asked
+# for, and only a host that cannot be reached reads as unreachable.
+printf 'archive bytes\n' > "$LINT/served"
+SERVED_SHA=$(vox_sha256 "$LINT/served")
+OTHER_SHA=$(printf '%064d' 0)
+
+PATH="$STUB_BIN:$PATH" STUB_CURL_URL_1=tool.example STUB_CURL_BODY_1='archive bytes' \
+    vox_fetch_verified https://tool.example/a "$SERVED_SHA" "$LINT/kept/a" 2>/dev/null
+rc=$?
+if [ "$rc" -eq 0 ] && cmp -s "$LINT/served" "$LINT/kept/a"; then
+    ok "a download that matches its sha256 is kept"
+else
+    bad "a download that matches its sha256 is not kept (exit $rc)"
+fi
+
+PATH="$STUB_BIN:$PATH" STUB_CURL_URL_1=tool.example STUB_CURL_BODY_1='archive bytes' \
+    vox_fetch_verified https://tool.example/b "$OTHER_SHA" "$LINT/kept/b" 2>"$LINT/err"
+rc=$?
+left=$(find "$LINT/kept" -name 'b*' | wc -l | tr -d ' ')
+if [ "$rc" -eq 1 ] && [ "$left" -eq 0 ] && grep -q 'sha256 mismatch' "$LINT/err"; then
+    ok "a download with another sha256 fails and is not kept"
+else
+    bad "a download with another sha256 is accepted or kept (exit $rc, files left: $left)" \
+        "$(tr '\n' ' ' < "$LINT/err")"
+fi
+
+PATH="$STUB_BIN:$PATH" STUB_CURL_ERROR_PAGE='<html>404 Not Found</html>' \
+    vox_fetch_verified https://tool.example/c "$SERVED_SHA" "$LINT/kept/c" 2>/dev/null
+rc=$?
+left=$(find "$LINT/kept" -name 'c*' | wc -l | tr -d ' ')
+if [ "$rc" -eq 1 ] && [ "$left" -eq 0 ]; then
+    ok "an HTTP error fails the download, it does not read as an unreachable host"
+else
+    bad "an HTTP error does not fail the download (exit $rc, files left: $left)"
+fi
+
+# A destination whose directory cannot be made: its parent is a file.
+: > "$LINT/blocked"
+PATH="$STUB_BIN:$PATH" STUB_CURL_URL_1=tool.example STUB_CURL_BODY_1='archive bytes' \
+    vox_fetch_verified https://tool.example/d "$SERVED_SHA" "$LINT/blocked/d" 2>"$LINT/err"
+rc=$?
+if [ "$rc" -eq 1 ] && grep -qF "cannot write to $LINT/blocked" "$LINT/err"; then
+    ok "a cache directory that cannot be written is named as the cause"
+else
+    bad "a cache directory that cannot be written is not named as the cause (exit $rc)" \
+        "$(tr '\n' ' ' < "$LINT/err")"
+fi
+
+# No sha256 to match, and a sha256sum that prints none: one empty value does not match another.
+mkdir -p "$LINT/nosum"
+printf '#!/bin/sh\n' > "$LINT/nosum/sha256sum"
+chmod +x "$LINT/nosum/sha256sum"
+PATH="$LINT/nosum:$STUB_BIN:$PATH" STUB_CURL_URL_1=tool.example STUB_CURL_BODY_1='archive bytes' \
+    vox_fetch_verified https://tool.example/e "" "$LINT/kept/e" 2>/dev/null
+rc=$?
+left=$(find "$LINT/kept" -name 'e*' | wc -l | tr -d ' ')
+if [ "$rc" -eq 1 ] && [ "$left" -eq 0 ]; then
+    ok "a download is refused when no sha256 is given and none can be computed"
+else
+    bad "a download with no sha256 given and none computed is kept (exit $rc, files left: $left)"
+fi
+
+# A cache that holds another archive under the pinned archive's name, here one whose `actionlint`
+# is a script, and a host that cannot be reached.
+ARCHIVE="actionlint_${ACTIONLINT_VERSION}_$(vox_actionlint_platform).tar.gz"
+mkdir -p "$LINT/cache/voxapps" "$LINT/other" "$LINT/unpacked"
+printf '#!/bin/sh\n' > "$LINT/other/actionlint"
+tar -czf "$LINT/cache/voxapps/$ARCHIVE" -C "$LINT/other" actionlint
+out=$(PATH="$STUB_BIN:$PATH" XDG_CACHE_HOME="$LINT/cache" \
+      vox_actionlint "$LINT/unpacked" 2>/dev/null); rc=$?
+left=$(find "$LINT/cache" "$LINT/unpacked" -type f | wc -l | tr -d ' ')
+if [ "$rc" -eq 2 ] && [ -z "$out" ] && [ "$left" -eq 0 ]; then
+    ok "a cached archive with another sha256 is removed, not unpacked; an unreachable host reads as one"
+else
+    bad "a cached archive with another sha256 is used, or an unreachable host is misread" \
+        "exit $rc, files left: $left, printed: $out"
+fi
+
+# obtain <dir>: fetches the pinned actionlint into <dir> and prints the verdict: "run <path of the
+# binary>", "skip" when its release host cannot be reached, "bad" for every other failure. Where
+# GITHUB_ACTIONS is true, which is on a GitHub runner, an unreachable host is "bad" as well: there
+# the lint is never skipped.
+obtain() {
+    local bin rc
+    bin=$(vox_actionlint "$1" 2>"$LINT/err"); rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf 'run %s\n' "$bin"
+    elif [ "$rc" -eq 2 ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+        echo skip
+    else
+        echo bad
+    fi
+}
+
+# A host that cannot be reached and a cache that holds nothing, on a GitHub runner and off one.
+mkdir -p "$LINT/cold"
+verdict=$(PATH="$STUB_BIN:$PATH" XDG_CACHE_HOME="$LINT/cold" GITHUB_ACTIONS=true \
+          obtain "$LINT/unpacked")
+if [ "$verdict" = bad ]; then
+    ok "on a GitHub runner an unreachable release host fails the lint"
+else
+    bad "on a GitHub runner an unreachable release host does not fail the lint" "verdict: $verdict"
+fi
+verdict=$(PATH="$STUB_BIN:$PATH" XDG_CACHE_HOME="$LINT/cold" GITHUB_ACTIONS='' \
+          obtain "$LINT/unpacked")
+if [ "$verdict" = skip ]; then
+    ok "off a GitHub runner an unreachable release host skips the lint"
+else
+    bad "off a GitHub runner an unreachable release host does not skip the lint" "verdict: $verdict"
+fi
+
+verdict=$(obtain "$LINT/bin")
+if [ "$verdict" = skip ]; then
+    skip "actionlint over the workflows" "its release host is unreachable"
+elif [ "$verdict" = bad ]; then
+    bad "actionlint $ACTIONLINT_VERSION could not be obtained" "$(tr '\n' ' ' < "$LINT/err")"
+elif ! command -v shellcheck >/dev/null 2>&1; then
+    bad "shellcheck is not on PATH: actionlint checks the run: blocks through it"
+else
+    ACTIONLINT=${verdict#run }
+    ok "actionlint $ACTIONLINT_VERSION: the release archive matches its pinned sha256"
+
+    # lint_tree <root> [flag...]: one finding per line; no line, no finding. Run from the repository
+    # root it is given, which is where actionlint resolves a workflow or an action named by path and
+    # reads .github/actionlint.yaml.
+    lint_tree() { (cd "$1" && shift && "$ACTIONLINT" -oneline -no-color "$@") 2>&1; }
+
+    # workflow_files <root>: the workflow files of a tree, one per line.
+    workflow_files() {
+        find "$1/.github/workflows" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) | sort
+    }
+
+    # copy_tree <dir>: a copy of .github under <dir>, which is made the root of a repository of its
+    # own, as actionlint lints a tree only inside a repository. Fails when either step does.
+    copy_tree() { mkdir -p "$1" && cp -R .github "$1/.github" && git init -q "$1" >/dev/null 2>&1; }
+
+    # The findings come on stdout. With -verbose, stderr tells how many files actionlint linted,
+    # which has to be every workflow file there is.
+    wf_count=$(workflow_files "$VOX_ROOT" | wc -l | tr -d ' ')
+    out=$(cd "$VOX_ROOT" && "$ACTIONLINT" -oneline -no-color -verbose 2>"$LINT/verbose"); rc=$?
+    linted=$(sed -n 's/^verbose: Linting \([0-9][0-9]*\) files$/\1/p' "$LINT/verbose" | head -1)
+    if [ "$rc" -eq 0 ] && [ -z "$out" ] && [ "$wf_count" -gt 0 ] \
+            && [ "${linted:-0}" -eq "$wf_count" ]; then
+        ok "actionlint reports nothing over the $wf_count workflows"
+    else
+        found=$(printf '%s\n' "$out" | grep -c . || true)
+        bad "actionlint reports $found finding(s), and linted ${linted:-0} of the $wf_count workflows (exit $rc)"
+        printf '%s\n' "$out" | grep . | sed 's/^/      /'
+        [ "$rc" -le 1 ] || tail -1 "$LINT/verbose" | sed 's/^/      /'
+    fi
+
+    # .github/actionlint.yaml filters one message in two workflows. What it filters is the findings
+    # actionlint reports when it reads no configuration, less those it reports with it.
+    # filtered_fault <root> prints what is wrong with that set, and nothing when it is one finding
+    # in each of the two workflows, each on an `options:` line that holds an empty option.
+    filtered_fault() {
+        local root="$1" hidden f n at
+        hidden=$(comm -13 <(lint_tree "$root" | sort) \
+                          <(lint_tree "$root" -config-file /dev/null | sort))
+        for f in .github/workflows/release-commander.yml .github/workflows/release-vision.yml; do
+            n=$(printf '%s\n' "$hidden" | grep -c "^$f:" || true)
+            at=$(printf '%s\n' "$hidden" | grep -m1 "^$f:" | cut -d: -f2)
+            if [ "$n" -ne 1 ]; then
+                printf '%s: %s findings filtered, expected 1; ' "$f" "$n"
+            elif ! sed -n "${at}p" "$root/$f" | grep -qE "^[[:space:]]*options:.*(''|\"\")"; then
+                printf '%s:%s: filtered, and not an options line with an empty option; ' "$f" "$at"
+            fi
+        done
+        n=$(printf '%s\n' "$hidden" | grep -c . || true)
+        [ "$n" -eq 2 ] || printf '%s findings filtered in all, expected 2' "$n"
+    }
+    fault=$(filtered_fault "$VOX_ROOT")
+    if [ -z "$fault" ]; then
+        ok "the actionlint configuration filters 2 findings, each an empty choice option"
+    else
+        bad "the actionlint configuration filters more than the two empty choice options" "$fault"
+    fi
+
+    # The same question of a copy in which one of the two workflows ends with a step whose `run:` is
+    # an empty string, which the configuration filters too. The answer has to be that one finding
+    # more, and no other fault: a copy that actionlint does not lint has none filtered at all.
+    SCOPE="$LINT/scope"
+    want=".github/workflows/release-vision.yml: 2 findings filtered, expected 1; "
+    want="${want}3 findings filtered in all, expected 2"
+    if ! copy_tree "$SCOPE"; then
+        bad "no throwaway repository for a second empty string: what the configuration filters is untested"
+    else
+        printf "      - run: ''\n" >> "$SCOPE/.github/workflows/release-vision.yml"
+        fault=$(filtered_fault "$SCOPE")
+        if [ "$fault" = "$want" ]; then
+            ok "a second empty string that the configuration filters is reported"
+        else
+            bad "a second empty string that the configuration filters is not reported as one (it proves nothing)" \
+                "$fault"
+        fi
+    fi
+
+    # actionlint checks the inputs and outputs of a local action only where a workflow uses it.
+    # unused_actions <root>: the directory of each local action of a tree that no workflow of the
+    # tree names in a `uses:` key, one per line. A `uses:` inside a comment is no use.
+    unused_actions() {
+        local root="$1" meta dir used files=()
+        while IFS= read -r meta; do files+=("$meta"); done < <(workflow_files "$root")
+        while IFS= read -r meta; do
+            dir=$(dirname "${meta#"$root"/}")
+            used="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?\./$dir/?[\"']?[[:space:]]*(#.*)?\$"
+            if [ "${#files[@]}" -eq 0 ] || ! grep -qE "$used" "${files[@]}"; then
+                printf '%s\n' "$dir"
+            fi
+        done < <(find "$root/.github/actions" -type f \( -name action.yml -o -name action.yaml \) \
+                     2>/dev/null | sort)
+    }
+    action_count=$(find .github/actions -type f \( -name action.yml -o -name action.yaml \) \
+        2>/dev/null | wc -l | tr -d ' ')
+    unused=$(unused_actions "$VOX_ROOT" | tr '\n' ' ')
+    if [ -z "$unused" ]; then
+        ok "each of the $action_count local actions is used by a workflow, so its inputs and outputs are checked"
+    else
+        bad "local actions no workflow uses, so nothing checks their inputs and outputs: $unused"
+    fi
+
+    # A lint that only ever passes proves nothing. Each fault is planted in a copy of .github under
+    # a throwaway repository root, and has to come back as a finding of its own kind.
+    TREE="$LINT/tree"
+    if ! copy_tree "$TREE"; then
+        bad "no throwaway repository for the planted faults: the lint is untested"
+    else
+        cat > "$TREE/.github/workflows/planted-reusable.yml" <<'EOF'
+name: Planted reusable
+on:
+  workflow_call:
+    inputs:
+      app:
+        required: true
+        type: string
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo built
+EOF
+        cat > "$TREE/.github/workflows/planted-caller.yml" <<'EOF'
+name: Planted caller
+on: workflow_dispatch
+jobs:
+  call:
+    uses: ./.github/workflows/planted-reusable.yml
+    with:
+      appp: commander
+EOF
+        cat > "$TREE/.github/workflows/planted-shell.yml" <<'EOF'
+name: Planted shell error
+on: workflow_dispatch
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if true; then
+            echo unclosed
+EOF
+        first_action=$(find .github/actions -type f \( -name action.yml -o -name action.yaml \) \
+            2>/dev/null | sort | head -1)
+        [ -z "$first_action" ] || printf 'name: Planted\n' > "$TREE/$first_action"
+        out=$(lint_tree "$TREE")
+
+        if printf '%s\n' "$out" | grep -qE '^\.github/workflows/planted-caller\.yml:.*\[workflow-call\]$'; then
+            ok "actionlint fails on an input the called workflow does not declare"
+        else
+            bad "actionlint PASSED a caller whose input the called workflow does not declare (it proves nothing)"
+        fi
+        if printf '%s\n' "$out" | grep -qE '^\.github/workflows/planted-shell\.yml:.*\[shellcheck\]$'; then
+            ok "actionlint fails on a shell error in a run: block"
+        else
+            bad "actionlint PASSED a run: block with a shell error (it proves nothing)"
+        fi
+        if [ -z "$first_action" ]; then
+            :
+        elif printf '%s\n' "$out" | grep -qE '\[action\]$'; then
+            ok "actionlint fails on a local action whose metadata is not valid"
+        else
+            bad "actionlint PASSED a local action whose metadata is not valid (it proves nothing)"
+        fi
+
+        # Two more local actions in the copy: one that only a comment names, and one that a
+        # workflow with the .yaml extension uses.
+        mkdir -p "$TREE/.github/actions/planted-unused" "$TREE/.github/actions/planted-used"
+        cat > "$TREE/.github/actions/planted-unused/action.yml" <<'EOF'
+name: Planted
+description: Planted
+runs:
+  using: composite
+  steps:
+    - run: echo planted
+      shell: bash
+EOF
+        cp "$TREE/.github/actions/planted-unused/action.yml" "$TREE/.github/actions/planted-used/"
+        cat > "$TREE/.github/workflows/planted-user.yaml" <<'EOF'
+name: Planted user
+on: workflow_dispatch
+jobs:
+  use:
+    runs-on: ubuntu-latest
+    steps:
+      # uses: ./.github/actions/planted-unused
+      - uses: ./.github/actions/planted-used
+EOF
+        unused=$(unused_actions "$TREE" | tr '\n' ' ')
+        if [ "$unused" = ".github/actions/planted-unused " ]; then
+            ok "a local action that only a comment names is reported unused, one a .yaml workflow uses is not"
+        else
+            bad "the unused local action is not the one reported (it proves nothing)" "reported: $unused"
+        fi
+    fi
 fi
 rm -rf "$STUB_BIN"
 

@@ -149,7 +149,7 @@ jobs:
             # Scoped to this app's own directory, and restricted to user-facing commit
             # types (feat/fix/perf) — otherwise the changelog lists every other app's
             # (and docs/chore/ci) commits too.
-            git log ${RANGE} --pretty=format:"- %s (%h)" --no-merges -- vox-notes/ \
+            git log "${RANGE}" --pretty=format:"- %s (%h)" --no-merges -- vox-notes/ \
               | grep -iE '^- (feat|fix|perf)(\(|!?:)' || echo "- Maintenance update"
             echo ""
             echo ""

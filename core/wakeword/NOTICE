@@ -23,9 +23,8 @@ Each patch is maintained as a real, storable diff under core/wakeword/patches/ �
 file, regenerated with scripts/regen_openwakeword_patch.sh whenever a patch changes. Which file a
 patch covers is read out of the patch itself, so adding one to that folder is the whole of adding a
 patch; nothing else lists them. scripts/verify_vendored_patches.sh asserts that src/main is exactly
-upstream plus these patches, and .github/workflows/verify-vendor-patches.yml runs it whenever the
-vendored tree or a patch changes — the 0.05 logging change above had been sitting in the vendored
-copy unrecorded, which means the next re-vendor would have dropped it without failing a build. On an
+upstream plus these patches, and the scripts job of .github/workflows/ci.yml runs it, through
+./scripts/vox test, on every push to main and every pull request against main. On an
 upstream release, the scheduled sync-openwakeword.yml workflow re-vendors the sources and
 auto-applies every patch file — opening a PR that's already merged + compiled + tested in the
 common case. It only needs a manual merge if a patch genuinely conflicts (upstream changed the same

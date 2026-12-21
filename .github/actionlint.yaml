@@ -1,0 +1,10 @@
+# GitHub accepts an empty string as an option of a choice input; actionlint reports one as
+# "string should not be empty". That message is filtered for the two workflows that offer a blank
+# option, and for no other file.
+paths:
+  .github/workflows/release-commander.yml:
+    ignore:
+      - '^string should not be empty$'
+  .github/workflows/release-vision.yml:
+    ignore:
+      - '^string should not be empty$'

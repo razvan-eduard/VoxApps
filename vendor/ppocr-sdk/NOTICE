@@ -45,9 +45,9 @@ scripts/regen_ppocr_sdk_patch.sh whenever a patch changes). Which files belong t
 out of the patch itself, so adding one to that folder is the whole of adding a patch — nothing else
 lists them. scripts/check_ppocr_sdk_version.sh checks whether upstream has moved past the pinned
 commit and whether each stored patch would still apply cleanly against the newer tree, and
-scripts/verify_ppocr_sdk_patches.sh asserts that src/main is exactly upstream plus these patches —
-run in CI by .github/workflows/verify-vendor-patches.yml whenever the vendored tree or a patch
-changes.
+scripts/verify_vendored_patches.sh asserts that src/main is exactly upstream plus these patches —
+run in CI by the scripts job of .github/workflows/ci.yml, through ./scripts/vox test, on every push
+to main and every pull request against main.
 
 Used by vox-vision for on-device OCR (PP-OCRv5 mobile detection + recognition models). Model files
 themselves are NOT vendored here — they are downloaded at runtime from a GitHub Release on this repo
