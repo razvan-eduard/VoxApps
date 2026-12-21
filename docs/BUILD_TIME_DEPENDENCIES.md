@@ -26,7 +26,7 @@ two patterns:
 | llama.cpp | `vox-commander/src/main/cpp/llama.cpp` | *is* the submodule | *is* the submodule | No | Yes (CMake, every build if stale) | `autoCompileLlama` | `sync-llama.yml` (monthly) |
 | OpenCL-Headers | both engine builds (`vox-commander`) | `vendor/OpenCL-Headers` (Khronos, pinned submodule) | — (compile-time headers only; the companion import stub is the in-repo `vox-commander/src/main/cpp/opencl-shim/`, a static dlopen shim cross-compiled once per build tree, never deployed) | No | No (headers) | none | none |
 | OpenWakeWord | `core/wakeword` | `vendor/openwakeword-android-kt` (submodule) | `core/wakeword/src/...` | Yes — 3 patches | No (plain Kotlin/ONNX Runtime) | `autoCheckOpenWakeWord` | `sync-openwakeword.yml` (Wed) |
-| OpenCV | `vendor/ppocr-sdk/opencv/` (gitignored output) | `vendor/opencv` (submodule, tag `5.0.0`) | — (build output only, not vendored as source) | No | Yes (CMake, skips only if the built commit matches the pinned submodule commit — see below) | `autoCompileOpenCv` | `sync-opencv.yml` (Thu) |
+| OpenCV | `vendor/ppocr-sdk/opencv/` (gitignored output) | `vendor/opencv` (submodule, tag `5.1.0`) | — (build output only, not vendored as source) | No | Yes (CMake, skips only if the built commit matches the pinned submodule commit — see below) | `autoCompileOpenCv` | `sync-opencv.yml` (Thu) |
 | PaddleOCR ppocr-sdk | `vendor/ppocr-sdk` | `vendor/paddleocr-upstream` (submodule, sparse-checked-out) | `vendor/ppocr-sdk/src/...` | Yes — 4 patches | No (plain Kotlin) | none yet | `sync-ppocr-sdk.yml` (Fri) |
 | MakeACopy DocQuad SDK | `vendor/docquad-sdk` (used by `vox-vision`) | `vendor/makeacopy-upstream` (submodule, sparse-checked-out) | `vendor/docquad-sdk/src/...` | No — a from-scratch Kotlin port of 4 upstream Java files (see its `NOTICE`) | No (plain Kotlin) | none | none — `scripts/check_docquad_sdk_version.sh` via `./scripts/vox check docquad`, informational only: a textual patch cannot be dry-run across a language rewrite, so it reports whether the ported files moved upstream and a human decides on a re-port |
 
@@ -409,7 +409,7 @@ summarized here for completeness alongside its siblings:
 
 ## Pattern B: OpenCV (vendored unmodified, compiled at build time)
 
-`vendor/opencv` is a **git submodule** pointing at `opencv/opencv` directly, pinned to tag `5.0.0`,
+`vendor/opencv` is a **git submodule** pointing at `opencv/opencv` directly, pinned to tag `5.1.0`,
 used unmodified. It replaces a stale, unmaintained Maven dependency
 (`com.quickbirdstudios:opencv:4.5.3`, last published 2021-09-15) whose prebuilt native library fails
 to `dlopen` on modern Android (missing Bionic libc symbol `__sfp_handle_exceptions`).

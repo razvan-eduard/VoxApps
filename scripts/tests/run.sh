@@ -537,8 +537,8 @@ fi
 V_GRADLE=$(so_list vox-vision/build.gradle.kts 'val dlcLibs = listOf(')
 V_KT=$(so_list vox-vision/src/main/java/com/voxapps/vision/data/NativeLibManager.kt 'libs = listOf(')
 v_count=$(printf '%s\n' "$V_KT" | grep -c . || true)
-if [ "$v_count" -eq 10 ] && [ "$V_GRADLE" = "$V_KT" ]; then
-    ok "vision's DLC list agrees between build and loader (10 libs)"
+if [ "$v_count" -eq 9 ] && [ "$V_GRADLE" = "$V_KT" ]; then
+    ok "vision's DLC list agrees between build and loader (9 libs)"
 else
     bad "vision dlcLibs and NativeLibManager.libs disagree" \
         "gradle=[${V_GRADLE//$'\n'/ }] kt=[${V_KT//$'\n'/ }]"

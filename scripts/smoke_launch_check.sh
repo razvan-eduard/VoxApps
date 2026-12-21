@@ -37,7 +37,8 @@ adb install -r "$APK" || { log_error "Install failed."; exit 1; }
 adb logcat -c 2>/dev/null || true
 
 log_blue "🚀 Launching $APP_ID..."
-adb shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 \
+# monkey refuses to start on a device with no physical system keys unless their share is zero.
+adb shell monkey --pct-syskeys 0 -p "$APP_ID" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 \
     || { log_error "Launch failed."; exit 1; }
 
 sleep "$WAIT_SECONDS"

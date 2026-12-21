@@ -819,7 +819,7 @@ kept exactly as it was.
 
 - On-device YouTube parsing (no external API) — a device-local library, so it stays compiled in
   rather than schema-declared: it has no endpoint a schema could usefully carry
-- Uses `com.github.teamnewpipe:NewPipeExtractor:v0.26.4`
+- Uses `com.github.teamnewpipe:NewPipeExtractor:v0.27.1`
 - `OkHttpDownloader` — custom `Downloader` implementation using OkHttp
 - `warmUp()` — pre-fetches `base.js` (YouTube's player JavaScript) to cache Rhino JS engine output. First query is slow (5-10s), subsequent queries are fast.
 - `searchAndPlay()` — searches YouTube, gets first video result, launches `youtu.be/{id}`
@@ -1561,7 +1561,7 @@ by `-PvoxSkipNativePrep`, for verification builds that only need the Kotlin to c
 | OpenWakeWord | v0.1.5 (rementia, vendored fork — `:core:wakeword`) | Wake word engine, RMS silence-gate patched |
 | ONNX Runtime | 1.27.0 (locked to the copy sherpa-onnx bundles — see BUILD_TIME_DEPENDENCIES.md) | ML inference for OpenWakeWord |
 | Spotify App Remote | (local AAR) | Spotify media control |
-| NewPipe Extractor | v0.26.4 (JitPack) | YouTube search/parsing |
+| NewPipe Extractor | v0.27.1 (JitPack) | YouTube search/parsing |
 | OkHttp | (via libs.versions) | HTTP client |
 | Retrofit | (via libs.versions) | API client |
 | Gson | (via libs.versions) | JSON serialization |

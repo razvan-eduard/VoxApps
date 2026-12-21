@@ -106,6 +106,7 @@ cmake -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="arm64-v8a" \
     -DANDROID_NATIVE_API_LEVEL=29 \
+    -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
     -DCMAKE_AR="$AR_BIN" -DCMAKE_RANLIB="$RANLIB_BIN" \
     -DPython3_EXECUTABLE="$PY3_BIN" \
     -DBUILD_opencv_python3=OFF -DBUILD_opencv_python_bindings_generator=OFF \
@@ -150,17 +151,18 @@ JNI_SO_NAME="$(basename "$JNI_SO")"
 echo "Built: $JNI_SO_NAME"
 
 mkdir -p "$OUTPUT_DIR/libs/arm64-v8a"
-rm -f "$OUTPUT_DIR/libs/arm64-v8a/libopencv_java"*.so
+# Every library, not just the JNI one: a module this version no longer builds would stay and ship.
+rm -f "$OUTPUT_DIR/libs/arm64-v8a/libopencv_"*.so
 cp "$JNI_SO" "$OUTPUT_DIR/libs/arm64-v8a/$JNI_SO_NAME"
 # libopencv_java<N>.so is built with BUILD_SHARED_LIBS=ON, so it dynamically links against the
 # per-module shared libraries at runtime instead of having them statically linked in — all of them
 # must ship in jniLibs too, or dlopen fails at first use with "library ... not found". geometry,
-# flann, features, ptcloud, and stereo are OpenCV 5.0+ additions (confirmed via `readelf -d
+# flann, features, and stereo are OpenCV 5.0+ additions (confirmed via `readelf -d
 # libopencv_java5.so`: NEEDED includes all of these, even with calib3d/features2d disabled above —
 # OpenCV 5's java bindings link them unconditionally; absent in OpenCV 4.x, where this loop's set
 # was sufficient) — `cp -f` with a glob so a build against an older OpenCV commit that doesn't
 # produce them doesn't fail the whole script.
-for mod in core imgproc imgcodecs geometry flann features ptcloud stereo; do
+for mod in core imgproc imgcodecs geometry flann features stereo; do
     cp -f "$BUILD_DIR/lib/arm64-v8a/libopencv_${mod}.so" "$OUTPUT_DIR/libs/arm64-v8a/" 2>/dev/null || true
 done
 STRIP_BIN="$TOOLCHAIN_DIR/bin/llvm-strip"

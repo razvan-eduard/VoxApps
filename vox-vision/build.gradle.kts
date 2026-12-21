@@ -33,11 +33,10 @@ val dlcLibs = listOf(
     // `readelf -d`: imgproc's NEEDED includes libopencv_geometry.so -> libopencv_flann.so.
     "libopencv_geometry.so",
     "libopencv_flann.so",
-    // libopencv_java5.so's own NEEDED entries (readelf -d) list these three directly, even with
+    // libopencv_java5.so's own NEEDED entries (readelf -d) list these two directly, even with
     // calib3d/features2d disabled at build time — OpenCV 5's java bindings link them
     // unconditionally, no APIs of ours use them.
     "libopencv_features.so",
-    "libopencv_ptcloud.so",
     "libopencv_stereo.so",
     // .so name encodes OpenCV's major version (java4 for 4.x, java5 for 5.x — see
     // scripts/build_opencv_android.sh).
@@ -161,7 +160,7 @@ androidComponents {
 
 /*
  * Stages the `full`-mode DLC libraries and records what they hash to. Twin of vox-commander's
- * StageDlcLibs, adapted for how this app sources them: the ten libraries are source-set files
+ * StageDlcLibs, adapted for how this app sources them: the nine libraries are source-set files
  * written by scripts/build_opencv_android.sh into src/main/jniLibs, not resolved dependency
  * artifacts, so the inputs are those files directly.
  *

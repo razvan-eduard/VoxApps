@@ -12,10 +12,9 @@ import com.voxapps.vision.BuildConfig
  *
  * Order matters: [NativeLibs.loadAll] uses System.load() for fetched files, which needs each
  * dependency loaded first. Chain confirmed via `readelf -d`:
- * core → flann → geometry → imgproc → imgcodecs → {features, ptcloud, stereo} → java5.
- * The last five are OpenCV 5.0+ additions — java5's own NEEDED entries list features/ptcloud/stereo
- * directly, even with calib3d/features2d disabled at build time, which is easy to miss because
- * nothing in this app calls their APIs. OpenCV 4.x's opencv_java4.so had no such dependencies.
+ * core → flann → geometry → imgproc → imgcodecs → {features, stereo} → java5.
+ * java5's own NEEDED entries list features/stereo directly, even with calib3d/features2d disabled at
+ * build time, which is easy to miss because nothing in this app calls their APIs.
  */
 object NativeLibManager : NativeLibs(
     tagPrefix = "vision",
@@ -28,7 +27,6 @@ object NativeLibManager : NativeLibs(
         "libopencv_imgproc.so",
         "libopencv_imgcodecs.so",
         "libopencv_features.so",
-        "libopencv_ptcloud.so",
         "libopencv_stereo.so",
         "libopencv_java5.so"
     ),

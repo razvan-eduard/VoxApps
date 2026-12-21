@@ -39,7 +39,7 @@ COMMANDER_LIBS=(
     "libsherpa-onnx-jni.so"
 )
 
-# geometry/flann/features/ptcloud/stereo are OpenCV 5.0+ additions (see NativeLibManager.kt for the
+# geometry/flann/features/stereo are OpenCV 5.0+ additions (see NativeLibManager.kt for the
 # full dependency chain, confirmed via `readelf -d`); java4 renamed java5 in the same bump.
 VISION_LIBS=(
     "libonnxruntime.so"
@@ -49,7 +49,6 @@ VISION_LIBS=(
     "libopencv_imgproc.so"
     "libopencv_imgcodecs.so"
     "libopencv_features.so"
-    "libopencv_ptcloud.so"
     "libopencv_stereo.so"
     "libopencv_java5.so"
 )

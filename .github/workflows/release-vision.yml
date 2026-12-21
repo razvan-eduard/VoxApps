@@ -226,8 +226,8 @@ jobs:
       # No smoke test here, and it is not an omission.
       #
       # The gate the other five apps run boots an x86_64 Android image and executes their arm64-v8a
-      # libraries through its ARM binary translation. Vision is the only app carrying OpenCV — nine
-      # of its fifteen native libraries — and OpenCV does not survive that translation: the load
+      # libraries through its ARM binary translation. Vision is the only app carrying OpenCV — eight
+      # of its fourteen native libraries — and OpenCV does not survive that translation: the load
       # crashes the process about a second after launch, while the same APK launches and reads
       # documents on real arm64. That was measured against an arm64 AVD and is why
       # instrumented-tests.yml is scoped to Commander; the same reasoning belongs here, and did not
