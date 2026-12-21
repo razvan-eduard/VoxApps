@@ -5,6 +5,8 @@ set -e
 # Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/build_pin.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/build_pin.sh"
 
 # --- PATHS ---
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -60,6 +62,12 @@ verify_remote() {
 # also holds libggml*.so assets uploaded by an earlier form of this list; they are left in place for
 # installs that still ask for them, and are not refreshed.
 LIBS=("libomp.so" "libwhisper.so")
+
+# --- PIN INPUTS AS COMMITTED ---
+# The tag above is computed from the index and the libraries below were built from the working
+# tree. With a pin input changed and not committed the two would name different builds, so the
+# publish stops here, before any call to GitHub.
+vox_build_pin_require_committed whisper || exit 1
 
 # --- CHECK PREREQUISITES ---
 if ! command -v gh &> /dev/null; then

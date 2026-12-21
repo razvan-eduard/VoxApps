@@ -779,7 +779,8 @@ log_blue "── upstream checks with the network stubbed ───────�
 # STUB_CURL_<n> pairs, answers every URL with the HTTP error page STUB_CURL_ERROR_PAGE (exit 22 under
 # --fail, as the real one), or fails as unreachable, and writes its answer to the file `-o` names
 # when there is one; `git` answers `ls-remote`, `fetch` and an `ls-tree` of the stubbed upstream
-# commit itself and hands every other command to the real git.
+# commit itself, fails an `ls-files` or answers it with no entry when STUB_LS_FILES is `fail` or
+# `empty`, and hands every other command to the real git.
 STUB_BIN=$(mktemp -d)
 REAL_GIT=$(command -v git)
 cat > "$STUB_BIN/curl" <<'EOF'
@@ -825,6 +826,12 @@ for a in "\$@"; do
                     fi
                 done
             fi
+            break ;;
+        ls-files)
+            case "\${STUB_LS_FILES:-}" in
+                fail)  exit 128 ;;
+                empty) exit 0 ;;
+            esac
             break ;;
         -C) ;;
         -*) ;;
@@ -934,6 +941,467 @@ if [ "$(cksum < "$TOML")" = "$TOML_SUM" ]; then
     ok "catalogue restored byte for byte"
 else
     bad "catalogue NOT restored — $TOML differs from before the test"
+fi
+
+log_blue "── the runtime build pins ──────────────────────────────────"
+# A pin is the address of a published runtime, so there is none over no input: when git cannot list
+# a pin's inputs, or lists none, the pin script prints nothing and fails, and the published check
+# then answers that it does not know. The stub git gives both listings.
+for engine in llama whisper; do
+    for listing in fail empty; do
+        what="a failed input listing"
+        [ "$listing" = fail ] || what="an input listing with no entry"
+        out=$(PATH="$STUB_BIN:$PATH" STUB_LS_FILES=$listing bash "scripts/${engine}_build_pin.sh" 2>/dev/null); rc=$?
+        if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+            ok "$engine pin: $what prints no pin and fails"
+        else
+            bad "$engine pin: $what still yields a pin" "exit $rc, printed: $out"
+        fi
+    done
+done
+
+# A stub gh for the cases from here to the end of the publish cases. It appends each call to the
+# file STUB_GH_LOG names, says it is logged in, answers a plain `release view` as no such release
+# and one with --json as a release with no asset, and accepts a create or an upload without doing
+# anything.
+scratch GH_STUB
+cat > "$GH_STUB/gh" <<'EOF'
+#!/bin/bash
+[ -z "${STUB_GH_LOG:-}" ] || printf '%s\n' "$*" >> "$STUB_GH_LOG"
+case "${1:-} ${2:-}" in
+    "auth status"|"release create"|"release upload") exit 0 ;;
+    "release view")
+        for a in "$@"; do
+            [ "$a" != --json ] || exit 0
+        done
+        exit 1 ;;
+esac
+exit 1
+EOF
+chmod +x "$GH_STUB/gh"
+
+for engine in llama whisper; do
+    rep=$(env -u VOX_LLAMA_PIN -u VOX_WHISPER_PIN PATH="$GH_STUB:$STUB_BIN:$PATH" STUB_LS_FILES=fail \
+              ./scripts/vox check "$engine-published" --report 2>/dev/null); rc=$?
+    if [ "$rc" -ne 0 ] && printf '%s\n' "$rep" | grep -qx 'published=unknown'; then
+        ok "$engine-published: with no pin it reports published=unknown and fails"
+    else
+        bad "$engine-published: a failed input listing does not reach the empty-pin guard" \
+            "exit $rc, reported: $(printf '%s' "$rep" | tr '\n' ' ')"
+    fi
+done
+
+# `pin_fixture DIR` makes DIR a repository of its own that holds, committed, every tracked path
+# under vox-commander/src/main/cpp as this tree's index has it, a submodule as its gitlink over an
+# empty directory, which is how a checkout that has not initialised it looks. It adds one tracked
+# file of its own, $SHIM_IGNORE: an ignore list inside the OpenCL shim, which both pins list, in a
+# directory whose name has a space. Beside them it puts a copy of the dispatcher, the pin scripts,
+# the publish scripts and scripts/lib. A script run from that copy reads and writes DIR only, so a
+# case can rename, edit and stage a pin input there.
+SHIM=vox-commander/src/main/cpp/opencl-shim
+IGNORE=vox-commander/src/main/cpp/llama-build/.gitignore
+SHIM_IGNORE="$SHIM/build trees/.gitignore"
+pin_fixture() {
+    local dir=$1
+    mkdir -p "$dir/scripts/lib" || return 1
+    cp "$VOX_ROOT/scripts/vox" "$VOX_ROOT"/scripts/*_build_pin.sh \
+        "$VOX_ROOT/scripts/publish_llama_libs.sh" "$VOX_ROOT/scripts/publish_whisper_libs.sh" \
+        "$dir/scripts/" || return 1
+    cp "$VOX_ROOT"/scripts/lib/*.sh "$dir/scripts/lib/" || return 1
+    (
+        cd "$dir" || exit 1
+        git init -q . || exit 1
+        git config user.email t@t || exit 1
+        git config user.name t || exit 1
+        git config commit.gpgsign false || exit 1
+        git -C "$VOX_ROOT" ls-files -s -- vox-commander/src/main/cpp | while read -r mode oid _ path; do
+            if [ "$mode" = 160000 ]; then
+                mkdir -p "$path" || exit 1
+                git update-index --add --cacheinfo "$mode,$oid,$path" || exit 1
+            else
+                mkdir -p "$(dirname "$path")" || exit 1
+                git -C "$VOX_ROOT" cat-file blob "$oid" > "$path" || exit 1
+                git add -- "$path" || exit 1
+            fi
+        done || exit 1
+        mkdir -p "$(dirname "$SHIM_IGNORE")" || exit 1
+        echo planted/ > "$SHIM_IGNORE" || exit 1
+        git add -- "$SHIM_IGNORE" || exit 1
+        git commit -qm inputs
+    ) > /dev/null 2>&1
+}
+
+# Each pin hashes what its build reads, path included. Renaming a file of the OpenCL shim, which
+# both builds compile, keeps every byte and moves both pins. An ignore list under an input is read
+# by git alone, so an edit to the one beside the llama build trees and to the fixture's own moves
+# neither. A single-file input that is renamed matches nothing under the name the pin lists, and a
+# pin with a named input missing is no pin: the script prints nothing and fails. A path with a byte
+# that is not UTF-8, which only the index can hold on some file systems, is listed like any other
+# in a UTF-8 locale.
+scratch PINS
+if ! pin_fixture "$PINS/repo"; then
+    bad "the pin inputs could not be copied into a repository of their own"
+else
+    victim=$(cd "$PINS/repo" && git ls-files -- "$SHIM" | grep -v '/\.gitignore$' | head -1)
+    blob=$(cd "$PINS/repo" && git rev-parse "HEAD:$victim")
+    odd="$SHIM/"$'\377'"odd.c"
+    for engine in llama whisper; do
+        single=vox-commander/src/main/cpp/llama_jni.cpp
+        [ "$engine" = llama ] || single=vox-commander/src/main/cpp/native-lib.cpp
+        pin_script="$PINS/repo/scripts/${engine}_build_pin.sh"
+        base=$(bash "$pin_script" 2>/dev/null)
+        (cd "$PINS/repo" && git mv "$victim" "$victim.renamed") > /dev/null 2>&1
+        renamed=$(bash "$pin_script" 2>/dev/null)
+        (cd "$PINS/repo" && git mv "$victim.renamed" "$victim") > /dev/null 2>&1
+        back=$(bash "$pin_script" 2>/dev/null)
+        if [ -n "$base" ] && [ -n "$renamed" ] && [ "$renamed" != "$base" ] && [ "$back" = "$base" ]; then
+            ok "$engine pin: a build input renamed with its content unchanged moves the pin"
+        else
+            bad "$engine pin: a same-content rename of a build input does not move the pin" \
+                "before=$base renamed=$renamed renamed back=$back"
+        fi
+
+        (cd "$PINS/repo" && echo planted/ >> "$IGNORE" && echo planted/ >> "$SHIM_IGNORE" \
+            && git add -- "$IGNORE" "$SHIM_IGNORE") > /dev/null 2>&1
+        ignored=$(bash "$pin_script" 2>/dev/null)
+        if [ -n "$base" ] && [ "$ignored" = "$base" ]; then
+            ok "$engine pin: an edit to llama-build/.gitignore and to one under the shim leaves the pin as it was"
+        else
+            bad "$engine pin: an edit to a .gitignore file, which no build reads, moves the pin" \
+                "before=$base after=$ignored"
+        fi
+
+        (cd "$PINS/repo" && git mv "$single" "$single.moved") > /dev/null 2>&1
+        out=$(bash "$pin_script" 2>/dev/null); rc=$?
+        (cd "$PINS/repo" && git mv "$single.moved" "$single") > /dev/null 2>&1
+        if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+            ok "$engine pin: a named input that matches no index entry prints no pin and fails"
+        else
+            bad "$engine pin: a named input that matches no index entry still yields a pin" \
+                "exit $rc, printed: $out"
+        fi
+
+        (cd "$PINS/repo" && git update-index --add --cacheinfo "100644,$blob,$odd") > /dev/null 2>&1
+        out=$(LC_ALL=en_US.UTF-8 bash "$pin_script" 2>/dev/null); rc=$?
+        (cd "$PINS/repo" && git update-index --force-remove -- "$odd") > /dev/null 2>&1
+        if [ "$rc" -eq 0 ] && [ "${#out}" -eq 40 ] && [ "$out" != "$base" ]; then
+            ok "$engine pin: a path byte that is not UTF-8 is hashed in a UTF-8 locale"
+        else
+            bad "$engine pin: a path byte that is not UTF-8 leaves no pin in a UTF-8 locale" \
+                "exit $rc, printed: $out"
+        fi
+    done
+fi
+
+log_blue "── a native build publishes nothing ────────────────────────"
+# Publishing a runtime is `./scripts/vox release publish-libs` or `publish-llama-libs`, run by hand
+# after a check on a device. A build script therefore names no publish script and no publish route
+# outside its comments, whatever flag it is given.
+for engine in llama whisper; do
+    calls=$(grep -nE 'publish_[a-z_]*libs|release[[:space:]]+publish' "scripts/check_$engine.sh" \
+        | grep -vE '^[0-9]+:[[:space:]]*#' || true)
+    if [ -z "$calls" ]; then
+        ok "check_$engine.sh names no publish script and no publish route"
+    else
+        bad "check_$engine.sh can run a publish" "$(printf '%s' "$calls" | head -2 | tr '\n' ' ')"
+    fi
+done
+
+# `native_sandbox DIR ENGINE` puts a tree of its own around a copy of ENGINE's build script and of
+# scripts/lib: an engine source directory that needs no submodule, an NDK folder with a strip tool
+# and an OpenMP runtime, and a bin directory whose git, cmake, nm and gh are stubs. The stub cmake
+# writes CMakeCache.txt for a configure, a libOpenCL.a holding `built` for a build of a tree named
+# *-opencl-stub, and the engine's library for any other build. The stub git answers the tag
+# questions from STUB_LATEST_TAG and STUB_HEAD_TAG and logs its calls to DIR/git.log. The two
+# publish scripts and the dispatcher are files that only append their call to DIR/published, and the
+# stub gh appends its own to DIR/gh.log, so a publish by any route leaves a line and reaches nothing.
+native_sandbox() {
+    local dir=$1 engine=$2 cpp="$1/vox-commander/src/main/cpp" ndk="$1/ndk/toolchains/llvm/prebuilt/host" tool
+    mkdir -p "$dir/scripts/lib" "$dir/bin" "$ndk/bin" "$ndk/lib/aarch64" \
+        "$cpp/llama.cpp" "$cpp/whisper.cpp" "$cpp/llama-build" || return 1
+    cp "$VOX_ROOT/scripts/check_$engine.sh" "$dir/scripts/" || return 1
+    cp "$VOX_ROOT"/scripts/lib/*.sh "$dir/scripts/lib/" || return 1
+    : > "$cpp/llama.cpp/CMakeLists.txt"
+    : > "$cpp/whisper.cpp/CMakeLists.txt"
+    : > "$ndk/lib/aarch64/libomp.so"
+    printf '#!/bin/bash\nexit 0\n' > "$ndk/bin/llvm-strip"
+    for tool in vox publish_llama_libs.sh publish_whisper_libs.sh; do
+        cat > "$dir/scripts/$tool" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$0 $*" >> "$(dirname "$0")/../published"
+EOF
+    done
+    cat > "$dir/bin/gh" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$SANDBOX/gh.log"
+exit 1
+EOF
+    cat > "$dir/bin/git" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$SANDBOX/git.log"
+for a in "$@"; do
+    case "$a" in
+        rev-parse) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; exit 0 ;;
+        tag) [ -z "${STUB_LATEST_TAG:-}" ] || echo "$STUB_LATEST_TAG"; exit 0 ;;
+        describe) [ -n "${STUB_HEAD_TAG:-}" ] || exit 1; echo "$STUB_HEAD_TAG"; exit 0 ;;
+    esac
+done
+exit 0
+EOF
+    cat > "$dir/bin/cmake" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$SANDBOX/cmake.log"
+tree=""; build=""; prev=""
+for a in "$@"; do
+    case "$prev" in
+        -B) tree=$a ;;
+        --build) build=$a ;;
+    esac
+    prev=$a
+done
+if [ -n "$build" ]; then
+    case "$build" in
+        *-opencl-stub) echo built > "$build/libOpenCL.a" ;;
+        *) echo engine > "$build/$STUB_ENGINE_LIB" ;;
+    esac
+elif [ -n "$tree" ]; then
+    mkdir -p "$tree" && : > "$tree/CMakeCache.txt"
+else
+    : > CMakeCache.txt
+fi
+EOF
+    cat > "$dir/bin/nm" <<'EOF'
+#!/bin/bash
+echo "0000000000000000 T Java_com_voxapps_llamacpp_LlamaBridgeImpl_nativeLoadModel"
+echo "0000000000000000 T Java_com_whispercpp_whisper_WhisperLib_00024Companion_initContext"
+echo "0000000000000000 T whisper_init_from_file_with_params"
+EOF
+    chmod +x "$dir"/bin/* "$dir/scripts/vox" "$dir"/scripts/*.sh "$ndk/bin/llvm-strip"
+}
+
+# `native_run DIR ENGINE [flag]` runs that copy with stdin from /dev/null and its output in DIR/out.
+native_run() {
+    local dir=$1 engine=$2
+    shift 2
+    (
+        cd "$dir" || exit 1
+        PATH="$dir/bin:$PATH" SANDBOX="$dir" VOX_NDK="$dir/ndk" STUB_ENGINE_LIB="lib$engine.so" \
+            bash "scripts/check_$engine.sh" "$@"
+    ) < /dev/null > "$dir/out" 2>&1
+}
+
+# One sandbox for each engine, four builds in a row. The first builds the stub of a new build tree. The
+# stub's library is then overwritten with `stale` before each later build: a build with no flag
+# leaves it, a forced one puts a built one in its place. Neither the forced build nor an upgrade to
+# a newer tag leaves a line in DIR/published or DIR/gh.log.
+for engine in llama whisper; do
+    scratch NATIVE
+    latest=b9999; head_tag=b1
+    [ "$engine" = llama ] || { latest=v9.9.9; head_tag=v1.0.0; }
+    if ! native_sandbox "$NATIVE" "$engine" || ! native_run "$NATIVE" "$engine" \
+            || [ ! -f "$NATIVE/vox-commander/src/main/jniLibs/arm64-v8a/lib$engine.so" ]; then
+        bad "the stubbed $engine build does not run to its deploy" \
+            "$(tail -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
+        continue
+    fi
+    stub_lib=$(find "$NATIVE/vox-commander" -name libOpenCL.a)
+    if [ ! -f "$stub_lib" ]; then
+        bad "the stubbed $engine build leaves no single OpenCL stub library" "found: $stub_lib"
+        continue
+    fi
+
+    echo stale > "$stub_lib"
+    native_run "$NATIVE" "$engine"; rc=$?
+    if [ "$rc" -eq 0 ] && [ "$(cat "$stub_lib" 2>/dev/null)" = stale ]; then
+        ok "a plain $engine build keeps the OpenCL stub of its build tree"
+    else
+        bad "a plain $engine build does not keep the OpenCL stub of its build tree" \
+            "exit $rc, the stub library holds: $(cat "$stub_lib" 2>/dev/null)"
+    fi
+
+    native_run "$NATIVE" "$engine" --force-rebuild; rc=$?
+    if [ "$rc" -eq 0 ] && [ ! -e "$NATIVE/published" ] && [ ! -s "$NATIVE/gh.log" ]; then
+        ok "a forced $engine rebuild publishes nothing"
+    else
+        bad "a forced $engine rebuild publishes" \
+            "exit $rc: $(cat "$NATIVE/published" "$NATIVE/gh.log" 2>/dev/null | head -2 | tr '\n' ' ')"
+    fi
+    if [ "$rc" -eq 0 ] && [ "$(cat "$stub_lib" 2>/dev/null)" = built ]; then
+        ok "a forced $engine rebuild rebuilds its OpenCL stub"
+    else
+        bad "a forced $engine rebuild keeps the OpenCL stub it found" \
+            "exit $rc, the stub library holds: $(cat "$stub_lib" 2>/dev/null)"
+    fi
+
+    rm -f "$NATIVE/published" "$NATIVE/gh.log" "$NATIVE/git.log"
+    STUB_LATEST_TAG=$latest STUB_HEAD_TAG=$head_tag native_run "$NATIVE" "$engine" --upgrade; rc=$?
+    if [ "$rc" -eq 0 ] && grep -q "^checkout $latest" "$NATIVE/git.log" 2>/dev/null \
+            && [ ! -e "$NATIVE/published" ] && [ ! -s "$NATIVE/gh.log" ]; then
+        ok "an upgrade of $engine to a newer tag publishes nothing"
+    else
+        bad "an upgrade of $engine to a newer tag publishes, or checks out no tag" \
+            "exit $rc: $(cat "$NATIVE/published" "$NATIVE/gh.log" 2>/dev/null | head -2 | tr '\n' ' ')"
+    fi
+done
+
+log_blue "── a runtime publish needs its pin inputs committed ────────"
+# The release tag comes from the index and the libraries from the working tree, so a publish goes
+# on only when every pin input is as committed: otherwise it names the changed path and stops before
+# it creates a release or uploads to one. Each publish script runs here from a repository of its
+# own, through that copy's dispatcher, with the stub gh first on PATH and no gh login behind it.
+#
+# `fixture_submodules DIR` makes each engine's gitlink directory in the fixture DIR a repository of
+# its own with one commit, and commits that commit as the gitlink: an initialised submodule at its
+# pin, whose checked-out commit, tracked file and untracked files a case can then change.
+fixture_submodules() {
+    local dir=$1 engine link head
+    for engine in llama whisper; do
+        link="vox-commander/src/main/cpp/$engine.cpp"
+        (
+            cd "$dir/$link" || exit 1
+            git init -q . || exit 1
+            git config user.email t@t || exit 1
+            git config user.name t || exit 1
+            git config commit.gpgsign false || exit 1
+            echo source > source.c || exit 1
+            git add source.c || exit 1
+            git commit -qm one
+        ) > /dev/null 2>&1 || return 1
+        head=$(cd "$dir/$link" && git rev-parse HEAD) || return 1
+        (cd "$dir" && git update-index --cacheinfo "160000,$head,$link") || return 1
+    done
+    (cd "$dir" && git commit -qm submodules) > /dev/null 2>&1
+}
+
+scratch PUB
+if ! pin_fixture "$PUB/repo" || ! fixture_submodules "$PUB/repo"; then
+    bad "the pin inputs could not be copied into a repository of their own"
+else
+    mkdir -p "$PUB/nologin" "$PUB/repo/vox-commander/src/main/jniLibs/arm64-v8a"
+    grep -h -m1 '^LIBS=' scripts/publish_llama_libs.sh scripts/publish_whisper_libs.sh \
+        | grep -oE '"[^"]+\.so"' | tr -d '"' | while read -r lib; do
+            echo bytes > "$PUB/repo/vox-commander/src/main/jniLibs/arm64-v8a/$lib"
+        done
+
+    # `publish ENGINE` leaves the script's output in $PUB/out, the stub gh's calls in $PUB/gh.log
+    # and the exit status in rc. `went_on` says that publish ended well and uploaded; `refused PATH`
+    # that it failed, created and uploaded nothing, and named PATH. `seen` is the detail line of a
+    # case that fails.
+    publish() {
+        local route=publish-llama-libs
+        [ "$1" = llama ] || route=publish-libs
+        : > "$PUB/gh.log"
+        env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$PUB/nologin" STUB_GH_LOG="$PUB/gh.log" \
+            PATH="$GH_STUB:$PATH" bash "$PUB/repo/scripts/vox" release "$route" > "$PUB/out" 2>&1
+        rc=$?
+    }
+    wrote() { grep -qE '^release (create|upload) ' "$PUB/gh.log"; }
+    went_on() { [ "$rc" -eq 0 ] && wrote; }
+    refused() { [ "$rc" -ne 0 ] && ! wrote && LC_ALL=C grep -qF -- "$1" "$PUB/out"; }
+    seen() {
+        printf 'exit %s, gh calls: %s output ends: %s' "$rc" \
+            "$(cut -d' ' -f1,2 "$PUB/gh.log" | tr '\n' ';')" "$(tail -3 "$PUB/out" | tr '\n' ' ')"
+    }
+
+    victim=$(cd "$PUB/repo" && git ls-files -- "$SHIM" | grep -v '/\.gitignore$' | head -1)
+    blob=$(cd "$PUB/repo" && git rev-parse "HEAD:$victim")
+    odd="$SHIM/"$'\377'"odd.c"
+    for engine in llama whisper; do
+        link="vox-commander/src/main/cpp/$engine.cpp"
+        pinned=$(cd "$PUB/repo" && git rev-parse "HEAD:$link")
+
+        publish "$engine"
+        if went_on; then
+            ok "$engine publish: with every pin input committed it uploads"
+        else
+            bad "$engine publish: stops with every pin input committed (its refusals prove nothing)" "$(seen)"
+        fi
+
+        cp "$PUB/repo/$victim" "$PUB/kept"
+        echo '/* planted */' >> "$PUB/repo/$victim"
+        publish "$engine"
+        cp "$PUB/kept" "$PUB/repo/$victim"
+        if refused "$victim"; then
+            ok "$engine publish: an unstaged edit to a pin input stops it before any upload, by name"
+        else
+            bad "$engine publish: goes on with an unstaged edit to a pin input, or does not name it" "$(seen)"
+        fi
+
+        (cd "$PUB/repo" && git update-index --cacheinfo "160000,4040404040404040404040404040404040404040,$link")
+        publish "$engine"
+        (cd "$PUB/repo" && git update-index --cacheinfo "160000,$pinned,$link")
+        if refused "$link"; then
+            ok "$engine publish: a staged move of its submodule stops it before any upload, by name"
+        else
+            bad "$engine publish: goes on with a staged move of its submodule, or does not name it" "$(seen)"
+        fi
+
+        (cd "$PUB/repo/$link" && git commit -q --allow-empty -m two) > /dev/null 2>&1
+        publish "$engine"
+        (cd "$PUB/repo/$link" && git reset -q --soft "$pinned") > /dev/null 2>&1
+        if refused "$link"; then
+            ok "$engine publish: its submodule checked out at another commit stops it, by name"
+        else
+            bad "$engine publish: goes on with its submodule at another commit, or does not name it" "$(seen)"
+        fi
+
+        echo edited >> "$PUB/repo/$link/source.c"
+        publish "$engine"
+        echo source > "$PUB/repo/$link/source.c"
+        if refused "$link"; then
+            ok "$engine publish: an edited tracked file of its submodule stops it, by name"
+        else
+            bad "$engine publish: goes on with an edited tracked file of its submodule, or does not name it" "$(seen)"
+        fi
+
+        mkdir -p "$PUB/repo/$link/build-android" && echo object > "$PUB/repo/$link/build-android/built.o"
+        publish "$engine"
+        rm -rf "$PUB/repo/$link/build-android"
+        if went_on; then
+            ok "$engine publish: an untracked build tree inside its submodule does not stop it"
+        else
+            bad "$engine publish: stops for an untracked build tree inside its submodule" "$(seen)"
+        fi
+
+        echo planted > "$PUB/repo/$SHIM/planted.c"
+        publish "$engine"
+        if refused "$SHIM/planted.c"; then
+            ok "$engine publish: an untracked file in an input directory stops it, by name"
+        else
+            bad "$engine publish: goes on with an untracked file in an input directory, or does not name it" "$(seen)"
+        fi
+        (cd "$PUB/repo" && git config status.showUntrackedFiles no)
+        publish "$engine"
+        (cd "$PUB/repo" && git config --unset status.showUntrackedFiles)
+        rm -f "$PUB/repo/$SHIM/planted.c"
+        if refused "$SHIM/planted.c"; then
+            ok "$engine publish: and with status.showUntrackedFiles=no in the repository"
+        else
+            bad "$engine publish: status.showUntrackedFiles=no hides an untracked file in an input directory" "$(seen)"
+        fi
+
+        cp "$PUB/repo/$IGNORE" "$PUB/kept"
+        cp "$PUB/repo/$SHIM_IGNORE" "$PUB/kept2"
+        echo planted/ >> "$PUB/repo/$IGNORE"
+        echo planted/ >> "$PUB/repo/$SHIM_IGNORE"
+        publish "$engine"
+        cp "$PUB/kept" "$PUB/repo/$IGNORE"
+        cp "$PUB/kept2" "$PUB/repo/$SHIM_IGNORE"
+        if went_on; then
+            ok "$engine publish: an edit to llama-build/.gitignore and to one under the shim does not stop it"
+        else
+            bad "$engine publish: stops for an edit to a .gitignore file, which is no pin input" "$(seen)"
+        fi
+
+        (cd "$PUB/repo" && git update-index --add --cacheinfo "100644,$blob,$odd")
+        LC_ALL=en_US.UTF-8 publish "$engine"
+        (cd "$PUB/repo" && git update-index --force-remove -- "$odd") > /dev/null 2>&1
+        if refused "$odd"; then
+            ok "$engine publish: a staged path with a byte that is not UTF-8 stops it, by name, in a UTF-8 locale"
+        else
+            bad "$engine publish: does not name a staged path with a byte that is not UTF-8 in a UTF-8 locale" "$(seen)"
+        fi
+    done
 fi
 
 log_blue "── actionlint over the workflows ───────────────────────────"

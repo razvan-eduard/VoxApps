@@ -1,21 +1,24 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
-# The address of the published whisper runtime, printed as a 40-hex pin (tags take its first 12).
+# Prints the whisper build pin, 40 hex characters. The published whisper runtime is the release
+# tagged whisper-libs-<the pin's first 12 characters>, so the pin is the address a build asks for.
 #
-# Same contract as llama_build_pin.sh, and for the same reason it stopped being the submodule
-# commit alone: libwhisper.so's bytes come from the whisper.cpp submodule, the JNI wrapper, the
-# CMake build config, and the OpenCL import shim. A pin over the submodule alone cannot represent
-# a wrapper or build-config change — the backend switch to OpenCL moved none of the submodule,
-# so the old pin would have kept naming a release whose bytes no longer match the APK's recorded
-# digests. Hashing the tree state of every input moves the tag whenever any of them moves.
+# The pin is the git blob id of the index entries libwhisper.so is built from: the whisper.cpp
+# submodule gitlink, the JNI wrapper, the whisper CMakeLists.txt and the OpenCL shim. Each
+# entry counts with its mode, object id and path, so the tag moves when any of them does. The
+# list of inputs and the hash over it are vox_build_pin's, in scripts/lib/build_pin.sh, where the
+# publish script's check for uncommitted changes reads the same list.
 #
-# The index, not HEAD: `ls-files -s` equals HEAD's state on any committed checkout and still
-# answers on the one checkout HEAD cannot serve — the commit that introduces the submodule.
-cd "$(dirname "$0")/.."
-git ls-files -s -- \
-    vox-commander/src/main/cpp/whisper.cpp \
-    vox-commander/src/main/cpp/native-lib.cpp \
-    vox-commander/src/main/cpp/CMakeLists.txt \
-    vox-commander/src/main/cpp/opencl-shim \
-    | awk '{print $2}' | git hash-object --stdin
+# The index, not HEAD: `git ls-files -s` equals HEAD's state on a committed checkout, and still
+# answers while the commit that adds an input is being made.
+#
+# When git cannot list the inputs, lists none, or a named input matches no index entry, this prints
+# nothing and exits non-zero.
+
+# shellcheck source=scripts/lib/common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/build_pin.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/build_pin.sh"
+
+vox_build_pin whisper

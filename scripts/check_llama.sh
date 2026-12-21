@@ -112,6 +112,8 @@ if [ "$UPGRADE_TRIGGERED" = true ] || [ "$FORCE_REBUILD" = true ]; then
     log_warn "🔥 Cleaning build directory..."
     # :? — refuse to run at all rather than delete from / if either is somehow empty.
     rm -rf "${WRAPPER_DIR:?}/${BUILD_DIR:?}"
+    # The OpenCL stub's tree goes with the build tree, so the stub below is built again.
+    rm -rf "${OPENCL_STAGE_DIR:?}"
 fi
 
 mkdir -p "$WRAPPER_DIR/$BUILD_DIR"
@@ -174,18 +176,6 @@ if [ -f "$LIB_LLAMA" ] && nm -D "$LIB_LLAMA" | grep -q "Java_com_voxapps_llamacp
         "$STRIP_TOOL" --strip-unneeded "$PROJECT_JNI_DIR/libllama.so"
     fi
     log_info "🎉 build successful and deployed ($(du -h "$PROJECT_JNI_DIR/libllama.so" | cut -f1) stripped)."
-
-    # --- 5. PUBLISH TO GITHUB RELEASES (DLC) ---
-    # Only publish when a rebuild actually happened (upgrade or force-rebuild)
-    if [ "$UPGRADE_TRIGGERED" = true ] || [ "$FORCE_REBUILD" = true ]; then
-        log_blue "📦 Publishing updated libs to GitHub releases (DLC)..."
-        if "$PROJECT_ROOT/scripts/publish_llama_libs.sh"; then
-            log_info "✅ Libs published to GitHub releases."
-        else
-            log_warn "⚠️ Failed to publish libs to GitHub releases. DLC download may be outdated."
-            log_warn "   You can publish manually: ./scripts/vox release publish-llama-libs"
-        fi
-    fi
 else
     log_error "❌ Integrity check FAILED!"
     perform_rollback
