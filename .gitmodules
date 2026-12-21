@@ -1,4 +1,4 @@
-[submodule "app/src/main/cpp/whisper.cpp"]
+[submodule "vox-commander/src/main/cpp/whisper.cpp"]
 	path = vox-commander/src/main/cpp/whisper.cpp
 	url = https://github.com/ggerganov/whisper.cpp.git
 [submodule "vendor/openwakeword-android-kt"]

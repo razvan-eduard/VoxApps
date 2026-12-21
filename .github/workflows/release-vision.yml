@@ -44,14 +44,19 @@ jobs:
       attestations: write
 
     steps:
-      - name: Checkout (with submodules)
+      - name: Checkout (without submodules — vendor/opencv fetched explicitly below)
         uses: actions/checkout@v7
         with:
-          submodules: recursive
-          # Shallow on purpose — see release-commander.yml for why depth 1. actions/checkout
-          # forwards fetch-depth to submodule clones too, so this also shrinks the
-          # opencv/paddleocr/makeacopy submodule downloads, not just the main repo.
+          submodules: false
+          # Shallow on purpose — see release-commander.yml for why depth 1.
           fetch-depth: 1
+
+      # The one submodule this job reads: :vendor:ppocr-sdk's preBuild compiles OpenCV from it. The
+      # PaddleOCR and MakeACopy upstreams stay out: the app compiles the sources that
+      # vendor/ppocr-sdk and vendor/docquad-sdk hold, and the SBOM takes the commit of each upstream
+      # it names from the tree.
+      - name: Checkout the vendor/opencv submodule
+        run: git submodule update --init --depth 1 vendor/opencv
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -62,7 +67,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       # This step did not exist, and its absence is why the OpenCV that shipped was not the OpenCV
       # that was tested: with nothing installed, scripts/lib/common.sh took whichever NDK the runner

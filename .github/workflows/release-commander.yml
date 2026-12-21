@@ -47,15 +47,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # No submodules here — Commander only needs whisper.cpp + openwakeword-android-kt
-          # (checked out explicitly below), not the opencv/paddleocr/makeacopy submodules
-          # vox-vision uses. `submodules:` on this action can't select a subset (only
-          # true/false/recursive), so those 3 unrelated submodules — 565MB+ of OpenCV
-          # upstream's own multi-year history alone — were being cloned on every Commander
-          # release for zero benefit. Verified via an isolated worktree with those 3 left
-          # uninitialized: full Gradle project configuration succeeds, and Commander's
-          # release runtime classpath has no dependency edge into :vendor:ppocr-sdk or
-          # :vendor:docquad-sdk (the modules that touch them).
+          # No submodules here: `submodules:` on this action can't select a subset (only
+          # true/false/recursive), and this job reads three of them. whisper.cpp and the OpenCL
+          # headers are checked out explicitly below, and scripts/check_llama.sh inits llama.cpp
+          # when the build reaches it. Nothing in the job reads the others: core/wakeword holds the
+          # openWakeWord sources Commander compiles, the SBOM takes the commit of each upstream it
+          # names from the tree, and Commander's release runtime classpath has no dependency edge
+          # into :vendor:ppocr-sdk or :vendor:docquad-sdk, the modules only vox-vision consumes.
           submodules: false
           # Shallow on purpose: full history (fetch-depth: 0) was pulling ~1.6GB of main-repo
           # history per run that the build never needs. The version-bump check below no longer
@@ -64,11 +62,10 @@ jobs:
           # only when a release is actually being cut (see "Deepen checkout for changelog").
           fetch-depth: 1
 
-      - name: Checkout whisper.cpp, openwakeword, and OpenCL-Headers submodules
+      - name: Checkout whisper.cpp and OpenCL-Headers submodules
         run: |
           git submodule update --init --depth 1 \
             vox-commander/src/main/cpp/whisper.cpp \
-            vendor/openwakeword-android-kt \
             vendor/OpenCL-Headers
 
       - name: Set up JDK 17
@@ -80,7 +77,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       - name: Install NDK, CMake, and build-tools (for zipalign/apksigner)
         run: |
