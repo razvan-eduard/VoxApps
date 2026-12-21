@@ -1,3 +1,4 @@
+import com.android.build.api.variant.BuildConfigField
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 
@@ -171,6 +172,8 @@ android {
 
     defaultConfig {
         // Read by NativeLibManager, so the runtime cannot disagree with how the APK was packaged.
+        // A variant that packs dlcLibs in `full` too sets its own value, in the androidComponents
+        // block below.
         buildConfigField("String", "DLC_MODE", "\"$dlcMode\"")
     }
     
@@ -250,6 +253,11 @@ androidComponents {
         } else {
             // Debug keeps everything, so the two sources still collide and still need resolving.
             jniLibs.pickFirsts.add(onnxRuntimePath)
+            // For the same reason it reports the mode under which the app loads these libraries from
+            // the APK instead of downloading them.
+            variant.buildConfigFields?.put(
+                "DLC_MODE", BuildConfigField("String", "\"minimal\"", null)
+            )
         }
 
         // In `full` the digests of the libraries this build will download go into the APK, where the

@@ -47,9 +47,10 @@ open class NativeLibs(
     /**
      * Whether this build ships these libraries inside the APK.
      *
-     * Comes from `BuildConfig.DLC_MODE`, which the build script sets from the `voxDlc` property, so
-     * the packaging decision and this one are the same decision. Probing the filesystem instead
-     * would turn a packaging bug into a silent download.
+     * Comes from `BuildConfig.DLC_MODE`, which the build script sets for each variant from the
+     * `voxDlc` property and what that variant leaves out, so the packaging decision and this one are
+     * the same decision. Probing the filesystem instead would turn a packaging bug into a silent
+     * download.
      */
     private val bundled: Boolean
 ) {

@@ -134,6 +134,14 @@ jobs:
       - name: Unit tests, all modules
         run: ./gradlew test --no-daemon -PvoxSkipNativePrep "$GRADLE_HEAP"
 
+      # The DLC mode is a compile-time constant (BuildConfig.DLC_MODE), so each mode needs its own
+      # run: the step above tests the mode gradle.properties sets, this one tests `full`.
+      - name: Unit tests, full DLC mode
+        run: |
+          ./gradlew :vox-commander:testDebugUnitTest --tests '*.NativeLibManagerTest' \
+            :vox-vision:testDebugUnitTest --tests '*.NativeLibManagerTest' \
+            --no-daemon -PvoxDlc=full -PvoxSkipNativePrep "$GRADLE_HEAP"
+
       # Split restore/save so the build is kept even when a later step fails. The combined action
       # saves in a post step that a failed job skips — which meant the first red run threw away the
       # OpenCV build it had just spent minutes on, and the next run paid for it again.

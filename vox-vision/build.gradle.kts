@@ -1,3 +1,4 @@
+import com.android.build.api.variant.BuildConfigField
 import java.security.MessageDigest
 
 plugins {
@@ -117,6 +118,8 @@ android {
     }
 
     defaultConfig {
+        // A variant that packs dlcLibs in `full` too sets its own value, in the androidComponents
+        // block below.
         buildConfigField("String", "DLC_MODE", "\"$dlcMode\"")
     }
 
@@ -154,6 +157,12 @@ androidComponents {
             // depend on the staging task, so `assembleRelease` produces both the APK and the files
             // to upload beside it, from one selection.
             variant.sources.assets?.addGeneratedSourceDirectory(stageDlcLibs, StageDlcLibs::assetsDir)
+        } else if (dlcMode == "full") {
+            // Nothing is left out of this variant, so it reports the mode under which the app loads
+            // the libraries from the APK instead of downloading them.
+            variant.buildConfigFields?.put(
+                "DLC_MODE", BuildConfigField("String", "\"minimal\"", null)
+            )
         }
     }
 }
