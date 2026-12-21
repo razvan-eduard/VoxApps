@@ -658,7 +658,7 @@ dependencies {
     // Apache Commons Compress for .tar.bz2 extraction (Piper voice models)
     implementation("org.apache.commons:commons-compress:1.28.0")
     // NewPipe Extractor — YouTube search & video URL parsing (replaces Piped API dependency).
-    // JitPack coordinate, same as Vosk — version pinned in gradle/libs.versions.toml, checked weekly
+    // JitPack coordinate — version pinned in gradle/libs.versions.toml, checked weekly
     // by scripts/check_newpipe_extractor_version.sh / .github/workflows/sync-newpipe-extractor.yml.
     implementation(libs.newpipe.extractor)
     // ProcessPhoenix — reliable app restart (handles process kill + relaunch)
@@ -709,7 +709,7 @@ val autoCompileLlama = tasks.register<Exec>("autoCompileLlama") {
 // Checks the published Vosk version.
 val autoCheckVosk = tasks.register<Exec>("autoCheckVosk") {
     group = "verification"
-    description = "Check whether a newer Vosk has been published on JitPack."
+    description = "Check whether a newer Vosk has been published on Maven Central."
 
     // bash, not sh: the script is a bash script (uses ==, [[ ]]) — same class of bug as the
     // build_opencv_android.sh fix (sh on Ubuntu runners is dash, which doesn't support these).

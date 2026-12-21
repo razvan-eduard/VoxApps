@@ -645,6 +645,158 @@ for name in ppocr-sdk whisper llama; do
     fi
 done
 
+log_blue "── upstream checks with the network stubbed ────────────────"
+# A stub bin directory first on PATH stands in for the network. `curl` answers per URL from
+# STUB_CURL_<n> pairs, answers every URL with the HTTP error page STUB_CURL_ERROR_PAGE (exit 22 under
+# --fail, as the real one), or fails as unreachable; `git` answers `ls-remote`, `fetch` and an `ls-tree` of
+# the stubbed upstream commit itself and hands every other command to the real git.
+STUB_BIN=$(mktemp -d)
+REAL_GIT=$(command -v git)
+cat > "$STUB_BIN/curl" <<'EOF'
+#!/bin/bash
+url="${*: -1}"
+if [ -n "${STUB_CURL_ERROR_PAGE:-}" ]; then
+    for a in "$@"; do
+        case "$a" in --fail|-f*|-[a-zA-Z]*f*) exit 22 ;; esac
+    done
+    printf '%s\n' "$STUB_CURL_ERROR_PAGE"
+    exit 0
+fi
+for i in 1 2 3; do
+    pat="STUB_CURL_URL_$i"; body="STUB_CURL_BODY_$i"
+    if [ -n "${!pat:-}" ] && [[ "$url" == *"${!pat}"* ]]; then
+        printf '%s\n' "${!body}"
+        exit 0
+    fi
+done
+exit 7
+EOF
+cat > "$STUB_BIN/git" <<EOF
+#!/bin/bash
+for a in "\$@"; do
+    case "\$a" in
+        ls-remote)
+            [ -n "\${STUB_LS_REMOTE:-}" ] || exit 128
+            printf '%s\tHEAD\n' "\$STUB_LS_REMOTE"
+            exit 0 ;;
+        fetch) exit "\${STUB_FETCH_EXIT:-128}" ;;
+        ls-tree)
+            if [ -n "\${STUB_LS_REMOTE:-}" ] && [ "\${STUB_TREE:-}" = changed ]; then
+                for b in "\$@"; do
+                    if [ "\$b" = "\$STUB_LS_REMOTE" ]; then
+                        printf '100644 blob %s\t%s\n' 0123456789abcdef0123456789abcdef01234567 "\${*: -1}"
+                        exit 0
+                    fi
+                done
+            fi
+            break ;;
+        -C) ;;
+        -*) ;;
+        *) [ -d "\$a" ] || break ;;
+    esac
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$STUB_BIN/curl" "$STUB_BIN/git"
+FAKE_UPSTREAM=ffffffffffffffffffffffffffffffffffffffff
+
+if [ -e vendor/makeacopy-upstream/.git ]; then
+    out=$(PATH="$STUB_BIN:$PATH" STUB_LS_REMOTE=$FAKE_UPSTREAM STUB_FETCH_EXIT=0 STUB_TREE=changed \
+          ./scripts/vox check docquad --report 2>/dev/null)
+    strays=$(printf '%s\n' "$out" | grep -vcE '^[a-z_]+=' || true)
+    if [ "$strays" -eq 0 ]; then
+        ok "docquad: a changed ported file keeps stdout key=value only"
+    else
+        bad "docquad: a changed ported file puts $strays non key=value line(s) on stdout" \
+            "$(printf '%s' "$out" | grep -vE '^[a-z_]+=' | head -2)"
+    fi
+
+    all=$(PATH="$STUB_BIN:$PATH" STUB_LS_REMOTE=$FAKE_UPSTREAM STUB_FETCH_EXIT=128 \
+          bash scripts/check_docquad_sdk_version.sh 2>&1); rc=$?
+    if [ "$rc" -ne 0 ] && ! printf '%s' "$all" | grep -q 'no longer exists upstream'; then
+        ok "docquad: a failed upstream fetch fails the check, ported files not reported gone"
+    else
+        bad "docquad: a failed upstream fetch reads as a result (exit $rc)" \
+            "$(printf '%s' "$all" | grep -m1 'no longer exists upstream')"
+    fi
+else
+    bad "docquad: vendor/makeacopy-upstream not initialized, stubbed checks not run"
+fi
+
+for name in newpipe_extractor vosk; do
+    all=$(PATH="$STUB_BIN:$PATH" bash "scripts/check_${name}_version.sh" 2>&1)
+    if printf '%s' "$all" | grep -qi 'could not determine' && ! printf '%s' "$all" | grep -qi 'up to date'; then
+        ok "$name: an unreachable upstream reads as could not determine"
+    else
+        bad "$name: an unreachable upstream is not reported as could not determine" \
+            "$(printf '%s' "$all" | grep -i -m1 'up to date')"
+    fi
+
+    out=$(PATH="$STUB_BIN:$PATH" STUB_CURL_ERROR_PAGE='<html><release>7.7.7</release> proxy v7.7.7</html>' \
+          bash "scripts/check_${name}_version.sh" --report 2>&1)
+    if printf '%s' "$out" | grep -qi 'could not determine' && ! printf '%s\n' "$out" | grep -q '^latest='; then
+        ok "$name: an HTTP error page is not read for a version"
+    else
+        bad "$name: an HTTP error page is read for a version" "$(printf '%s' "$out" | grep -m1 '^latest=')"
+    fi
+done
+
+all=$(PATH="$STUB_BIN:$PATH" ./scripts/vox check vosk newpipe-extractor 2>&1)
+if printf '%s' "$all" | grep -q 'Could not determine: vosk newpipe-extractor' \
+        && ! printf '%s' "$all" | grep -qE 'up to date|Everything is on its pinned version'; then
+    ok "vox check: unreachable upstreams are listed as could not determine"
+else
+    bad "vox check: an unreachable upstream reads as up to date" \
+        "$(printf '%s' "$all" | grep -E -m1 'up to date|Everything is on')"
+fi
+
+out=$(PATH="$STUB_BIN:$PATH" \
+      STUB_CURL_URL_1=jitpack.io STUB_CURL_BODY_1='{ "version" : "8.8.8", "latestOk" : "8.8.8" }' \
+      STUB_CURL_URL_2=com/alphacephei/vosk-android/maven-metadata.xml \
+      STUB_CURL_BODY_2='<metadata><versioning><latest>9.9.9</latest><release>9.9.9</release></versioning></metadata>' \
+      STUB_CURL_URL_3=search.maven.org \
+      STUB_CURL_BODY_3='{"response":{"docs":[{"g":"com.alphacephei","a":"vosk-android","latestVersion":"7.7.7"}]}}' \
+      ./scripts/vox check vosk --report 2>/dev/null)
+if printf '%s\n' "$out" | grep -qx 'latest=9.9.9'; then
+    ok "vosk: latest is com.alphacephei:vosk-android from Maven Central"
+else
+    bad "vosk: latest is not Maven Central's com.alphacephei:vosk-android" \
+        "$(printf '%s' "$out" | grep -m1 '^latest=')"
+fi
+
+# The search index can lag the repository by several releases, so its answer is not a latest version.
+out=$(PATH="$STUB_BIN:$PATH" STUB_CURL_URL_1=search.maven.org \
+      STUB_CURL_BODY_1='{"response":{"docs":[{"g":"com.alphacephei","a":"vosk-android","latestVersion":"0.0.1"}]}}' \
+      bash scripts/check_vosk_version.sh --report 2>&1)
+if printf '%s' "$out" | grep -qi 'could not determine' && ! printf '%s\n' "$out" | grep -q '^latest='; then
+    ok "vosk: a lagging search index is not read as the latest version"
+else
+    bad "vosk: the search index stands in for the repository metadata" \
+        "$(printf '%s' "$out" | grep -m1 '^latest=')"
+fi
+
+# The catalogue pin with its `v` dropped, restored byte for byte afterwards.
+TOML=gradle/libs.versions.toml
+TOML_SUM=$(cksum < "$TOML")
+cp "$TOML" "$TOML.testbak"
+sed -E 's/^(newpipeExtractor = ")v/\1/' "$TOML.testbak" > "$TOML"
+out=$(PATH="$STUB_BIN:$PATH" STUB_CURL_URL_1=jitpack.io \
+      STUB_CURL_BODY_1='{ "version" : "v999.0.0", "latestOk" : "v999.0.0" }' \
+      ./scripts/vox check newpipe-extractor --report 2>/dev/null); rc=$?
+mv "$TOML.testbak" "$TOML"
+if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qE '^current=v[0-9]+\.[0-9]+\.[0-9]+$' \
+        && printf '%s\n' "$out" | grep -qx 'has_update=true'; then
+    ok "newpipe-extractor: a pin without its v prefix is read and compared"
+else
+    bad "newpipe-extractor: a pin without its v prefix is not read (exit $rc)" "$(printf '%s' "$out" | head -2)"
+fi
+if [ "$(cksum < "$TOML")" = "$TOML_SUM" ]; then
+    ok "catalogue restored byte for byte"
+else
+    bad "catalogue NOT restored — $TOML differs from before the test"
+fi
+rm -rf "$STUB_BIN"
+
 echo
 if [ "$FAIL" -eq 0 ]; then
     log_info "✅ $PASS passed."

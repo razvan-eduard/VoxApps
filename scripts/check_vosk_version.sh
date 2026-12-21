@@ -19,27 +19,27 @@ if [ -z "$CURRENT_VERSION" ]; then
     exit 1
 fi
 
-log_blue "🔍 Checking Vosk version (via JitPack)..."
+log_blue "🔍 Checking Vosk version (via Maven Central)..."
 log_info "Current version: $CURRENT_VERSION"
 
-# 2. Fetch latest version from JitPack (More up-to-date for Vosk)
-# JitPack API returns versions for a GitHub repo
-# head -1: JitPack's build-info JSON carries more than one version-shaped field, so an unanchored
-# grep yields several lines. sync-vosk.yml already guarded this; the script had not.
-LATEST_VERSION=$(curl -s --connect-timeout 5 --max-time 10 https://jitpack.io/api/builds/com.github.alphacep/vosk-android/latest | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | head -1)
-
-if [ -z "$LATEST_VERSION" ]; then
-    log_warn "⚠️ Could not reach JitPack API. Checking Maven fallback..."
-    # Fallback to a wider search if JitPack fails
-    LATEST_VERSION=$(curl -s --connect-timeout 5 --max-time 10 "https://search.maven.org/solrsearch/select?q=g:com.alphacephei+AND+a:vosk-android&rows=50&wt=json" \
-        | grep -oE "[0-9]+\.[0-9]+\.[0-9]+" | sort -V | tail -1)
-fi
+# 2. Latest release of com.alphacephei:vosk-android, the artifact the catalogue resolves, from its
+# Maven Central metadata. -f: an HTTP error page is no answer.
+LATEST_VERSION=$(curl -fs --connect-timeout 5 --max-time 10 https://repo1.maven.org/maven2/com/alphacephei/vosk-android/maven-metadata.xml \
+    | sed -n 's:.*<release>\([^<]*\)</release>.*:\1:p' | grep -oE "^[0-9]+\.[0-9]+\.[0-9]+$" | head -1)
 
 # 3. Final Comparison
 emit current "$CURRENT_VERSION"
+
+# No answer is reported as such, never as "up to date".
+if [ -z "$LATEST_VERSION" ]; then
+    emit has_update false
+    log_warn "⚠️ Could not reach Maven Central — could not determine the latest Vosk version."
+    exit 0
+fi
+
 emit latest "$LATEST_VERSION"
 
-if [ -n "$LATEST_VERSION" ] && [ "$CURRENT_VERSION" != "$LATEST_VERSION" ]; then
+if [ "$CURRENT_VERSION" != "$LATEST_VERSION" ]; then
     HIGHER_VERSION=$(printf "%s\n%s" "$CURRENT_VERSION" "$LATEST_VERSION" | sort -V | tail -1)
 
     if [ "$HIGHER_VERSION" == "$LATEST_VERSION" ]; then

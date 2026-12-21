@@ -64,7 +64,13 @@ if [ "$CURRENT_SHA" != "$LATEST_SHA" ]; then
         "app/src/main/java/de/schliweb/makeacopy/ml/corners/DocQuadDetector.java"
     )
 
-    git -C "$SUBMODULE_DIR" fetch --depth 1 origin "$LATEST_SHA" --quiet 2>/dev/null
+    # Without the upstream commit's objects every ls-tree below comes back empty, which would read
+    # as all 4 files removed upstream.
+    if ! git -C "$SUBMODULE_DIR" fetch --depth 1 origin "$LATEST_SHA" --quiet 2>/dev/null \
+            && ! git -C "$SUBMODULE_DIR" cat-file -e "$LATEST_SHA^{commit}" 2>/dev/null; then
+        log_error "❌ Could not fetch upstream $LATEST_SHORT — whether the 4 ported files changed is undetermined."
+        exit 1
+    fi
 
     ANY_CHANGED=false
     for rel in "${REL_PATHS[@]}"; do
@@ -79,7 +85,9 @@ if [ "$CURRENT_SHA" != "$LATEST_SHA" ]; then
         fi
     done
 
-    if [ "$ANY_CHANGED" = true ]; then
+    if [ "$ANY_CHANGED" = true ] && [ "$REPORT" = true ]; then
+        log_warn "One or more of the 4 ported files changed upstream; run without --report for the review steps."
+    elif [ "$ANY_CHANGED" = true ]; then
         echo -e "\nOne or more of the 4 ${YELLOW}ported${NC} files changed upstream. To review:"
         echo "  1. cd vendor/makeacopy-upstream && git fetch --depth 1 origin $LATEST_SHA && git checkout $LATEST_SHA && cd -"
         echo "  2. git add vendor/makeacopy-upstream   # re-pin the submodule"

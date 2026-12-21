@@ -219,7 +219,7 @@ owning the source.
   patch-tracked, so `./scripts/vox check docquad` reports drift for a human to judge): Whisper.cpp (`sync-whisper.yml`, monthly — compiles/tests only, deliberately never
   publishes the production `.so` DLC), llama.cpp (`sync-llama.yml`, monthly, a day after the whisper
   run), Vosk (`sync-vosk.yml`, weekly) and NewPipe Extractor (`sync-newpipe-extractor.yml`, weekly) —
-  both binary JitPack dependencies, so their PRs bump `gradle/libs.versions.toml` rather than apply a
+  both plain binary dependencies, so their PRs bump `gradle/libs.versions.toml` rather than apply a
   patch — plus OpenCV (`sync-opencv.yml`, weekly) and the PaddleOCR fork (`sync-ppocr-sdk.yml`, weekly)
   for the vendored native SDKs.
 
@@ -1578,7 +1578,7 @@ by `-PvoxSkipNativePrep`, for verification builds that only need the Kotlin to c
 |------|-------------|
 | `autoCompileWhisper` | Checks whisper.cpp upstream and recompiles via CMake when stale |
 | `autoCompileLlama` | Checks llama.cpp upstream and recompiles via CMake when stale |
-| `autoCheckVosk` | Checks for a newer Vosk version on JitPack |
+| `autoCheckVosk` | Checks for a newer Vosk version on Maven Central |
 | `autoCheckNewPipeExtractor` | Checks for a newer NewPipeExtractor on JitPack |
 | `autoCheckOpenWakeWord` | Checks for a newer OpenWakeWord upstream tag and whether the patches would still apply (see [§2 OpenWakeWord Fork & Sync](#openwakeword-fork--sync)) |
 | `copyShippedSchemas` | Copies `remote-schemas/commander/*.json`, `remote-schemas/shared/*.json`, and the signed `manifest.json` into `src/main/assets/schemas/` |
@@ -1592,8 +1592,8 @@ on-demand only — upstream movement is a maintenance fact delivered by the sche
 ### Repositories
 
 - **Google Maven** — AndroidX, Compose
-- **Maven Central** — OkHttp, Retrofit, Gson, Apache Commons, ONNX Runtime
-- **JitPack** — Vosk, sherpa-onnx, NewPipe Extractor
+- **Maven Central** — OkHttp, Retrofit, Gson, Apache Commons, ONNX Runtime, Vosk
+- **JitPack** — sherpa-onnx, NewPipe Extractor
 - **Maven Central** — Porcupine (`ai.picovoice:porcupine-android`)
 
 OpenWakeWord is vendored as source (`:core:wakeword`, patched) rather than resolved from JitPack, with

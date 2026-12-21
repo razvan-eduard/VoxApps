@@ -18,7 +18,7 @@ two patterns:
 
 | Dependency | Module | Pristine reference | Local copy | Patched? | Built at build time? | Gradle task | Sync workflow |
 |---|---|---|---|---|---|---|---|
-| Vosk | `vox-commander` | — (JitPack coordinate) | — | No | No | `autoCheckVosk` | `sync-vosk.yml` (Mon) |
+| Vosk | `vox-commander` | — (Maven Central coordinate) | — | No | No | `autoCheckVosk` | `sync-vosk.yml` (Mon) |
 | NewPipeExtractor | `vox-commander` | — (JitPack coordinate) | — | No | No | `autoCheckNewPipeExtractor` | `sync-newpipe-extractor.yml` (Tue) |
 | onnxruntime-android | `vox-vision` (via `vendor/ppocr-sdk`), `core/wakeword` | — (Maven Central coordinate) | — | No | No | none | Dependabot (weekly) |
 | LiteRT-LM | `vox-commander` | — (Maven Central coordinate `com.google.ai.edge.litertlm:litertlm-android`) | — | No | No | none | none — pinned by hand |
@@ -74,13 +74,13 @@ output built by one NDK is not interchangeable with another's.
 
 ## Pattern A: Vosk (version-check only)
 
-Vosk (`com.alphacephei:vosk-android`, resolved via JitPack) is consumed as a plain binary dependency —
-no source vendored, nothing compiled. Dependabot's Gradle updater doesn't reliably track this
-JitPack-style coordinate (confirmed empirically — it has never opened a PR for it), so:
+Vosk (`com.alphacephei:vosk-android`, resolved from Maven Central) is consumed as a plain binary
+dependency — no source vendored, nothing compiled. Dependabot's Gradle updater doesn't reliably track
+this coordinate (confirmed empirically — it has never opened a PR for it), so:
 
-- **`scripts/check_vosk_version.sh`** — queries the JitPack API (with a Maven Central search fallback)
-  for the latest published version, compares it against `gradle/libs.versions.toml`, and prints an
-  update notice (no automatic change).
+- **`scripts/check_vosk_version.sh`** — reads the latest release from the artifact's Maven Central
+  metadata, compares it against `gradle/libs.versions.toml`, and prints an update notice (no
+  automatic change). With Maven Central unreachable it says that it could not determine the version.
 - **`autoCheckVosk`** Gradle task — runnable on demand (`./scripts/vox check vosk`),
   deliberately *not* wired into `preBuild`.
 - **`.github/workflows/sync-vosk.yml`** — same check weekly (Monday 06:00 UTC); bumps
@@ -162,7 +162,7 @@ from reading its binary, not from its tag.
 the bridge come from the same artifact and no such constraint applies.
 
 - No dedicated check/sync script exists for this one (Dependabot's own weekly PRs are sufficient since
-  it reliably tracks Maven Central, unlike Vosk/NewPipeExtractor's JitPack coordinates).
+  it reliably tracks this coordinate, unlike Vosk's and NewPipeExtractor's).
 - `NativeLibManagerInstrumentedTest` (`vox-vision/src/androidTest`, `vox-commander/src/androidTest`) —
   a real on-device instrumented test that calls `NativeLibManager.init()` and asserts `Status.READY`,
   exercising actual native `.so` loading (a JVM unit test can't — the linker only resolves the real

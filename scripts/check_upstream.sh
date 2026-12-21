@@ -26,7 +26,7 @@ cd "$PROJECT_ROOT" || exit 1
 
 # name : script : what a "version" means for it
 CHECKS=(
-    "vosk:check_vosk_version.sh:JitPack coordinate"
+    "vosk:check_vosk_version.sh:Maven Central coordinate"
     "newpipe-extractor:check_newpipe_extractor_version.sh:JitPack coordinate"
     "openwakeword:check_openwakeword_version.sh:submodule tag (fork + 3 patches)"
     "opencv:check_opencv_version.sh:submodule tag (built from source)"
@@ -80,11 +80,14 @@ for entry in "${CHECKS[@]}"; do
     fi
 
     # stdout is the report; the script's human commentary goes to stderr and is hidden here.
-    OUT=$(bash "scripts/$SCRIPT" --report 2>/dev/null) || { FAILED+=("$NAME"); }
+    # A check that fails has no result, whatever it printed first.
+    OUT=$(bash "scripts/$SCRIPT" --report 2>/dev/null) || OUT=""
 
     HAS=$(echo "$OUT" | grep -E '^has_update=' | cut -d= -f2)
     CUR=$(echo "$OUT" | grep -E '^current(_tag|_sha|_version)?=' | head -1 | cut -d= -f2)
     LAT=$(echo "$OUT" | grep -E '^latest(_tag|_sha|_version)?=' | head -1 | cut -d= -f2)
+    # "No update" without the version it was compared against means the upstream did not answer.
+    [ "$HAS" = false ] && [ -z "$LAT" ] && HAS=""
 
     case "$HAS" in
         true)
@@ -95,7 +98,7 @@ for entry in "${CHECKS[@]}"; do
             printf "  %-20s ${GREEN}%-14s${NC} %s\n" "$NAME" "up to date" "${CUR:-}"
             ;;
         *)
-            printf "  %-20s ${RED}%-14s${NC} %s\n" "$NAME" "unknown" "(no has_update in report — network?)"
+            printf "  %-20s ${RED}%-14s${NC} %s\n" "$NAME" "unknown" "(could not determine the latest version — network?)"
             FAILED+=("$NAME")
             ;;
     esac
@@ -106,7 +109,7 @@ if [ ${#UPDATES[@]} -gt 0 ]; then
     printf "${YELLOW}%s${NC}\n" "⬆️  Updates available: ${UPDATES[*]}"
     echo "   The weekly sync-*.yml bots open a PR for these on their own schedule —"
     echo "   see docs/BUILD_TIME_DEPENDENCIES.md for which day each one runs."
-else
+elif [ ${#FAILED[@]} -eq 0 ]; then
     printf "${GREEN}%s${NC}\n" "✅ Everything is on its pinned version."
 fi
 [ ${#FAILED[@]} -gt 0 ] && printf "${RED}%s${NC}\n" "⚠️  Could not determine: ${FAILED[*]}"
