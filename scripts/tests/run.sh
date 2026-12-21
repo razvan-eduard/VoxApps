@@ -630,9 +630,9 @@ order_faults() {
     done
 }
 # The setup action takes the licence input under one name, and only warns about an input it does not
-# define. LICENCE_WORKFLOWS lists the workflows held to that name.
-LICENCE_WORKFLOWS=(.github/workflows/sync-*.yml .github/workflows/release-commander.yml
-    .github/workflows/release-vision.yml .github/workflows/instrumented-tests.yml)
+# define. LICENCE_WORKFLOWS lists the workflows that use the action.
+LICENCE_WORKFLOWS=(.github/workflows/sync-*.yml .github/workflows/release-*.yml
+    .github/workflows/ci.yml .github/workflows/instrumented-tests.yml)
 licence_faults() {
     local wf text
     for wf in "$@"; do
@@ -680,6 +680,10 @@ for name in whisper llama opencv openwakeword; do
         "sync-$name: a step reads a submodule that is not ready for it" \
         "$(order_faults ".github/workflows/sync-$name.yml")"
 done
+none_of "LICENCE_WORKFLOWS lists the workflows that use the setup action and no other" \
+    "LICENCE_WORKFLOWS differs from the workflows that use the setup action" \
+    "$(LC_ALL=C comm -3 <(printf '%s\n' "${LICENCE_WORKFLOWS[@]}" | LC_ALL=C sort) \
+        <(grep -l 'uses: android-actions/setup-android@' .github/workflows/*.yml | LC_ALL=C sort))"
 none_of "${#LICENCE_WORKFLOWS[@]} workflows pass the licence input under the name the setup action defines" \
     "a workflow passes the licence input under another name" \
     "$(licence_faults "${LICENCE_WORKFLOWS[@]}")"
@@ -751,8 +755,10 @@ finds licence_faults sync-ppocr-sdk "the licence input under its old name" "name
     -e 's/accept-android-sdk-licenses/accept-android-licenses/'
 finds licence_faults sync-opencv "a commented-out licence input" "does not pass accept-android-sdk-licenses" \
     -e 's/accept-android-sdk-licenses/# &/'
-finds licence_faults instrumented-tests "the licence input under its old name" "names accept-android-licenses" \
-    -e 's/accept-android-sdk-licenses/accept-android-licenses/'
+for name in instrumented-tests ci release-notes; do
+    finds licence_faults "$name" "the licence input under its old name" "names accept-android-licenses" \
+        -e 's/accept-android-sdk-licenses/accept-android-licenses/'
+done
 finds gitmodules_faults .gitmodules "a submodule named by another path" \
     "the submodule at vendor/opencv is named elsewhere/opencv" \
     -e 's|submodule "vendor/opencv"|submodule "elsewhere/opencv"|'

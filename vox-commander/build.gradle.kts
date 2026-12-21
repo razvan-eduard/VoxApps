@@ -193,9 +193,14 @@ android {
             // other ABI, where onnxruntime-android and sherpa-onnx collide on the same path and fail
             // the build outright — for libraries that would then be dropped anyway. Excluding them
             // here removes the collision and the wasted work, and is variant-independent, so this
-            // one belongs at the android level rather than in the per-variant block below.
+            // one belongs at the android level rather than in the per-variant block below. The NDK
+            // has no strip tool for armeabi, mips and mips64: AGP would log a library of theirs as
+            // not stripped.
             excludes += setOf(
+                "lib/armeabi/**",
                 "lib/armeabi-v7a/**",
+                "lib/mips/**",
+                "lib/mips64/**",
                 "lib/x86/**",
                 "lib/x86_64/**"
             )
