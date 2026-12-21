@@ -13,22 +13,57 @@ on:
     types:
       - completed
 
-# Every run regenerates metadata for ALL apps and pushes to a separate repo (vox-fdroid-repo), so
-# two of these racing (e.g. two release builds finishing minutes apart) means the second one's plain
-# `git push` gets rejected as non-fast-forward. Since each run's output is idempotent, there's no
-# need to let them race at all — serialize with a shared group so a later trigger queues behind an
-# in-progress one instead of colliding with it. cancel-in-progress is left false (not true) so every
-# trigger still gets to run once its turn comes, rather than a fast-arriving new run wiping out one
-# still in flight.
-concurrency:
-  group: deploy-fdroid-metadata
-  cancel-in-progress: false
-
 jobs:
-  sync:
+  # Whether there is something to deploy, and the token to deploy it with.
+  check:
     runs-on: ubuntu-latest
     # Only run if the triggering workflow succeeded OR if manually triggered
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    permissions:
+      actions: read
+    outputs:
+      built: ${{ steps.release_run.outputs.built }}
+    steps:
+      # The workflow's own token holds no right on another repository, so nothing stands in for this one.
+      - name: Require the F-Droid repository token
+        env:
+          FDROID_REPO_TOKEN: ${{ secrets.FDROID_REPO_TOKEN }}
+        run: |
+          if [ -z "$FDROID_REPO_TOKEN" ]; then
+            echo "::error::FDROID_REPO_TOKEN is not set, and no other token can push to vox-fdroid-repo"
+            exit 1
+          fi
+
+      # A release run whose version is already released skips its build step and still succeeds. Only
+      # that answer stops the deploy: a run too many regenerates the same metadata, so when the API
+      # gives no answer the deploy goes on.
+      - name: Did the release run build anything
+        id: release_run
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/jobs
+        run: |
+          BUILD=$(gh api "$JOBS" \
+            --jq '.jobs[].steps[] | select(.name | endswith("release APK and AAB")) | .conclusion') || BUILD=""
+          if [ "$BUILD" = skipped ]; then
+            echo "The release run skipped its build, so there is nothing to deploy."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  sync:
+    needs: check
+    if: needs.check.outputs.built != 'false'
+    runs-on: ubuntu-latest
+    # Every run regenerates metadata for ALL apps and pushes to a separate repo (vox-fdroid-repo), so
+    # two of these racing (e.g. two release builds finishing minutes apart) means the second one's
+    # plain `git push` gets rejected as non-fast-forward. The shared group makes a later run wait for
+    # the one in progress, which cancel-in-progress: false leaves to finish. One job at a time can wait
+    # there: a newer one replaces it and regenerates all apps in its place. A run that `check` stops
+    # deploys nothing, so it names a group of its own, its run id, and replaces no waiting run.
+    concurrency:
+      group: ${{ needs.check.result == 'success' && needs.check.outputs.built != 'false' && 'deploy-fdroid-metadata' || github.run_id }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -42,7 +77,7 @@ jobs:
         with:
           repository: razvan-eduard/vox-fdroid-repo
           path: fdroid-repo
-          token: ${{ secrets.FDROID_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.FDROID_REPO_TOKEN }}
 
       - name: Sync Metadata
         env:

@@ -5,6 +5,10 @@ set -e
 # Format: metadata/<applicationId>/en-US/changelogs/<versionCode>.txt
 # Assets: metadata/<applicationId>/en-US/icon.png, summary.txt, description.txt, phoneScreenshots/*.png
 
+# shellcheck source=scripts/lib/common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+cd "$VOX_ROOT" || exit 1
+
 APPS=(
     "vox-commander:com.voxapps.commander:commander"
     "vox-notes:com.voxapps.notes:notes"
@@ -30,8 +34,9 @@ for entry in "${APPS[@]}"; do
 
     echo "Processing $APP_ID..."
 
-    # Get the latest two tags for this app to generate a range
-    TAGS=$(git tag -l "${TAG_PREFIX}-v*" --sort=-v:refname | head -n 2)
+    # Get the latest two tags for this app to generate a range. The suffix setting makes git order
+    # every <version>-<pre-release> before <version> itself; without it the longer name is the later.
+    TAGS=$(git -c versionsort.suffix=- tag -l "${TAG_PREFIX}-v*" --sort=-v:refname | head -n 2)
     LATEST_TAG=$(echo "$TAGS" | sed -n '1p')
     PREV_TAG=$(echo "$TAGS" | sed -n '2p')
 
@@ -40,13 +45,14 @@ for entry in "${APPS[@]}"; do
     else
         echo "  Latest tag: $LATEST_TAG"
 
-        # Extract versionCode from the build.gradle.kts. Bounded to one number: `grep -oE` emits
-        # every number on every matching line, so a second versionCode mention (a comment, a
-        # flavor) would otherwise turn this into a multi-line value and the changelog path with it.
-        VERSION_CODE=$(grep -m1 'versionCode' "$DIR/build.gradle.kts" | grep -oE '[0-9]+' | head -1 || echo "")
+        # Extract versionCode from the build.gradle.kts of the tag, the build the changelog is for.
+        # Bounded to one number: `grep -oE` emits every number on every matching line, so a second
+        # versionCode mention (a comment, a flavor) would otherwise turn this into a multi-line
+        # value and the changelog path with it.
+        VERSION_CODE=$(git show "$LATEST_TAG:$DIR/build.gradle.kts" | grep -m1 'versionCode' | grep -oE '[0-9]+' | head -1 || echo "")
 
         if [ -z "$VERSION_CODE" ]; then
-            echo "  Warning: Could not find versionCode for $DIR, skipping changelog."
+            echo "  Warning: Could not find versionCode for $DIR at $LATEST_TAG, skipping changelog."
         else
             # Generate changelog using git log, scoped to this app's own directory only —
             # a shared core/* touch still shows up here whenever it happens to land in the
@@ -74,11 +80,6 @@ for entry in "${APPS[@]}"; do
                     | grep -iE "$KEEP_TYPES" || true)
             fi
 
-            if [ -z "$CHANGELOG" ]; then
-                echo "  Empty git log, falling back to generic message."
-                CHANGELOG="Maintenance update and performance improvements."
-            fi
-
             # F-Droid's whatsNew field has a hard 500-character limit; fdroid update silently
             # truncates anything longer mid-character, which can cut a bullet off mid-word.
             # Trim to whole bullet lines that fit instead, so a long changelog degrades to
@@ -93,6 +94,12 @@ for entry in "${APPS[@]}"; do
                     TRIMMED="$CANDIDATE"
                 done <<< "$CHANGELOG"
                 CHANGELOG="$TRIMMED"
+            fi
+
+            # After the trim, which keeps nothing when the first line alone is over the limit.
+            if [ -z "$CHANGELOG" ]; then
+                echo "  No changelog line to file, falling back to generic message."
+                CHANGELOG="Maintenance update and performance improvements."
             fi
 
             # Create directory structure for changelogs

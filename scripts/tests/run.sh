@@ -1055,6 +1055,98 @@ else
         "unmatched:$UNMATCHED"
 fi
 
+# The deploy pushes to another repository, on which the workflow token has no right: FDROID_REPO_TOKEN
+# is the one token its checkout takes, and a run without that secret stops at its first step. A release
+# run whose version is out already skips its build step and still succeeds, so the deploy asks for the
+# conclusion of that step and goes no further on `skipped`. Runs that deploy share one group, where a
+# later one waits; a run that is stopped names a group of its own.
+#
+# `run_block FILE N` prints the script of the N-th `run: |` of a workflow. `deploy_faults FILE` prints
+# what of the above does not hold. It runs the first two scripts of the workflow in an empty directory,
+# where the one command beside the shell's own is a gh that answers $BUILD_STEP to a request for that
+# step of the release run, and fails on any other and when $BUILD_STEP is `down`: whatever step stands
+# there, it finds no git, no rm and no script of this repository.
+run_block() {
+    uncommented "$1" | awk -v want="$2" '
+        n == want && /[^ ]/ { match($0, /[^ ]/); if (RSTART <= base) exit; print }
+        /^ *run: \|$/ { n++; match($0, /[^ ]/); base = RSTART }'
+}
+run_alone() { (cd "$GUARD/empty" && env -i PATH="$GUARD/bin" "${@:2}" /bin/bash -e -c "$1") > /dev/null 2>&1; }
+deploy_faults() {
+    local text first step wf state out jobs
+    text=$(uncommented "$1")
+    [ "$(sed -nE 's/^ +token: *//p' <<< "$text")" = "\${{ secrets.FDROID_REPO_TOKEN }}" ] \
+        || echo "the F-Droid checkout takes another token than FDROID_REPO_TOKEN"
+
+    first=$(awk '/^ +steps:/ { f = 1 } f && /^ +- / { n++ } n == 1' <<< "$text")
+    if [[ "$first" != *"FDROID_REPO_TOKEN: \${{ secrets.FDROID_REPO_TOKEN }}"* ]] \
+            || run_alone "$(run_block "$1" 1)" FDROID_REPO_TOKEN="" \
+            || ! run_alone "$(run_block "$1" 1)" FDROID_REPO_TOKEN=set; then
+        echo "the first step does not stop a run without FDROID_REPO_TOKEN, and that run alone"
+    fi
+
+    jobs=$(sed -nE 's/^ +JOBS: *//p' <<< "$text")
+    for state in skipped success down; do
+        : > "$GUARD/output"
+        run_alone "$(run_block "$1" 2)" BUILD_STEP="$state" JOBS="$jobs" GITHUB_OUTPUT="$GUARD/output" \
+            || echo "the check of the release run fails on: $state"
+        out=$(cat "$GUARD/output")
+        case "$state:$out" in
+            skipped:built=false | success: | down:) ;;
+            *) echo "a release run whose build step reads $state gives: ${out:-nothing}" ;;
+        esac
+    done
+    grep -qE "^ +if: needs\.check\.outputs\.built != 'false'$" <<< "$text" \
+        && grep -qE '^ +built: .*[{] steps\.release_run\.outputs\.built }}$' <<< "$text" \
+        || echo "no job waits for the check of the release run"
+    # A run that waits for the group replaces the one that waited before it.
+    ! grep -q '^concurrency:' <<< "$text" || echo "a run with nothing to deploy enters the concurrency group"
+    [ "$(awk '/^  [^ ]/ { job = $1 } job == "sync:"' <<< "$text" | grep -A2 '^    concurrency:$')" = "\
+    concurrency:
+      group: \${{ needs.check.result == 'success' && needs.check.outputs.built != 'false' && 'deploy-fdroid-metadata' || github.run_id }}
+      cancel-in-progress: false" ] \
+        || echo "the runs that deploy do not wait for each other in one group that a stopped run stays out of"
+
+    step=$(sed -nE 's/.*endswith\("([^"]+)"\).*/\1/p' <<< "$text")
+    for wf in .github/workflows/release-*.yml; do
+        [ -n "$step" ] && [ "$(grep -A1 -E "^ +- name: .*$step$" "$wf" \
+            | grep -cE "^ +(- name: |if: steps\.check_bump\.outputs\.changed != 'false'$)")" -eq 2 ] \
+            || echo "$(basename "$wf") has no build step, skipped with check_bump, that ends in: ${step:-nothing}"
+    done
+}
+scratch GUARD
+mkdir "$GUARD/bin" "$GUARD/empty"
+cat > "$GUARD/bin/gh" <<'EOF'
+#!/bin/bash
+case "$*" in
+    'api repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/jobs --jq'\
+' .jobs[].steps[] | select(.name | endswith("'*'")) | .conclusion') ;;
+    *) exit 1 ;;
+esac
+[ "$BUILD_STEP" != down ] && echo "$BUILD_STEP"
+EOF
+chmod +x "$GUARD/bin/gh"
+none_of "deploy-fdroid stops without its secret, skips after a release run that built nothing, and deploys one run at a time" \
+    "deploy-fdroid runs without its secret, after a release run that built nothing, or two runs at a time" \
+    "$(deploy_faults "$DEPLOY")"
+finds deploy_faults deploy-fdroid "a fallback to the workflow token" "takes another token" \
+    -e '/ token: /s/ \}\}$/ || secrets.GITHUB_TOKEN }}/'
+finds deploy_faults deploy-fdroid "a first step that ignores the missing secret" "the first step does not stop" \
+    -e 's/exit 1$/exit 0/'
+finds deploy_faults deploy-fdroid "a deploy that waits for no check" "no job waits" -e '/needs\.check\.outputs/d'
+finds deploy_faults deploy-fdroid "a concurrency group over the whole workflow" "enters the concurrency group" \
+    -e 's/^ +concurrency:/concurrency:/'
+finds deploy_faults deploy-fdroid "a build step under another name" "release-hub.yml has no build step" \
+    -e 's/endswith\("/&planted /'
+finds deploy_faults deploy-fdroid "a request for another field of the step" "reads skipped gives: nothing" \
+    -e "s/ \.conclusion'/ .status'/"
+finds deploy_faults deploy-fdroid "a request for another run" "reads skipped gives: nothing" \
+    -e 's/github\.event\.workflow_run\.id/github.run_id/'
+finds deploy_faults deploy-fdroid "a group per run" "do not wait for each other" \
+    -e "s/'deploy-fdroid-metadata'/github.run_id/"
+finds deploy_faults deploy-fdroid "a deploy that cancels the one in progress" "do not wait for each other" \
+    -e 's/cancel-in-progress: false/cancel-in-progress: true/'
+
 log_blue "── writer and reader agree on the library lists ────────────"
 # Each list exists in more than one place: what the build excludes, what the app loads, what the
 # publish script uploads, what the release gate looks for. Nothing but these assertions ties the
@@ -3196,6 +3288,86 @@ else
         "pkg:github/planted/" -e 's,pkg:github/[{],pkg:github/planted/{,'
     finds sbom_script_faults scripts/generate_sbom.sh "a component under a URL that .gitmodules does not record" \
         " https://github.com/planted" -e 's,"url": url,"url": "https://github.com/planted",'
+fi
+
+log_blue "── the F-Droid metadata follows the tags ───────────────────"
+# `vox release fdroid` writes each app's metadata from its files and its tags. The script runs here,
+# logged out, in a repository that holds one app, vox-notes, and has no remote to push to.
+#
+# `fdroid_commit CODE SUBJECT [TAG]` commits CODE as the app's versionCode under SUBJECT, with TAG on it.
+# `fdroid_run DIR` runs the script from DIR and leaves its output in $FDROID/out, its status in rc and
+# the names of the changelogs it filed in filed; `fdroid_seen` is the detail line of a case that fails.
+FDROID_APP=metadata/com.voxapps.notes/en-US
+fdroid_fixture() {
+    local listing="$1/vox-notes/fastlane/metadata/android/en-US"
+    mkdir -p "$1/scripts/lib" "$listing" || return 1
+    cp "$VOX_ROOT/scripts/sync_fdroid_metadata.sh" "$1/scripts/" || return 1
+    cp "$VOX_ROOT"/scripts/lib/*.sh "$1/scripts/lib/" || return 1
+    echo summary > "$listing/short_description.txt" || return 1
+    fixture_repo "$1" source || return 1
+    git -C "$1" add scripts vox-notes
+}
+fdroid_commit() {
+    printf '// %s\nversionCode = %s\n' "$2" "$1" > "$FDROID/repo/vox-notes/build.gradle.kts" || return 1
+    git -C "$FDROID/repo" add vox-notes || return 1
+    git -C "$FDROID/repo" commit -qm "$2" || return 1
+    [ -z "${3:-}" ] || git -C "$FDROID/repo" tag --no-sign "$3"
+}
+fdroid_run() {
+    (cd "$1" && env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$FDROID/nologin" \
+        bash "$FDROID/repo/scripts/sync_fdroid_metadata.sh") > "$FDROID/out" 2>&1
+    rc=$?
+    filed=$(cd "$FDROID/repo/$FDROID_APP/changelogs" 2>/dev/null && echo *)
+}
+fdroid_seen() {
+    printf 'exit %s, filed: %s, output: %s' "$rc" "${filed:-nothing}" "$(grep -iE 'latest tag|changelog from|error|fatal' "$FDROID/out" | tr '\n' ' ')"
+}
+
+scratch FDROID
+mkdir -p "$FDROID/nologin" "$FDROID/caller/metadata"
+echo kept > "$FDROID/caller/metadata/own.txt"
+if ! fdroid_fixture "$FDROID/repo" || ! fdroid_commit 1 "feat: the first" notes-v0.1; then
+    bad "the repository the F-Droid cases run in could not be made"
+else
+    fdroid_run "$FDROID/caller"
+    caller=$(cd "$FDROID/caller" && find . | LC_ALL=C sort | tr '\n' ' ')
+    stray=$(git -C "$FDROID/repo" status --porcelain -uall | grep -v '^?? metadata/')
+    if [ "$rc" -eq 0 ] && [ "$filed" = 1.txt ] && [ -f "$FDROID/repo/$FDROID_APP/summary.txt" ] \
+            && [ -z "$stray" ] && [ "$caller" = ". ./metadata ./metadata/own.txt " ]; then
+        ok "called from another folder, the F-Droid script writes the repository's metadata/ and nothing else"
+    else
+        bad "called from another folder, the F-Droid script writes there or misses the repository" \
+            "$(fdroid_seen); the caller's folder holds: $caller; changed beside metadata/: $stray"
+    fi
+
+    fdroid_commit 2 "chore: bump the version"
+    fdroid_run "$FDROID/repo"
+    if [ "$rc" -eq 0 ] && [ "$filed" = 1.txt ]; then
+        ok "between a version bump and its tag, the changelog is filed under the latest tag's versionCode"
+    else
+        bad "between a version bump and its tag, the changelog is filed under another versionCode" "$(fdroid_seen)"
+    fi
+
+    fdroid_commit 2 "feat: the pre-release" notes-v0.2-beta
+    fdroid_commit 3 "feat: the candidate" notes-v0.2-rc.1
+    fdroid_commit 4 "feat: the final release" notes-v0.2
+    fdroid_run "$FDROID/repo"
+    if [ "$rc" -eq 0 ] && grep -qx '  Latest tag: notes-v0.2' "$FDROID/out" \
+            && [ "$(cat "$FDROID/repo/$FDROID_APP/changelogs/4.txt")" = "- feat: the final release" ]; then
+        ok "a final release is later than its pre-releases"
+    else
+        bad "a pre-release is taken as later than its final release" "$(fdroid_seen)"
+    fi
+
+    fdroid_commit 5 "fix: a short subject"
+    fdroid_commit 5 "feat: $(printf '%0600d' 0)" notes-v0.3
+    fdroid_run "$FDROID/repo"
+    length=$(tr -d '\n' < "$FDROID/repo/$FDROID_APP/changelogs/5.txt" | wc -c | tr -d ' ')
+    if [ "$rc" -eq 0 ] && [ "$length" -gt 0 ] && [ "$length" -le 500 ]; then
+        ok "a first subject over 500 characters leaves a changelog of 1 to 500 characters"
+    else
+        bad "a first subject over 500 characters leaves a changelog of ${length:-no} characters" "$(fdroid_seen)"
+    fi
 fi
 
 log_blue "── actionlint over the workflows ───────────────────────────"
