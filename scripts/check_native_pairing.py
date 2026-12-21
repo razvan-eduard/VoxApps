@@ -25,7 +25,9 @@ import sys
 import zipfile
 from collections import defaultdict
 
-# Needed libraries the platform provides. Absent from the APK by design, not a finding.
+# Needed libraries the platform provides. Absent from the APK by design, not a finding. Of the NDK's
+# libraries these are the ones its sysroot has at API 29, the apps' minSdk: one that a later level
+# adds, such as libicu.so, is absent from a device the apps support.
 PLATFORM = {
     "libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libz.so",
     "libGLESv2.so", "libGLESv3.so", "libEGL.so", "libOpenSLES.so", "libvulkan.so",
@@ -34,6 +36,7 @@ PLATFORM = {
     "libOpenCL.so",
     "libnativewindow.so", "libjnigraphics.so", "libmediandk.so", "libcamera2ndk.so",
     "libaaudio.so", "libneuralnetworks.so", "ld-android.so", "libstdc++.so",
+    "libGLESv1_CM.so", "libOpenMAXAL.so", "libamidi.so", "libbinder_ndk.so", "libsync.so",
 }
 
 SHT_GNU_VERDEF, SHT_GNU_VERNEED = 0x6FFFFFFD, 0x6FFFFFFE
@@ -197,14 +200,13 @@ def check(apk_path, platform=None, extra_dirs=()):
         for name in sorted(glob.glob(os.path.join(d, "**", "*.so"), recursive=True)):
             blobs.setdefault(name, open(name, "rb").read())
 
-    if True:
-        packaged, symbols = {}, {}
-        for name, data in blobs.items():
-            soname, needs, exports = read_elf(data)
-            short = name.rsplit("/", 1)[-1]
-            key = soname or short
-            packaged[key] = (short, needs, exports)
-            symbols[key] = read_symbols(data)
+    packaged, symbols = {}, {}
+    for name, data in blobs.items():
+        soname, needs, exports = read_elf(data)
+        short = name.rsplit("/", 1)[-1]
+        key = soname or short
+        packaged[key] = (short, needs, exports)
+        symbols[key] = read_symbols(data)
 
     problems, unresolved = [], []
     for _, (short, needs, _) in sorted(packaged.items()):
@@ -237,7 +239,7 @@ def check(apk_path, platform=None, extra_dirs=()):
     extra = f" (+{len(blobs) - len(entries)} staged)" if len(blobs) > len(entries) else ""
     print(f"  {name}: {len(entries)} native libraries{extra} — {mode}")
     for consumer, lib in unresolved:
-        print(f"    ? {consumer} needs {lib}, which is neither packaged nor a platform library")
+        print(f"    ✗ {consumer} needs {lib}, which is neither packaged nor a platform library")
     for consumer, lib, wanted, provided, missing in problems:
         print(f"    ✗ {consumer} requires {', '.join(missing)} from {lib}")
         print(f"        it asks for : {', '.join(wanted) or '(unversioned)'}")
@@ -246,9 +248,10 @@ def check(apk_path, platform=None, extra_dirs=()):
         shown = ", ".join(missing[:4]) + (f" (+{len(missing) - 4} more)" if len(missing) > 4 else "")
         print(f"    ✗ {consumer}: {len(missing)} symbol(s) nothing in the APK or the platform defines")
         print(f"        {shown}")
-    if not problems and not unsatisfied:
+    failures = len(unresolved) + len(problems) + len(unsatisfied)
+    if not failures:
         print("    ✓ every packaged library satisfies what its dependants were built against")
-    return len(problems) + len(unsatisfied)
+    return failures
 
 
 if __name__ == "__main__":

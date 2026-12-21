@@ -18,6 +18,8 @@ set -uo pipefail
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/release_assets.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/release_assets.sh"
 cd "$VOX_ROOT" || exit 1
 
 REPORT=false
@@ -41,10 +43,12 @@ fi
 # not whether some shared tag happens to hold the right bytes today.
 TAG="llama-libs-${PINNED:0:12}"
 
-# A draft satisfies `gh release view` for an authenticated caller, but its assets 404 for the
-# anonymous client every install is — a draft is not published.
-ASSETS=$(gh release view "$TAG" --json assets,isDraft \
-    --jq 'select(.isDraft == false) | .assets[].name' 2>/dev/null || true)
+# A lookup that fails says nothing about the release, so CAUSE makes the answer `unknown`.
+CAUSE=""
+if ! ASSETS=$(vox_release_assets "$TAG"); then
+    CAUSE=$ASSETS
+    ASSETS=""
+fi
 
 MISSING=()
 for lib in "${LIBS[@]}"; do
@@ -54,8 +58,19 @@ done
 if $REPORT; then
     echo "pinned=$PINNED"
     echo "tag=$TAG"
-    [ ${#MISSING[@]} -eq 0 ] && echo "published=true" || echo "published=false"
+    if [ -n "$CAUSE" ]; then
+        echo "published=unknown"
+        echo "cause=$CAUSE"
+    else
+        [ ${#MISSING[@]} -eq 0 ] && echo "published=true" || echo "published=false"
+    fi
     exit 0
+fi
+
+if [ -n "$CAUSE" ]; then
+    log_error "❌ published=unknown: the lookup of $TAG failed."
+    log_error "   cause: $CAUSE"
+    exit 1
 fi
 
 if [ ${#MISSING[@]} -eq 0 ]; then

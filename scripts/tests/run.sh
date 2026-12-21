@@ -451,9 +451,10 @@ else
     bad "release-commander.yml no longer checks the published Whisper runtime"
 fi
 
-# --report is what a workflow would consume; it must answer, not exit silently.
+# --report is what a workflow would consume; it must answer, not exit silently. With no answer from
+# GitHub that is published=unknown.
 out=$(./scripts/vox check whisper-published --report 2>/dev/null)
-if printf '%s\n' "$out" | grep -qE '^published=(true|false)$'; then
+if printf '%s\n' "$out" | grep -qE '^published=(true|false|unknown)$'; then
     ok "whisper-published states published"
 else
     bad "whisper-published --report gave no verdict" "$(printf '%s' "$out" | head -2)"
@@ -508,7 +509,7 @@ else
 fi
 
 out=$(./scripts/vox check llama-published --report 2>/dev/null)
-if printf '%s\n' "$out" | grep -qE '^published=(true|false)$'; then
+if printf '%s\n' "$out" | grep -qE '^published=(true|false|unknown)$'; then
     ok "llama-published states published"
 else
     bad "llama-published --report gave no verdict" "$(printf '%s' "$out" | head -2)"
@@ -543,6 +544,62 @@ else
         bad "the llama report did not say published=false for a pin with no release" \
             "$(printf '%s' "$rep" | head -3 | tr '\n' ' ')"
     fi
+fi
+
+log_blue "── the native library pairing ──────────────────────────────"
+# A stand-in APK holds one library that needs six which Android provides, and libabsent.so, which
+# nothing does until a staged directory holds it. The libraries are ELF files with a .dynamic
+# section and no symbol, so the verdict is the same with an NDK as without; HOME and the two NDK
+# variables point at none, which is the versions-only mode unless the machine has a runner's NDK.
+scratch PAIRING
+python3 - "$PAIRING" <<'PYEOF'
+import os, struct, sys, zipfile
+
+def elf(*needed):
+    names, dynamic = b"\0", b""
+    for lib in needed:
+        dynamic += struct.pack("<QQ", 1, len(names))                      # DT_NEEDED
+        names += lib.encode() + b"\0"
+    dynamic += struct.pack("<QQ", 0, 0)                                   # DT_NULL
+    def section(kind, offset, size, link=0):
+        return struct.pack("<IIQQQQIIQQ", 0, kind, 0, 0, offset, size, link, 0, 1, 0)
+    end = 64 + len(names) + len(dynamic)
+    header = b"\x7fELF\2\1\1" + bytes(9) + struct.pack(
+        "<HHIQQQIHHHHHH", 3, 183, 1, 0, 0, end, 0, 64, 0, 0, 64, 3, 1)
+    return (header + names + dynamic + section(0, 0, 0) + section(3, 64, len(names))
+            + section(6, 64 + len(names), len(dynamic), 1))
+
+root = sys.argv[1]
+with zipfile.ZipFile(os.path.join(root, "app.apk"), "w") as apk:
+    apk.writestr("lib/arm64-v8a/libbridge.so", elf(
+        "libc.so", "libGLESv1_CM.so", "libOpenMAXAL.so", "libamidi.so", "libbinder_ndk.so", "libsync.so",
+        "libabsent.so"))
+for staged, lib in (("other", "libother.so"), ("runtime", "libabsent.so")):
+    os.mkdir(os.path.join(root, staged))
+    with open(os.path.join(root, staged, lib), "wb") as out:
+        out.write(elf("libc.so"))
+PYEOF
+pairing() {
+    env -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT HOME="$PAIRING" \
+        ./scripts/vox check pairing "$PAIRING/app.apk" "$@" 2>&1
+}
+for staged in "" other; do
+    how="with no staged library"
+    [ -z "$staged" ] || how="with --with-libs on a directory that lacks it"
+    out=$(pairing ${staged:+--with-libs "$PAIRING/$staged"}); rc=$?
+    if [ "$rc" -eq 1 ] && [[ "$out" == *"libbridge.so needs libabsent.so"* ]] && [[ "$out" != *✓* ]]; then
+        ok "pairing fails on a needed library that nothing provides, $how"
+    else
+        bad "pairing PASSED an APK with a needed library that nothing provides, $how" \
+            "exit $rc: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+    fi
+done
+out=$(pairing --with-libs "$PAIRING/runtime"); rc=$?
+if [ "$rc" -eq 0 ] && [[ "$out" == *✓* ]]; then
+    ok "pairing passes once the staged directory holds the needed library"
+else
+    bad "pairing fails with every needed library there" \
+        "exit $rc: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
 fi
 
 log_blue "── the sync workflows' dedup gate ──────────────────────────"
@@ -1381,7 +1438,8 @@ done
 # A stub gh for the cases from here to the end of the publish cases. It appends each call to the
 # file STUB_GH_LOG names, says it is logged in, resolves the repository to $GH_STUB_REPO, or fails
 # to with STUB_GH_NO_REPO set, answers a plain `release view` as no such release and one with --json
-# as a release with no asset, and accepts a create or an upload without doing anything.
+# as a release with the assets in STUB_GH_ASSETS, none when it is unset, or either with the error in
+# STUB_GH_VIEW_ERROR, and accepts a create or an upload without doing anything.
 export GH_STUB_REPO=someone-else/VoxFork
 scratch GH_STUB
 cat > "$GH_STUB/gh" <<'EOF'
@@ -1391,8 +1449,9 @@ case "${1:-} ${2:-}" in
     "auth status"|"release create"|"release upload") exit 0 ;;
     "repo view") [ -z "${STUB_GH_NO_REPO:-}" ] || exit 1; echo "$GH_STUB_REPO"; exit 0 ;;
     "release view")
+        [ -z "${STUB_GH_VIEW_ERROR:-}" ] || { printf '%s\n' "$STUB_GH_VIEW_ERROR" >&2; exit 1; }
         for a in "$@"; do
-            [ "$a" != --json ] || exit 0
+            [ "$a" != --json ] || { printf '%s' "${STUB_GH_ASSETS:-}"; exit 0; }
         done
         exit 1 ;;
 esac
@@ -1409,6 +1468,45 @@ for engine in llama whisper; do
         bad "$engine-published: a failed input listing does not reach the empty-pin guard" \
             "exit $rc, reported: $(printf '%s' "$rep" | tr '\n' ' ')"
     fi
+done
+
+# A lookup that fails says nothing about the release, so the check answers published=unknown and
+# gives gh's message as one line: the gate then fails, and the report exits 0 as it does with any
+# answer about a pin. A release that gh does not find and one that lacks the library are answers; a
+# gh that fails without a message is not.
+GH_ERROR=$'error connecting to api.github.com\ncheck your internet connection'
+for engine in llama whisper; do
+    for form in gate report; do
+        flag=(); want=1
+        [ "$form" = gate ] || { flag=(--report); want=0; }
+        out=$(PATH="$GH_STUB:$PATH" STUB_GH_VIEW_ERROR=$GH_ERROR \
+                  ./scripts/vox check "$engine-published" ${flag[@]+"${flag[@]}"} 2>&1); rc=$?
+        if [ "$rc" -eq "$want" ] && [[ "$out" == *published=unknown* ]] \
+                && [[ "$out" == *"${GH_ERROR/$'\n'/ }"* ]] && [[ "$out" != *"No published"* ]]; then
+            ok "$engine-published: a failed lookup is published=unknown with its cause ($form)"
+        else
+            bad "$engine-published: a failed lookup is not told from an unpublished runtime ($form)" \
+                "exit $rc: $(printf '%s' "$out" | head -3 | tr '\n' ' ')"
+        fi
+    done
+    for state in missing empty whole silent; do
+        error=""; assets=""; want=false
+        case "$state" in
+            missing) what="a release that does not exist"; error="release not found" ;;
+            empty) what="a release with no asset" ;;
+            whole) what="a release with every library"; want=true
+                   assets=$'libllama.so\nlibomp.so\nlibwhisper.so\n' ;;
+            silent) what="a lookup that fails without a message"; want=unknown; error=$'\n' ;;
+        esac
+        rep=$(PATH="$GH_STUB:$PATH" STUB_GH_VIEW_ERROR=$error STUB_GH_ASSETS=$assets \
+                  ./scripts/vox check "$engine-published" --report 2>/dev/null); rc=$?
+        if [ "$rc" -eq 0 ] && printf '%s\n' "$rep" | grep -qx "published=$want"; then
+            ok "$engine-published: $what is published=$want"
+        else
+            bad "$engine-published: $what is not reported as published=$want" \
+                "exit $rc, reported: $(printf '%s' "$rep" | tr '\n' ' ')"
+        fi
+    done
 done
 
 # `pin_fixture DIR` makes DIR a repository of its own that holds, committed, every tracked path
