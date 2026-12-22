@@ -1514,8 +1514,9 @@ licence_faults() {
 # own, where a call that fails stops the step. A call is the end of its line, so that nothing after it
 # hides that it failed. A job runs `sdkmanager --licenses` in one step at most, the one with the call.
 # The key of the OpenCV cache names the NDK, which decides what it holds. NDK_WORKFLOWS lists the
-# workflows that install an NDK. The reusable release does so for a caller that asks for it, which the
-# releases of Commander and Vision have to do.
+# workflows that install an NDK. The reusable release does so for all six apps, in the job that runs
+# Gradle: ahead of the first call, of gradlew or of a vox route that runs it, and under the condition of
+# each call's step. So a run that builds has the NDK, and one that builds nothing downloads none.
 NDK_WORKFLOWS=(.github/workflows/ci.yml .github/workflows/instrumented-tests.yml "$RELEASE_WF"
     .github/workflows/sync-llama.yml .github/workflows/sync-opencv.yml
     .github/workflows/sync-ppocr-sdk.yml .github/workflows/sync-whisper.yml)
@@ -1523,16 +1524,18 @@ ndk_faults() {
     local wf
     for wf in "$@"; do
         uncommented "$wf" | awk -v name="$(basename "$wf" .yml)" '
-            BEGIN { route = "./scripts/vox native ndk-pin" }
-            function fault(text) { print name " " text }
+            BEGIN { route = "./scripts/vox native ndk-pin"; release = (name ~ /release/) }
+            function fault(text) { if (!told[text]++) print name " " text }
             function step_end() {
                 if (accepts && !calls) fault("accepts the SDK licences away from the route call")
                 if (accepts && ++accepting == 2) fault("accepts the SDK licences in two steps of a job")
                 if (calls) set = 1
                 accepts = calls = assigned = 0
+                cond = ""
             }
-            /^  [^ ]/ { step_end(); accepting = set = 0 }
+            /^  [^ ]/ { step_end(); accepting = set = ready = 0 }
             /^      - / { step_end() }
+            /^        if: / { cond = $0 }
             /sdkmanager.* --licenses/ { accepts = 1 }
             {
                 line = $0
@@ -1543,7 +1546,14 @@ ndk_faults() {
             /[$][{]?NDK_VERSION|env\.NDK_VERSION/ && !set && !assigned {
                 fault("reads NDK_VERSION before the route has set it")
             }
-            /ndk;/ { if (/ndk;[$][{]NDK_VERSION[}]"/) installs = 1; else fault("installs another NDK than the pinned one") }
+            /ndk;/ {
+                if (gsub(/ndk;[$][{]NDK_VERSION[}]"/, "")) { installs = ready = 1; ready_if = cond }
+                if (/ndk;/) fault("installs another NDK than the pinned one")
+            }
+            release && /gradlew |vox release (package|sbom)/ {
+                if (!ready) fault("runs Gradle before it installs the pinned NDK")
+                else if (cond != ready_if) fault("installs the pinned NDK under another condition than a Gradle step")
+            }
             /key: opencv-/ && !/[$][{][{] env\.NDK_VERSION [}][}]/ { fault("has an OpenCV cache key without the NDK") }
             END {
                 step_end()
@@ -1660,10 +1670,17 @@ none_of "NDK_WORKFLOWS lists the workflows that install an NDK and no other" \
     "NDK_WORKFLOWS differs from the workflows that install an NDK" \
     "$(LC_ALL=C comm -3 <(printf '%s\n' "${NDK_WORKFLOWS[@]}" | LC_ALL=C sort) \
         <(grep -lE '^[^#]*ndk;' "${every_workflow[@]}" | LC_ALL=C sort))"
-for wf in "${NDK_WORKFLOWS[@]}" "$RELEASES"/release-{commander,vision}.yml; do
+for wf in "${NDK_WORKFLOWS[@]}"; do
+    [ "$wf" != "$RELEASE_WF" ] || continue
     name=$(basename "$wf" .yml)
     none_of "$name: takes the NDK pin from its vox route, and accepts the SDK licences beside it or not at all" \
         "$name: does not take the NDK pin from its vox route, with the SDK licences accepted beside it" \
+        "$(ndk_faults "$wf")"
+done
+for wf in "$RELEASE_WF" "$RELEASES"/release-*.yml; do
+    name=$(basename "$wf" .yml)
+    none_of "$name: installs the NDK of its vox route ahead of every Gradle step, in the runs that build and no other" \
+        "$name: does not install the NDK of its vox route ahead of every Gradle step, in the runs that build and no other" \
         "$(ndk_faults "$wf")"
 done
 every_action=(.github/actions/*/*)
@@ -1783,6 +1800,18 @@ finds ndk_faults sync-whisper "a second step that accepts the SDK licences" "in 
     -e 's/run: chmod .*/run: yes | sdkmanager --sdk_root=sdk --licenses/'
 finds ndk_faults sync-ppocr-sdk "a licence acceptance in a step of its own" "away from the route call" \
     -e 's/run: chmod .*/run: yes | sdkmanager --licenses/' -e '/^ +yes [|] sdkmanager --licenses/d'
+finds ndk_faults release-hub "another NDK beside the pinned one" "installs another NDK" \
+    -e 's/"ndk;[^"]*"/& "ndk;0.0.0"/'
+finds ndk_faults reusable-release "an NDK install behind the unit tests" "runs Gradle before it installs" \
+    -e '/name: Install the pinned NDK/,/sdkmanager --install/{H;d;}' -e '/name: Decode signing/{x;G;}'
+finds ndk_faults reusable-release "a Gradle call in another job than the NDK install" "runs Gradle before it installs" \
+    -e '/name: Generate SBOM/{h;s/.*/  planted:/p;g;}'
+finds ndk_faults reusable-release "an NDK install whose condition leaves an app out" "under another condition" \
+    -e "/name: Install the pinned NDK/,/ if: /s/ if: .*/ if: inputs.sdk-packages != ''/"
+finds ndk_faults reusable-release "unit tests in a run that installs no NDK" "under another condition" \
+    -e '/name: Run unit tests/,/ if: /{/ if: /d;}'
+finds ndk_faults reusable-release "a build in a run that has neither the NDK nor the unit tests" "under another condition" \
+    -e "/name: Install the pinned NDK/,/gradlew/s/!= 'false'/== 'true'/"
 finds java_faults sync-vosk "another Java than the daemon's" "sets up Java 0, " -e "s/java-version: .*/java-version: '0'/"
 finds java_faults ci "a setup-java step with no version" "sets up Java of no stated version" -e '/java-version:/d'
 finds save_faults ci "a save of the cache that does not ask for the stamp" "without asking for the stamp" \
@@ -3206,6 +3235,7 @@ hollow_passes() {
     done
     [[ "$(deploy_faults "$DEPLOY")" == *"release-hub.yml has no build step"* ]] || echo "the build step"
     [ -n "$(init_faults "$RELEASES/release-hub.yml")" ] || echo "the submodules"
+    [ -n "$(ndk_faults "$RELEASES/release-hub.yml")" ] || echo "the NDK"
 }
 none_of "a release that calls nothing passes no check of the releases" \
     "a release that calls nothing passes a check of the releases" "$(hollow_passes "$RELEASES")"

@@ -30,7 +30,7 @@ on:
         type: string
         default: ''
       sdk-packages:
-        description: The SDK packages the native build takes beside the pinned NDK, separated by spaces. With none, no NDK is installed.
+        description: The SDK packages the native build takes beside the pinned NDK, separated by spaces.
         type: string
         default: ''
       dlc-mode:
@@ -90,25 +90,6 @@ jobs:
         with:
           accept-android-sdk-licenses: true
 
-      # This step did not exist, and its absence is why the OpenCV that shipped was not the OpenCV
-      # that was tested: with nothing installed, scripts/lib/common.sh took whichever NDK the runner
-      # happened to carry (27.3), while ci.yml and the Commander release both build with the pinned
-      # one. Native output from one NDK is not interchangeable with another's, so the same commit
-      # produced different libraries depending on where it was built.
-      - name: Install the pinned NDK and the SDK packages of the native build
-        if: inputs.sdk-packages != ''
-        env:
-          # In the text of the script the `;` of a package's name would end the command.
-          PACKAGES: ${{ inputs.sdk-packages }}
-        run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          # The NDK comes from gradle/libs.versions.toml, the same file scripts/lib/common.sh
-          # resolves it from — restating it here is how a release and a CI run end up compiling the
-          # same library with different compilers.
-          NDK_VERSION=$(./scripts/vox native ndk-pin)
-          # shellcheck disable=SC2086
-          sdkmanager --install "ndk;${NDK_VERSION}" $PACKAGES
-
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -141,6 +122,23 @@ jobs:
       - name: Skip build (version already released)
         if: steps.check_bump.outputs.changed == 'false'
         run: echo "${{ steps.version.outputs.tag }} already released — skipping build"
+
+      # The native builds of Commander and Vision compile with this NDK, and AGP strips the native
+      # libraries of every app with it. Without it AGP packs them as they are, with no more than a
+      # warning, so it is installed before the first Gradle call.
+      - name: Install the pinned NDK and the SDK packages of the native build
+        if: steps.check_bump.outputs.changed != 'false'
+        env:
+          # In the text of the script the `;` of a package's name would end the command.
+          PACKAGES: ${{ inputs.sdk-packages }}
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          # The NDK comes from gradle/libs.versions.toml, the same file scripts/lib/common.sh
+          # resolves it from — restating it here is how a release and a CI run end up compiling the
+          # same library with different compilers.
+          NDK_VERSION=$(./scripts/vox native ndk-pin)
+          # shellcheck disable=SC2086
+          sdkmanager --install "ndk;${NDK_VERSION}" $PACKAGES
 
       - name: Run unit tests
         if: steps.check_bump.outputs.changed != 'false'
