@@ -3,7 +3,7 @@ name: Build Vox Vision Release APK
 on:
   push:
     tags:
-      - 'vision-v*'
+      - 'vision-v[0-9]*'
     branches:
       - main
     paths:

@@ -3,7 +3,7 @@ name: Build Vox Expenses Release APK
 on:
   push:
     tags:
-      - 'expenses-v*'
+      - 'expenses-v[0-9]*'
     branches:
       - main
     paths:

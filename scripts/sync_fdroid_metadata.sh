@@ -36,7 +36,7 @@ for entry in "${APPS[@]}"; do
 
     # Get the latest two tags for this app to generate a range. The suffix setting makes git order
     # every <version>-<pre-release> before <version> itself; without it the longer name is the later.
-    TAGS=$(git -c versionsort.suffix=- tag -l "${TAG_PREFIX}-v*" --sort=-v:refname | head -n 2)
+    TAGS=$(git -c versionsort.suffix=- tag -l "${TAG_PREFIX}-v[0-9]*" --sort=-v:refname | head -n 2)
     LATEST_TAG=$(echo "$TAGS" | sed -n '1p')
     PREV_TAG=$(echo "$TAGS" | sed -n '2p')
 

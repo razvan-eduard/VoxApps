@@ -2,9 +2,9 @@ name: Compute release tag
 description: >
   Single source of truth for this repo's "<app-prefix>-v<versionName>" release tag convention
   (vision-v0.4, commander-v0.5-beta, etc.) — was previously duplicated as an ~12-line bash block in
-  every release-*.yml. Auto-build (push to main / workflow_dispatch) reads versionName straight from
-  that app's vox-<app-prefix>/build.gradle.kts; a direct tag push passes the pushed tag straight
-  through instead of recomputing it.
+  every release-*.yml. A run on a branch (push to main / workflow_dispatch) reads versionName straight
+  from that app's vox-<app-prefix>/build.gradle.kts; a run on a tag passes that tag straight through
+  instead of recomputing it.
 
 inputs:
   app-prefix:
@@ -29,9 +29,10 @@ runs:
     - id: compute
       shell: bash
       run: |
-        if [ "${{ github.ref }}" = "refs/heads/main" ]; then
-          # Auto-build from a versionCode bump, or a manual workflow_dispatch run on main (bypasses
-          # the caller's own check_bump gate, e.g. to force-rebuild without a version change).
+        if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+          # Auto-build from a versionCode bump, or a manual workflow_dispatch run on a branch (bypasses
+          # the caller's own check_bump gate, e.g. to force-rebuild without a version change). The files
+          # are named after the tag, so the name of a branch, which can hold a slash, has no part in it.
           VERSION_NAME=$(grep 'versionName' "vox-${{ inputs.app-prefix }}/build.gradle.kts" | sed 's/.*"\(.*\)".*/\1/')
           TAG="${{ inputs.app-prefix }}-v${VERSION_NAME}"
         else

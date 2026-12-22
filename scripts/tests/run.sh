@@ -2005,7 +2005,7 @@ finds token_faults reusable-sync-tail "a fallback to the workflow's own token" "
 # have the values given there. DIR.temp is the runner's directory for files and DIR.output takes the
 # step's outputs. Its gh logs the PR it is asked for in DIR.gh, with what the branch on origin is by
 # then, and fails for the token `refused`. It lists $LISTED_PR as the PR of the branch, or, as gh does
-# for a list with none, what the query makes of null.
+# for a list with none, what the query makes of null. The gh in $STEP_BIN, when set, stands in its place.
 scratch SYNC_RUN
 SYNC_BRANCH=chore/sync-planted-v2
 SYNC_TITLE="chore: planted \"v2\" \$(touch ran) — ready to review"
@@ -2041,12 +2041,13 @@ run_step() {
             inputs.title) expr=$SYNC_TITLE ;;
             inputs.paths) expr="vendor/sub src" ;;
             inputs.force) expr=$FORCED ;;
+            inputs.publish) expr=$TO_PUBLISH ;;
             secrets.SYNC_PR_TOKEN) expr=$PR_TOKEN ;;
         esac
         vars+=("${key%:}=$expr")
     done < <(awk '/^ +env:$/ { f = 1; next } f && !/^ +[A-Z_]+: / { exit } f' <<< "$text")
     mkdir -p "$3.temp"
-    (cd "$3" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$SYNC_RUN/bin:$PATH" \
+    (cd "$3" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="${STEP_BIN:-$SYNC_RUN/bin}:$PATH" \
         SYNC_BRANCH="$SYNC_BRANCH" LISTED_PR="${LISTED_PR:-}" GH_LOG="$3.gh" RUNNER_TEMP="$3.temp" \
         GITHUB_OUTPUT="$3.output" ${vars[@]+"${vars[@]}"} \
         bash -e -c "$(run_block <(printf '%s\n' "$text") 1)" 2>&1)
@@ -2621,13 +2622,17 @@ log_blue "── the release workflows do the same things ───────�
 # provenance stand with the call, since a called workflow cannot raise what the calling job grants. The
 # reusable workflow sets none itself, and no concurrency group: the run that calls it holds the group of
 # its app. Its steps in PUBLISHING ask for a run that publishes: a push, or a dispatch that is told to.
+# The gates stand ahead of the step that moves the tag, and behind it stand the delete and the create
+# alone, so a gate that fails leaves the tag and the release as they are. The skip check, which stops at a
+# draft, runs for a push to main alone, so that a dispatch can put a release in the draft's place.
 # Every build checks the certificate of its APK, and fetches the history and the tags before it writes
-# the changelog, which reads both. A gate on a published runtime stands for the APKs that leave the
-# runtime out: of an app that downloads its runtimes, Whisper in every DLC mode and llama in `full`. The
-# failure of a step ends the job, whichever step it is.
+# the changelog, which reads both. A run with nothing to build resolves no DLC mode. A gate on a published
+# runtime stands for the APKs that leave the runtime out: of an app that downloads its runtimes, Whisper in
+# every DLC mode and llama in `full`. The failure of a step ends the job, whichever step it is.
 #
 # `release_faults FILE...` prints what of the above does not hold, for a release or for the reusable
 # workflow, and what release_of cannot read in it.
+SKIP_CHECK="Detect versionCode bump (skip build if this version was already released)"
 PUBLISHING=("Refuse to move a published tag" "Point the tag at this commit"
     "Delete existing release for a fresh publish date" "Attest build provenance" "Create GitHub Release")
 release_faults() {
@@ -2648,6 +2653,18 @@ RELEASE_KEYSTORE_PASSWORD: true" ] || echo "$name does not require the two keyst
             [ "$(grep -E '^ +(run: git fetch|- name: Generate CHANGELOG)' <<< "$text")" = "\
         run: git fetch --prune --unshallow --tags origin
       - name: Generate CHANGELOG.md" ] || echo "$name writes the changelog without the history and the tags"
+            [ "$(sed -nE 's/^      - (name: )?//p' <<< "$text" | tail -n 9)" = "\
+Generate SBOM
+The published Whisper runtime matches this source
+The published llama runtime matches this source
+Native libraries satisfy each other
+Refuse to move a published tag
+Attest build provenance
+Point the tag at this commit
+Delete existing release for a fresh publish date
+Create GitHub Release" ] || echo "$name does not end with its gates, the tag, the delete and the create, in that order"
+            grep -qxF "        if: github.event_name == 'push' && github.ref == 'refs/heads/main'" \
+                <<< "$(step "$wf" "$SKIP_CHECK")" || echo "$name does not run its skip check for a push to main alone"
             for line in "${PUBLISHING[@]}"; do
                 grep -qxF "        if: steps.check_bump.outputs.changed != 'false' && $IF_PUBLISHED" \
                     <<< "$(step "$wf" "$line")" || echo "$name does not ask for a run that publishes: $line"
@@ -2658,6 +2675,7 @@ RELEASE_KEYSTORE_PASSWORD: true" ] || echo "$name does not require the two keyst
             done <<'EOF'
 Verify the APK is signed|
 Deepen checkout for changelog|
+Resolve DLC mode| && inputs.dlc-mode != ''
 The published Whisper runtime matches this source| && inputs.published-runtimes
 The published llama runtime matches this source| && inputs.published-runtimes && steps.dlc.outputs.mode == 'full'
 EOF
@@ -2666,7 +2684,8 @@ EOF
         release_of "$wf" | sed -n "s/^unread in the call: /$name has a line that release_of cannot read: /p"
         [ "$(awk '/^jobs:/ { f = 1; next } f && /^  [^ ]/ { print $1 }' <<< "$text")" = release: ] \
             || echo "$name has another job than the call"
-        grep -q "^      - '$app-v" <<< "$text" || echo "$name does not start on a tag of its app"
+        [ "$(awk '/^    [^ ]/ { on = $1 == "tags:"; next } /^  [^ ]/ { on = 0 } on' <<< "$text")" = "      - '$app-v[0-9]*'" ] \
+            || echo "$name does not start on the version tags of its app alone"
         grep -qx "      artifact: Vox$(tr '[:lower:]' '[:upper:]' <<< "${app:0:1}")${app:1}" <<< "$text" \
             || echo "$name does not name its files after its app"
         [[ "$app" != commander && "$app" != vision ]] \
@@ -2740,11 +2759,13 @@ if [ "$RELEASE_WF_COUNT" -eq 6 ]; then
 else
     bad "the parity loop saw $RELEASE_WF_COUNT release workflows, expected 6"
 fi
-none_of "the reusable release requires both keystore secrets, runs its gates for the builds they are for, publishes from no dispatch unasked, and leaves its grants to the caller" \
+none_of "the reusable release requires both keystore secrets, runs its gates for the builds they are for and ahead of the tag, publishes from no dispatch unasked, and leaves its grants to the caller" \
     "the reusable release does not take a call as a release makes it" "$(release_faults "$RELEASE_WF")"
 
 finds release_faults .github/workflows/release-expenses.yml "a call without the keystore password" \
     "does not hand over the keystore password" -e '/^      RELEASE_KEYSTORE_PASSWORD: /d'
+finds release_faults .github/workflows/release-calendar.yml "a second pattern, for a tag that is no version" \
+    "the version tags of its app alone" -e "/^ +- 'calendar-v/{p;s/-v.*/-v*'/;}"
 finds release_faults .github/workflows/release-notes.yml "a hand-over of every secret" \
     "does not hand over the keystore" -e 's/^    secrets:$/& inherit/' -e '/^      RELEASE_KEYSTORE_/d'
 finds release_faults .github/workflows/release-hub.yml "a job that may not sign" "the identity that signs" \
@@ -2784,6 +2805,12 @@ finds release_faults reusable-release "a changelog from a shallow checkout" "wit
     -e '/name: Deepen checkout/,/ run: /d'
 finds release_faults reusable-release "a checkout deepened after the changelog" "without the history and the tags" \
     -e '/name: Deepen checkout/,/ run: /{H;d;}' -e '/name: Upload artifact/{x;G;}'
+finds release_faults reusable-release "a skip check on a dispatch from main" "its skip check for a push to main alone" \
+    -e "/name: Detect versionCode/,/ if: /s/github\.event_name == 'push' && //"
+finds release_faults reusable-release "a DLC mode resolved with nothing to build" "no other: Resolve DLC mode" \
+    -e "/name: Resolve DLC mode/,/ if: /s/steps\.check_bump.* && //"
+finds release_faults reusable-release "a gate behind the step that moves the tag" "in that order" \
+    -e '/- name: Delete existing release/{h;s/- name: .*/- run: .\/scripts\/vox check planted/;p;g;}'
 finds release_faults reusable-release "a llama gate for every DLC mode" "no other: The published llama" \
     -e "/name: The published llama/,/ if: /s/ && steps\.dlc.*//"
 finds release_faults reusable-release "a llama gate for the APKs that hold the runtime" "no other: The published llama" \
@@ -2831,6 +2858,66 @@ if [ "$guarded" -eq 6 ]; then
 else
     bad "only $guarded of 6 release workflows carry the republish guard"
 fi
+
+# What a run publishes, and under which tag, follows from its ref. A run on a tag has that tag, and a run
+# on a branch the version in the app's build file, whatever the name of the branch. The first step of a
+# release stops a dispatch that would publish from another ref than main, and names the ref.
+#
+# `tag_faults FILE` prints each line of its table that the tag action does not match: the ref of the run,
+# and what the action gives for an app at version 0.9-beta. `dispatch_faults FILE` prints each line of its
+# table that the first step of a release does not match: the event, whether it asks to publish, the ref of
+# the run, and what the step does.
+scratch REFS
+mkdir "$REFS/run" "$REFS/vox-planted"
+echo 'versionName = "0.9-beta"' > "$REFS/vox-planted/build.gradle.kts"
+tag_faults() {
+    local ref want script said
+    while IFS='|' read -r ref want; do
+        script=$(run_block "$1" 1 \
+            | sed -e 's/\${{ inputs\.app-prefix }}/planted/g' -e "s|\${{ github\.ref }}|$ref|g")
+        : > "$REFS/output"
+        (cd "$REFS" && GITHUB_REF=$ref GITHUB_REF_NAME=${ref#refs/*/} GITHUB_OUTPUT=$REFS/output \
+            bash -eo pipefail -c "$script")
+        said=$(paste -s -d ' ' "$REFS/output")
+        [ "$said" = "$want" ] || echo "$ref gives ${said:-nothing}, and not $want"
+    done <<'EOF'
+refs/heads/main|tag=planted-v0.9-beta is_prerelease=true
+refs/heads/feature/planted|tag=planted-v0.9-beta is_prerelease=true
+refs/tags/planted-v0.8|tag=planted-v0.8 is_prerelease=false
+EOF
+}
+dispatch_faults() {
+    local first event told ref want out did
+    first=$(uncommented "$1" | awk '/^ +steps:/ { f = 1 } f && /^ +- / { n++ } n == 1')
+    ! grep -q '^        if:' <<< "$first" || echo "the first step runs on a condition"
+    first=$(sed -n 's/^      - name: //p' <<< "$first")
+    while IFS='|' read -r event told ref want; do
+        did="goes on"
+        if ! out=$(GITHUB_EVENT_NAME=$event TO_PUBLISH=$told GITHUB_REF=$ref run_step "$1" "$first" "$REFS/run"); then
+            did=stops
+            [[ "$(grep '^::error::' <<< "$out")" == *"$ref"* ]] || did="stops without a word of the ref"
+        fi
+        [ "$did" = "$want" ] || echo "a $event from $ref with publish $told $did"
+    done <<'EOF'
+workflow_dispatch|true|refs/heads/main|goes on
+workflow_dispatch|true|refs/heads/feature/planted|stops
+workflow_dispatch|true|refs/heads/main-planted|stops
+workflow_dispatch|true|refs/tags/main|stops
+workflow_dispatch|false|refs/heads/feature/planted|goes on
+push|true|refs/tags/notes-v0.1|goes on
+EOF
+}
+TAG_ACTION=.github/actions/compute-release-tag/action.yml
+none_of "a run on a tag has that tag, and a run on any branch the version in the app's build file" \
+    "a run has another tag than its ref or the app's build file gives" "$(tag_faults "$TAG_ACTION")"
+none_of "a dispatch publishes from main alone: from any other ref its first step stops it, and names the ref" \
+    "a dispatch that asks to publish is not judged by its ref" "$(dispatch_faults "$RELEASE_WF")"
+finds tag_faults "$TAG_ACTION" "a branch that gives its name to the tag" "feature/planted gives tag=feature/planted" \
+    -e 's|!= refs/tags/\*|== refs/heads/main|'
+finds dispatch_faults reusable-release "a step ahead of the refusal" "from refs/heads/feature/planted with publish true goes on" \
+    -e '/- name: Refuse to publish a dispatch/{h;s/- name: .*/- run: planted/;p;g;}'
+finds dispatch_faults reusable-release "a dispatch from a tag let through" "from refs/tags/main with publish true goes on" \
+    -e 's|!= refs/heads/main \]|= refs/heads/feature/planted ]|'
 
 # The tag action, the SBOM, the F-Droid metadata and the library publish each grep an app's build file
 # for the bare name versionName or versionCode, and take the first line that matches or all of them.
@@ -3760,7 +3847,9 @@ done
 # fails to with STUB_GH_NO_REPO set, answers a plain `release view` as no such release and one with --json
 # as a release with the assets in STUB_GH_ASSETS, none when it is unset, or either with the error in
 # STUB_GH_VIEW_ERROR, lists the releases of that repository from the file STUB_GH_RELEASES names, and
-# accepts a create or an upload without doing anything.
+# accepts a create or an upload without doing anything. Asked for isDraft alone it answers STUB_GH_DRAFT,
+# `false` when that is unset. Its query for a release by the tag finds the one STUB_GH_QUERY names and no
+# other, or fails with STUB_GH_QUERY, an error that begins with `gh: `.
 export GH_STUB_REPO=someone-else/VoxFork
 scratch GH_STUB
 cat > "$GH_STUB/gh" <<'EOF'
@@ -3772,10 +3861,16 @@ case "${1:-} ${2:-}" in
     "api repos/$GH_STUB_REPO/releases") cat "$STUB_GH_RELEASES"; exit ;;
     "release view")
         [ -z "${STUB_GH_VIEW_ERROR:-}" ] || { printf '%s\n' "$STUB_GH_VIEW_ERROR" >&2; exit 1; }
+        [[ "$* " != *" --json isDraft "* ]] || { echo "${STUB_GH_DRAFT-false}"; exit 0; }
         for a in "$@"; do
             [ "$a" != --json ] || { printf '%s' "${STUB_GH_ASSETS:-}"; exit 0; }
         done
         exit 1 ;;
+    "api graphql")
+        [[ "${STUB_GH_QUERY:-}" != "gh: "* ]] || { printf '%s\n' "$STUB_GH_QUERY" >&2; exit 1; }
+        [[ "$*" != "api graphql -F owner={owner} -F name={repo} -f tag=${STUB_GH_QUERY:-none} "* ]] \
+            || { echo '{"release":{"isDraft":false}}'; exit 0; }
+        echo '{"release":null}'; exit 0 ;;
 esac
 exit 1
 EOF
@@ -3795,7 +3890,7 @@ done
 # A lookup that fails says nothing about the release, so the check answers published=unknown and
 # gives gh's message as one line: the gate then fails, and the report exits 0 as it does with any
 # answer about a pin. A release that gh does not find and one that lacks the library are answers; a
-# gh that fails without a message is not.
+# gh that fails without a message is not, and neither is one that finds no release where there is one.
 GH_ERROR=$'error connecting to api.github.com\ncheck your internet connection'
 for engine in llama whisper; do
     for form in gate report; do
@@ -3811,16 +3906,18 @@ for engine in llama whisper; do
                 "exit $rc: $(printf '%s' "$out" | head -3 | tr '\n' ' ')"
         fi
     done
-    for state in missing empty whole silent; do
-        error=""; assets=""; want=false
+    for state in missing hidden empty whole silent; do
+        error=""; assets=""; want=false; query=""
         case "$state" in
             missing) what="a release that does not exist"; error="release not found" ;;
+            hidden) what="a release that gh does not find and that is there"; want=unknown
+                    error="release not found"; query=$(sed -n 's/^tag=//p' <<< "$rep") ;;
             empty) what="a release with no asset" ;;
             whole) what="a release with every library"; want=true
                    assets=$'libllama.so\nlibomp.so\nlibwhisper.so\n' ;;
             silent) what="a lookup that fails without a message"; want=unknown; error=$'\n' ;;
         esac
-        rep=$(PATH="$GH_STUB:$PATH" STUB_GH_VIEW_ERROR=$error STUB_GH_ASSETS=$assets \
+        rep=$(PATH="$GH_STUB:$PATH" STUB_GH_VIEW_ERROR=$error STUB_GH_ASSETS=$assets STUB_GH_QUERY=$query \
                   ./scripts/vox check "$engine-published" --report 2>/dev/null); rc=$?
         if [ "$rc" -eq 0 ] && printf '%s\n' "$rep" | grep -qx "published=$want"; then
             ok "$engine-published: $what is published=$want"
@@ -3967,6 +4064,99 @@ for engine in whisper llama; do
         "${engine}_build_pin.sh" \
         -e "s|\"scripts/vox\"(.*), \"native\", \"$engine-pin\"|\"scripts/${engine}_build_pin.sh\"\\1|"
 done
+
+log_blue "── a release is looked up before it is replaced ────────────"
+# `vox release state TAG` prints the state of a release: published, draft or none. When the lookup fails
+# it prints gh's message, on standard error alone, and fails. Without a tag it fails as well, since gh
+# then answers with the latest release.
+#
+# `gh release view` asks for a published release and for a draft. It says that it finds none as well when
+# one of the two requests failed, so a query for either decides: there is none when that finds none.
+#
+# `state_faults` prints each line of its table that the route does not match: what gh says of isDraft, the
+# error that it fails with, what the query gives, as in STUB_GH_QUERY, and the answer of the route as
+# pin_answer prints it, its beginning and a word further on.
+state_faults() {
+    local draft error query want says said
+    while IFS='|' read -r draft error query want says; do
+        said=$(PATH="$GH_STUB:$PATH" STUB_GH_DRAFT=$draft STUB_GH_VIEW_ERROR=$error STUB_GH_QUERY=$query \
+            pin_answer ./scripts/vox release state planted-v1)
+        [[ "$said" == "$want"*"$says"* ]] \
+            || echo "with ${error:-isDraft=$draft} and ${query:-no release} from gh: $(tail -n 1 <<< "$said")"
+    done <<'EOF'
+false|||exit 0, printed: published, |
+true|||exit 0, printed: draft, |
+false|release not found||exit 0, printed: none, |
+false|release not found|planted-v1|exit 1, printed: , |there is one
+false|release not found|gh: HTTP 502|exit 1, printed: , |gh: HTTP 502
+false|HTTP 403: rate limit exceeded||exit 1, printed: , |HTTP 403: rate limit exceeded
+false|gh: command not found||exit 1, printed: , |command not found
+|||exit 1, printed: , |unknown
+EOF
+    said=$(PATH="$GH_STUB:$PATH" pin_answer ./scripts/vox release state "")
+    [[ "$said" == "exit 1, "*"needs a tag"* ]] || echo "with no tag: $(tail -n 1 <<< "$said")"
+    said=$(./scripts/vox release 2>&1)
+    [[ "$(./scripts/vox)" == *$'\n  release state '* && "${said%%$'\n'*}" == *"| state"* ]] \
+        || echo "the usage text or the refusal of a missing command does not list release state"
+}
+none_of "vox release state tells a published release, a draft and none apart, and fails when the lookup does" \
+    "vox release state does not tell a published release, a draft, none and a failed lookup apart" "$(state_faults)"
+
+# Two steps of a release act on that state. The skip check builds when it is none, and stops at a draft
+# with the dispatch that replaces it. The guard of a published tag stops when it is published, unless the
+# run is on the commit of the tag, and when origin does not answer. Both stop when the lookup fails, and
+# at a word they do not know.
+#
+# `lookup_faults FILE` prints each line of its table that a step of FILE does not match: the step, the
+# commit it runs on, origin, the state, what the step does, and what it says or hands to the later steps.
+# The steps run in the repository of the changelogs, for the tag notes-v0.2, which main has left behind.
+# The vox in it takes the token of the step and prints the state. With no state it runs the vox of this
+# repository, whose gh fails.
+LOOKUP_REPO=$ISSUED/repo
+mkdir -p "$LOOKUP_REPO/scripts"
+cat > "$LOOKUP_REPO/scripts/vox" <<EOF
+#!/bin/bash
+[ "\$*" = "release state notes-v0.2" ] && [ -n "\$GH_TOKEN" ] || exit 64
+[ -z "\$STUB_STATE" ] || { echo "\$STUB_STATE"; exit; }
+exec bash "$VOX_ROOT/scripts/vox" "\$@"
+EOF
+chmod +x "$LOOKUP_REPO/scripts/vox"
+lookup_faults() {
+    local step at origin state want says name out did
+    while IFS='|' read -r step at origin state want says; do
+        name=$SKIP_CHECK
+        [ "$step" = skip ] || name="Refuse to move a published tag"
+        git -C "$LOOKUP_REPO" checkout -q "$at"
+        git -C "$LOOKUP_REPO" config remote.origin.url "$origin"
+        : > "$LOOKUP_REPO.output"
+        did=stops
+        ! out=$(STEP_BIN=$GH_STUB STUB_GH_VIEW_ERROR="HTTP 403: rate limit exceeded" STUB_STATE=$state GH_TOKEN="" \
+            release_run "$1" notes-v0.2 "$name" "$LOOKUP_REPO") || did="goes on"
+        out="$out $(cat "$LOOKUP_REPO.output")"
+        [[ "$did" == "$want" && "$out" == *"$says"* ]] \
+            || echo "the $step step on $at, origin $origin, with ${state:-a gh that fails} $did:$out"
+    done <<'EOF'
+skip|main|.|published|goes on|changed=false
+skip|main|.|none|goes on|changed=true
+skip|main|.|draft|stops|notes-v0.2 is a draft, so nothing is published under it. To build and publish it again: gh workflow run release-notes.yml --ref main -f publish=true
+skip|main|.|planted|stops|'planted'
+skip|main|.||stops|HTTP 403
+guard|main|.|published|stops|already published from
+guard|main|.|draft|goes on|
+guard|main|.|none|goes on|
+guard|main|.|planted|stops|'planted'
+guard|main|.||stops|HTTP 403
+guard|notes-v0.2|.|published|goes on|
+guard|main|nowhere|published|stops|nowhere
+EOF
+}
+none_of "the skip check and the guard of a release act on its state, and stop when a lookup fails" \
+    "the skip check or the guard of a release does not act on its state, or goes on when a lookup fails" \
+    "$(lookup_faults "$RELEASE_WF")"
+finds lookup_faults reusable-release "a failed lookup taken for no release" "the guard step on main, origin ., with a gh that fails goes on" \
+    -e 's/(release state [^)]*)\)/\1 || echo none)/'
+finds lookup_faults reusable-release "an unknown state taken for no release" "the skip step on main, origin ., with planted goes on" \
+    -e 's/none\)/none|planted)/'
 
 log_blue "── a native build publishes nothing ────────────────────────"
 # Publishing a runtime is `./scripts/vox release publish-libs` or `publish-llama-libs`, run by hand
@@ -5826,6 +6016,14 @@ else
         ok "a final release is later than its pre-releases"
     else
         bad "a pre-release is taken as later than its final release" "$(fdroid_seen)"
+    fi
+
+    fdroid_commit 5 "feat: the next" notes-vnext
+    fdroid_run "$FDROID/repo"
+    if [ "$rc" -eq 0 ] && grep -qx '  Latest tag: notes-v0.2' "$FDROID/out"; then
+        ok "a newer tag that is no version is not the latest"
+    else
+        bad "a newer tag that is no version is taken as the latest" "$(fdroid_seen)"
     fi
 
     fdroid_commit 5 "fix: a short subject"

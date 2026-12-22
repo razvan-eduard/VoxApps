@@ -3,7 +3,7 @@ name: Build Vox Notes Release APK
 on:
   push:
     tags:
-      - 'notes-v*'
+      - 'notes-v[0-9]*'
     branches:
       - main
     paths:

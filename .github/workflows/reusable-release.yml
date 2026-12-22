@@ -61,6 +61,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # A dispatch can start from any branch or tag. One that publishes moves a tag and replaces a
+      # release, so it has to come from main. One that only builds goes on from anywhere.
+      - name: Refuse to publish a dispatch from another ref than main
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$PUBLISH" = true ] \
+              && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::a dispatch publishes from refs/heads/main alone, and this one is from $GITHUB_REF"
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -111,13 +123,24 @@ jobs:
           # push, already showing the bumped value, so prev==curr and the build gets skipped
           # even though this version has never been released).
           TAG="${{ steps.version.outputs.tag }}"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "$TAG already released — skipping build"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "$TAG not yet released — building"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
+          # On a line of its own, where a lookup that fails ends the step.
+          STATE=$(./scripts/vox release state "$TAG")
+          case "$STATE" in
+            published)
+              echo "$TAG already released — skipping build"
+              echo "changed=false" >> "$GITHUB_OUTPUT" ;;
+            none)
+              echo "$TAG not yet released — building"
+              echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            draft)
+              # A failed "Create GitHub Release" leaves one. This step does not run for a dispatch, and
+              # the steps that publish put a new release in the place of a draft.
+              echo "::error::$TAG is a draft, so nothing is published under it. To build and publish it again: gh workflow run release-${{ inputs.app }}.yml --ref main -f publish=true"
+              exit 1 ;;
+            *)
+              echo "::error::vox release state gives '$STATE' for $TAG, which this step does not know"
+              exit 1 ;;
+          esac
 
       - name: Skip build (version already released)
         if: steps.check_bump.outputs.changed == 'false'
@@ -155,7 +178,7 @@ jobs:
       # .so release assets. Needing to know it is not a reason to declare it again.
       - name: Resolve DLC mode
         id: dlc
-        if: inputs.dlc-mode != ''
+        if: steps.check_bump.outputs.changed != 'false' && inputs.dlc-mode != ''
         env:
           MODE: ${{ inputs.dlc-mode }}
         run: |
@@ -353,49 +376,6 @@ jobs:
           # scripts/smoke_launch_check.sh and this only names it.
           script: ./scripts/vox check smoke ${{ inputs.artifact }}-*.apk com.voxapps.${{ inputs.app }}
 
-      # A published tag is an address installed APKs still resolve — the DLC downloader builds its
-      # URLs from the version it was compiled with. Moving such a tag to a different commit
-      # replaces the assets behind every one of those addresses in place. Republishing the same
-      # commit (a fresh publish date) is fine; anything else needs a version bump.
-      - name: Refuse to move a published tag
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
-          # The peeled ref (^{}) sorts after the plain one, so tail -1 resolves an annotated tag
-          # to its commit and leaves a lightweight tag as-is.
-          REMOTE_SHA=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
-          if [ -n "$REMOTE_SHA" ] && [ "$REMOTE_SHA" != "$(git rev-parse HEAD)" ]; then
-            if gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft \
-                 --jq 'select(.isDraft == false)' 2>/dev/null | grep -q .; then
-              echo "::error::$TAG is already published from $REMOTE_SHA — bump the version before releasing"
-              exit 1
-            fi
-          fi
-
-      - name: Point the tag at this commit
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          # GITHUB_TOKEN can never hold the `workflows` scope, and what that forbids is making a ref
-          # point at a tree whose .github/workflows content differs from the repository's own. It
-          # bites when a workflow edit lands while a release is building: the tag then moves to a
-          # commit whose workflow files are already stale. Going through the git/refs API was tried
-          # and is subject to the same rule — it only trades an error naming the offending file for
-          # a bare 403, so this is a push again. Tag the tip and nothing is stale.
-          git tag -f "$TAG"
-          git push origin "$TAG" --force
-
-      - name: Delete existing release for a fresh publish date
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          gh release delete "$TAG" --yes || true
-
       # What went into the APK: every resolved dependency, plus the vendored sources this app
       # compiles at build time, which appear in no Gradle configuration and would otherwise be
       # missing. Generated before the attestation so it is signed alongside the artifacts.
@@ -455,6 +435,34 @@ jobs:
           # shellcheck disable=SC2086
           ./scripts/vox check pairing ${{ inputs.artifact }}-*.apk $EXTRA
 
+      # A published tag is an address installed APKs still resolve — the DLC downloader builds its
+      # URLs from the version it was compiled with. Moving such a tag to a different commit
+      # replaces the assets behind every one of those addresses in place. Republishing the same
+      # commit (a fresh publish date) is fine; anything else needs a version bump.
+      - name: Refuse to move a published tag
+        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          # The peeled ref (^{}) sorts after the plain one, so tail -1 resolves an annotated tag
+          # to its commit and leaves a lightweight tag as-is.
+          REMOTE_SHA=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
+          if [ -n "$REMOTE_SHA" ] && [ "$REMOTE_SHA" != "$(git rev-parse HEAD)" ]; then
+            # On a line of its own, where a lookup that fails ends the step.
+            STATE=$(./scripts/vox release state "$TAG")
+            case "$STATE" in
+              draft|none) ;;
+              published)
+                echo "::error::$TAG is already published from $REMOTE_SHA — bump the version before releasing"
+                exit 1 ;;
+              *)
+                echo "::error::vox release state gives '$STATE' for $TAG, which this step does not know"
+                exit 1 ;;
+            esac
+          fi
+
       # Ties these exact bytes to this commit, this workflow and this runner, signed. A downloader
       # runs `gh attestation verify <artifact>-<tag>.apk --repo ${{ github.repository }}` and learns
       # the APK came from this build — rather than trusting it because of where it was hosted. Same
@@ -467,6 +475,29 @@ jobs:
             ${{ inputs.artifact }}-*.apk
             ${{ inputs.artifact }}-*.aab
             ${{ inputs.artifact }}-sbom.json
+
+      # From here on a step changes what is published. Every gate stands above, so that one that fails
+      # leaves the tag and the release as they are.
+      - name: Point the tag at this commit
+        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          # GITHUB_TOKEN can never hold the `workflows` scope, and what that forbids is making a ref
+          # point at a tree whose .github/workflows content differs from the repository's own. It
+          # bites when a workflow edit lands while a release is building: the tag then moves to a
+          # commit whose workflow files are already stale. Going through the git/refs API was tried
+          # and is subject to the same rule — it only trades an error naming the offending file for
+          # a bare 403, so this is a push again. Tag the tip and nothing is stale.
+          git tag -f "$TAG"
+          git push origin "$TAG" --force
+
+      - name: Delete existing release for a fresh publish date
+        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          gh release delete "$TAG" --yes || true
 
       # In `full`, `assembleRelease` also runs collectDlcLibs (packaging depends on it via the
       # generated digests asset), which stages the upload set into the app's build/dlc-libs/ from

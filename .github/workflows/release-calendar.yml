@@ -3,7 +3,7 @@ name: Build Vox Calendar Release APK
 on:
   push:
     tags:
-      - 'calendar-v*'
+      - 'calendar-v[0-9]*'
     branches:
       - main
     paths:

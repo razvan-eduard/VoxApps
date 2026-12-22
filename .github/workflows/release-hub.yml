@@ -3,7 +3,7 @@ name: Build Vox Hub Release APK
 on:
   push:
     tags:
-      - 'hub-v*'
+      - 'hub-v[0-9]*'
     branches:
       - main
     paths:
