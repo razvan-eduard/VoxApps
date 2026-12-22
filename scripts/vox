@@ -152,7 +152,11 @@ case "$FLOW" in
                 exec "$VOX_ROOT/gradlew" -p "$VOX_ROOT" \
                     :vox-commander:assembleRelease -PvoxDlc="${VOX_DLC:-minimal}"
                 ;;
-            sbom)         exec bash scripts/generate_sbom.sh "$@" ;;
+            sbom)
+                # From the caller's folder, which a relative --out starts at.
+                cd "$CALLER_DIR" || exit 1
+                exec bash "$VOX_ROOT/scripts/generate_sbom.sh" "$@"
+                ;;
             publish-libs) exec bash scripts/publish_whisper_libs.sh "$@" ;;
             publish-llama-libs) exec bash scripts/publish_llama_libs.sh "$@" ;;
             readme)       exec bash scripts/update_release_readme_links.sh "$@" ;;

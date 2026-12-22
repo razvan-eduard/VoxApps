@@ -8,6 +8,12 @@ dependencyResolutionManagement {
             }
         }
         mavenCentral()
+        // Only the plugin portal has the CycloneDX plugin at the catalogue's version.
+        gradlePluginPortal {
+            content {
+                includeGroupAndSubgroups("org.cyclonedx")
+            }
+        }
     }
     versionCatalogs {
         create("libs") {

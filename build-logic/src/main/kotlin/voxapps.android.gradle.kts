@@ -1,5 +1,6 @@
 import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.dsl.CommonExtension
+import org.cyclonedx.gradle.CyclonedxDirectTask
 
 // Settings shared by the Android modules that apply this plugin, application or library. Applied
 // after the Android plugin, whose `android` extension it configures.
@@ -50,5 +51,20 @@ extensions.findByType<ApplicationExtension>()?.apply {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+    }
+}
+
+// The CycloneDX report of an app is the SBOM of its release (scripts/generate_sbom.sh), so it covers
+// what the release APK links. Without this it covers every configuration that Gradle can resolve: those
+// of the tests, of the debug build and of the build's own tools too.
+pluginManager.withPlugin("org.cyclonedx.bom") {
+    tasks.withType<CyclonedxDirectTask>().configureEach {
+        includeConfigs.set(listOf("releaseRuntimeClasspath"))
+        // The plugin leaves out a module that Gradle cannot resolve, and gives no hash for one whose
+        // file Gradle cannot fetch. With the files of the modules as an input, the task fails in both
+        // cases and names the module. The view is without the project modules, which are built here.
+        inputs.files(configurations.named("releaseRuntimeClasspath").map { classpath ->
+            classpath.incoming.artifactView { componentFilter { it is ModuleComponentIdentifier } }.files
+        })
     }
 }

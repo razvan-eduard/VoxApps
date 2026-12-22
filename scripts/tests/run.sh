@@ -3789,6 +3789,33 @@ else
         "lines in build-logic: $release_signing of 6, on the release build type: $release_wired, build files elsewhere: ${elsewhere//$'\n'/ }"
 fi
 
+# The SBOM of an app covers its release runtime classpath and fails when a module of it is missing.
+# voxapps.android sees to both where the CycloneDX plugin is applied, by the id that the catalogue has
+# for it, and each app applies the two plugins. No other line of a build file picks the configurations.
+sbom_rules=build-logic/src/main/kotlin/voxapps.android.gradle.kts
+sbom_id=$(sed -n 's/^cyclonedx = { id = "\([^"]*\)".*/\1/p' gradle/libs.versions.toml)
+sbom_want=$(tr -s ' \n' ' ' << EOF
+pluginManager.withPlugin("$sbom_id") {
+    tasks.withType<CyclonedxDirectTask>().configureEach {
+        includeConfigs.set(listOf("releaseRuntimeClasspath"))
+        inputs.files(configurations.named("releaseRuntimeClasspath").map { classpath ->
+            classpath.incoming.artifactView { componentFilter { it is ModuleComponentIdentifier } }.files
+        })
+    }
+}
+EOF
+)
+sbom_has=$(sed -n "/^pluginManager.withPlugin(\"$sbom_id\")/,/^}/p" "$sbom_rules" | grep -vE '^ *//' | tr -s ' \n' ' ')
+sbom_picks=$(git grep --untracked -cE '(include|skip)Configs' -- '*.gradle.kts' '*.gradle' 'build-logic/*.kt')
+sbom_apps=$(git grep --untracked --all-match -lE -e '^ +alias\(libs\.plugins\.cyclonedx\)$' \
+    -e '^ +id\("voxapps\.android"\)$' -- "${APP_BUILDS[@]}" | wc -l | tr -d ' ')
+if [ "$sbom_has" = "$sbom_want" ] && [ "$sbom_apps" -eq "${#APP_BUILDS[@]}" ] && [ "$sbom_picks" = "$sbom_rules:1" ]; then
+    ok "build-logic has the SBOM of each of the ${#APP_BUILDS[@]} apps cover its release runtime classpath, all of it and nothing else"
+else
+    bad "build-logic alone does not have the SBOM of each app cover its release runtime classpath, all of it and nothing else" \
+        "voxapps.android has: ${sbom_has:-nothing}, apps that apply it and the CycloneDX plugin: $sbom_apps, lines that pick configurations: ${sbom_picks//$'\n'/ }"
+fi
+
 V_GRADLE=$(so_list vox-vision/build.gradle.kts 'val dlcLibs = listOf(')
 V_KT=$(so_list vox-vision/src/main/java/com/voxapps/vision/data/NativeLibManager.kt 'libs = listOf(')
 v_count=$(printf '%s\n' "$V_KT" | grep -c . || true)
@@ -6209,12 +6236,23 @@ log_blue "── the SBOM names an upstream the job did not check out ───�
 # the commit the tree records. A release inits only the submodules its job reads, so the directory of
 # another upstream is empty there. The script runs here through a copy of the dispatcher, in a
 # repository that holds this one's .gitmodules and its gitlinks, each over an empty directory, and a
-# gradlew that writes a BOM with no component.
+# gradlew that writes the two reports of the CycloneDX plugin, each with one component, named after the
+# folder of the report.
 #
 # `sbom_fixture DIR` makes that repository. `sbom_faults DIR APP UPSTREAM...` prints a line unless the
-# SBOM of APP names each UPSTREAM and no other, at the commit this repository records and under the
-# URL .gitmodules records. An UPSTREAM is "PATH NAME OWNER/REPOSITORY": its submodule, the name of its
-# component and the repository in its purl.
+# SBOM of APP holds the report in cyclonedx/ and names each UPSTREAM and no other, at the commit this
+# repository records and under the URL .gitmodules records. An UPSTREAM is "PATH NAME
+# OWNER/REPOSITORY": its submodule, the name of its component and the repository in its purl. Where PATH
+# is a library file, its component has the version that `aar_version FILE` reads out of the file, the
+# file's SHA-256, no purl and the URL of the repository.
+aar_version() {
+    python3 -c '
+import io, re, sys, zipfile
+jar = zipfile.ZipFile(io.BytesIO(zipfile.ZipFile(sys.argv[1]).read("classes.jar")))
+for name in jar.namelist():
+    if name.endswith("/BuildConfig.class"):
+        print(*re.findall(r"[0-9]+(?:\.[0-9]+)+", jar.read(name).decode("latin-1")))' "$1"
+}
 sbom_fixture() {
     local dir=$1 app oid path
     mkdir -p "$dir/scripts/lib" || return 1
@@ -6224,10 +6262,14 @@ sbom_fixture() {
     for app in vox-commander vox-vision; do
         mkdir -p "$dir/$app" && cp "$VOX_ROOT/$app/build.gradle.kts" "$dir/$app/" || return 1
     done
+    cp -R "$VOX_ROOT/vox-commander/libs" "$dir/vox-commander/" || return 1
     cat > "$dir/gradlew" <<'EOF'
 #!/bin/bash
 module=${1#:}
-mkdir -p "${module%%:*}/build" && echo '{}' > "${module%%:*}/build/bom.json"
+for report in cyclonedx-direct cyclonedx; do
+    dir="${module%%:*}/build/reports/$report"
+    mkdir -p "$dir" && echo "{\"components\": [{\"name\": \"$report\"}]}" > "$dir/bom.json" || exit 1
+done
 EOF
     chmod +x "$dir/gradlew" || return 1
     fixture_repo "$dir" source || return 1
@@ -6242,9 +6284,13 @@ sbom_faults() {
     shift 2
     want=$(for upstream in "$@"; do
                read -r path name repo <<< "$upstream"
+               if [ -f "$path" ]; then
+                   echo "$path $name $(aar_version "$path") $(vox_sha256 "$path") https://github.com/$repo.git false"
+                   continue
+               fi
                oid=$(git rev-parse --verify --quiet ":$path")
                echo "$path $name ${oid:0:12} pkg:github/$repo@$oid" \
-                   "$(git config -f .gitmodules "submodule.$path.url")"
+                   "$(git config -f .gitmodules "submodule.$path.url") true"
            done | LC_ALL=C sort)
     if ! bash "$dir/scripts/vox" release sbom "$app" --out "$dir/$app" > "$dir/out" 2>&1; then
         echo "no $app SBOM was written: $(tail -1 "$dir/out")"
@@ -6252,12 +6298,16 @@ sbom_faults() {
         got=$(python3 -c '
 import glob, json, sys
 for c in json.load(open(glob.glob(sys.argv[1] + "/*-sbom.json")[0])).get("components", []):
-    for p in c["properties"]:
+    if "properties" not in c:
+        print(c["name"])
+    for p in c.get("properties", []):
         if p["name"] == "voxapps:vendored":
-            print(p["value"], c["name"], c["version"], c["purl"],
-                  *(r["url"] for r in c["externalReferences"] if r["type"] == "vcs"))
+            print(p["value"], c["name"], c["version"], c.get("purl") or c["hashes"][0]["content"],
+                  *(r["url"] for r in c["externalReferences"] if r["type"] == "vcs"),
+                  *(q["value"] for q in c["properties"] if q["name"] == "voxapps:builtFromSource"))
 ' "$dir/$app" | LC_ALL=C sort)
-        [ "$got" = "$want" ] || echo "the $app SBOM names: ${got:-nothing}; the tree records: $want"
+        [ "$got" = cyclonedx$'\n'"$want" ] \
+            || echo "the $app SBOM names: ${got:-nothing}; the report in cyclonedx/ and the tree have: cyclonedx $want"
     fi
 }
 
@@ -6270,15 +6320,34 @@ else
         "vendor/OpenCL-Headers OpenCL-Headers KhronosGroup/OpenCL-Headers"
         "vendor/openwakeword-android-kt openwakeword-android-kt Re-MENTIA/openwakeword-android-kt"
         "vox-commander/src/main/cpp/llama.cpp llama.cpp ggml-org/llama.cpp"
-        "vox-commander/src/main/cpp/whisper.cpp whisper.cpp ggml-org/whisper.cpp")
+        "vox-commander/src/main/cpp/whisper.cpp whisper.cpp ggml-org/whisper.cpp"
+        "vox-commander/libs/spotify-app-remote.aar spotify-app-remote spotify/android-sdk")
     # `sbom_script_faults FILE` is the Commander check with FILE as the SBOM script.
     sbom_script_faults() {
         cp "$1" "$SBOM/scripts/generate_sbom.sh"
         sbom_faults "$SBOM" commander "${sbom_commander[@]}"
     }
-    none_of "the Commander SBOM names the OpenCL headers, openWakeWord, llama.cpp and whisper.cpp at their recorded commits, none checked out" \
-        "the Commander SBOM does not name each upstream at its recorded commit" \
+    none_of "the Commander SBOM takes the report in cyclonedx/ and names the OpenCL headers, openWakeWord, llama.cpp and whisper.cpp at their recorded commits, none checked out, and the Spotify library at the version and SHA-256 of its file" \
+        "the Commander SBOM takes another report or does not name each upstream at its recorded commit and the Spotify library at the version and SHA-256 of its file" \
         "$(sbom_script_faults scripts/generate_sbom.sh)"
+    # A library that a build file takes from a file is no module, so each has to be on the script's list. A
+    # line in another form than this one stays as it is here, and is then no path that the SBOM has.
+    taken=$(git grep --untracked -E -e '(^|[^.A-Za-z])(files|fileTree)\(' \
+            -e '^ *(implementation|api|runtimeOnly|release[A-Za-z]+)\(.*(files|fileTree)\(' -- '*build.gradle.kts' \
+        | grep -vE ':[[:space:]]*(//|\*|(test|androidTest|debug|compileOnly|ksp)[A-Za-z]*\()' \
+        | sed -E 's,^(.*)/build\.gradle\.kts: *[A-Za-z]+\(files\("([^"]*)"\)\)$,\1/\2,')
+    listed=$(python3 -c '
+import json, sys
+for c in json.load(open(sys.argv[1]))["components"]:
+    if "hashes" in c:
+        print(*(p["value"] for p in c["properties"] if p["name"] == "voxapps:vendored"))
+' "$SBOM/commander/VoxCommander-sbom.json" 2>&1)
+    if [ "$listed" = "$taken" ]; then
+        ok "the Commander SBOM has each library that a build file takes from a file, and no other file"
+    else
+        bad "the Commander SBOM does not have each library that a build file takes from a file, or has another file" \
+            "the build files take: ${taken:-none}; the SBOM has: ${listed:-none}"
+    fi
     none_of "the Vision SBOM names OpenCV, PaddleOCR and MakeACopy at their recorded commits, none checked out" \
         "the Vision SBOM does not name each upstream at its recorded commit" \
         "$(sbom_faults "$SBOM" vision "vendor/opencv opencv opencv/opencv" \
@@ -6294,6 +6363,79 @@ else
         "pkg:github/planted/" -e 's,pkg:github/[{],pkg:github/planted/{,'
     finds sbom_script_faults scripts/generate_sbom.sh "a component under a URL that .gitmodules does not record" \
         " https://github.com/planted" -e 's,"url": url,"url": "https://github.com/planted",'
+    finds sbom_script_faults scripts/generate_sbom.sh "a version that the library file does not state" \
+        " spotify-app-remote planted " -e 's/([|]spotify-app-remote[|])[0-9.]+/\1planted/'
+    finds sbom_script_faults scripts/generate_sbom.sh "the report in cyclonedx-direct/" \
+        "the commander SBOM names: cyclonedx-direct" -e 's,/cyclonedx/,/cyclonedx-direct/,'
+    cp scripts/generate_sbom.sh "$SBOM/scripts/"
+
+    # A relative --out starts at the caller's folder, through the dispatcher and without it. Without
+    # --out the SBOM goes to the repository root, where a release looks for it, and the last line says so.
+    mkdir "$SBOM/caller"
+    sbom_from_caller() { (cd "$SBOM/caller" && bash "$@") > "$SBOM/out" 2>&1; }
+    sbom_from_caller "$SBOM/scripts/vox" release sbom vision --out routed
+    sbom_from_caller "$SBOM/scripts/generate_sbom.sh" vision --out direct
+    sbom_from_caller "$SBOM/scripts/vox" release sbom vision
+    written=$(cd "$SBOM" && find . -name VoxVision-sbom.json ! -path './vision/*' | LC_ALL=C sort | tr '\n' ' ')
+    if [ "$written" = "./VoxVision-sbom.json ./caller/direct/VoxVision-sbom.json ./caller/routed/VoxVision-sbom.json " ] \
+            && [[ "$(tail -1 "$SBOM/out")" == *" $SBOM/VoxVision-sbom.json"* ]]; then
+        ok "the SBOM goes to the repository root, or to a relative --out that starts at the caller's folder"
+    else
+        bad "the SBOM does not go to the repository root, or a relative --out does not start at the caller's folder" \
+            "written: $written, the last run ends: $(tail -1 "$SBOM/out")"
+    fi
+
+    # What can be no folder to write in is refused ahead of Gradle.
+    echo kept > "$SBOM/plain"
+    mkdir -m 555 "$SBOM/closed"
+    refused=(plain plain/sub)
+    [ -w "$SBOM/closed" ] || refused+=(closed closed/sub)
+    faults=""
+    for out in "${refused[@]}"; do
+        said=$(bash "$SBOM/scripts/vox" release sbom vision --out "$SBOM/$out" 2>&1); rc=$?
+        [ "$rc" -ne 0 ] && [[ "$said" == *"$SBOM/${out%/sub} is no folder"* ]] && [[ "$said" != *Resolving* ]] \
+            || faults="$faults$out: exit $rc, output ends: $(tail -1 <<< "$said"); "
+    done
+    none_of "an --out that names a file or a folder closed to writing, or lies below one, is refused ahead of Gradle" \
+        "an --out that names a file or a folder closed to writing, or lies below one, is not refused ahead of Gradle" \
+        "$faults"
+
+    # `sbom_stop_faults SAYS [LEFT]` prints a line unless the route for Commander fails with SAYS and leaves
+    # nothing at --out, or the folder alone where LEFT is its name.
+    sbom_stop_faults() {
+        local said rc left
+        rm -rf "$SBOM/written"
+        said=$(bash "$SBOM/scripts/vox" release sbom commander --out "$SBOM/written" 2>&1); rc=$?
+        left=$(cd "$SBOM" && find written 2> /dev/null | tr '\n' ' ')
+        [ "$rc" -ne 0 ] && [[ "$said" == *"$1"* ]] && [ "$left" = "${2:+$2 }" ] \
+            || echo "exit $rc, left: ${left:-nothing}, output ends: $(tail -2 <<< "$said" | tr '\n' ' ')"
+    }
+    # A python3 that can write no file past its first KiB stands in for a disk that is full.
+    mkdir "$SBOM/full"
+    printf '%s\n' '#!/bin/bash' 'ulimit -f 1' "exec '$(command -v python3)' \"\$@\"" > "$SBOM/full/python3"
+    chmod +x "$SBOM/full/python3"
+    none_of "an SBOM that cannot be written to its end stops the route, and no part of it is left" \
+        "an SBOM that cannot be written to its end does not stop the route, or a part of it is left" \
+        "$(PATH="$SBOM/full:$PATH" sbom_stop_faults "File too large" written)"
+    echo >> "$SBOM/vox-commander/libs/spotify-app-remote.aar"
+    none_of "another file in the place of a listed library stops the SBOM, by name, and nothing is written" \
+        "another file in the place of a listed library does not stop the SBOM, or is not named" \
+        "$(sbom_stop_faults "vox-commander/libs/spotify-app-remote.aar is not the file listed as spotify-app-remote")"
+    cp vox-commander/libs/spotify-app-remote.aar "$SBOM/vox-commander/libs/"
+    git -C "$SBOM" update-index --force-remove vendor/OpenCL-Headers
+    git -C "$SBOM" commit -qm "one upstream less"
+    none_of "a vendored path that HEAD does not have stops the SBOM, by name, and nothing is written" \
+        "a vendored path that HEAD does not have does not stop the SBOM, or is not named" \
+        "$(sbom_stop_faults vendor/OpenCL-Headers)"
+    echo '#!/bin/bash' > "$SBOM/gradlew"
+    none_of "the SBOM takes no report of an earlier run, and none is left for Gradle to take for up to date" \
+        "the SBOM takes a report of an earlier run, or leaves one for Gradle to take for up to date" \
+        "$(sbom_stop_faults "no vox-commander/build/reports/cyclonedx/bom.json"
+            find "$SBOM/vox-commander/build" -name bom.json)"
+    printf '%s\n' 'cd vox-commander && rm -rf build && mkdir -p build/reports/cyclonedx' \
+        "echo '{}' > build/reports/cyclonedx/bom.json" >> "$SBOM/gradlew"
+    none_of "a report that lists no component stops the SBOM" \
+        "a report that lists no component does not stop the SBOM" "$(sbom_stop_faults "lists no component")"
 fi
 
 log_blue "── the F-Droid metadata follows the tags ───────────────────"
