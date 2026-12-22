@@ -71,7 +71,7 @@ vox_android_sdk() {
 # The one NDK this repo compiles with, from gradle/libs.versions.toml — the same file the OpenCV
 # script already reads onnxruntime's version out of.
 vox_ndk_version() {
-    grep -m1 '^ndk = ' "$PROJECT_ROOT/gradle/libs.versions.toml" 2>/dev/null | sed 's/.*"\(.*\)".*/\1/'
+    grep -m1 '^ndk = ' "$PROJECT_ROOT/gradle/libs.versions.toml" 2>/dev/null | sed 's/^[^"]*"\([^"]*\)".*/\1/'
 }
 
 # Where that NDK lives.

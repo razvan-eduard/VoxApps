@@ -49,6 +49,8 @@ Usage: ./scripts/vox <flow> [command] [args...]
   native opencv                Build OpenCV from the pinned submodule
   native whisper               Build whisper.cpp from the pinned submodule
   native llama                 Build llama.cpp from the pinned submodule
+  native ndk-pin               Print the pinned NDK version; in a GitHub job, also
+                               set NDK_VERSION to it for the steps that follow
 
   schemas validate             Validate the shipped schema JSON
   schemas parity               Is every schema entry an app ships also published?
@@ -153,7 +155,23 @@ case "$FLOW" in
             # bash in POSIX mode and runs it happily, so the difference only appears in CI.
             whisper) exec bash scripts/check_whisper.sh "${@:2}" ;;
             llama)   exec bash scripts/check_llama.sh "${@:2}" ;;
-            *) die "native needs a target: opencv | whisper | llama" ;;
+            ndk-pin)
+                # Standard output holds the pin alone, for a caller that captures it. A line appended
+                # to the file GITHUB_ENV names is a variable of the job's later steps, not of the step
+                # that appends it.
+                NDK_PIN=$(vox_ndk_version)
+                case "$NDK_PIN" in
+                    "" | *[!0-9.]*)
+                        log_error "No ndk version in $PROJECT_ROOT/gradle/libs.versions.toml" >&2
+                        exit 1
+                        ;;
+                esac
+                if [ -n "${GITHUB_ENV:-}" ]; then
+                    printf 'NDK_VERSION=%s\n' "$NDK_PIN" >> "$GITHUB_ENV" || exit 1
+                fi
+                printf '%s\n' "$NDK_PIN"
+                ;;
+            *) die "native needs a target: opencv | whisper | llama | ndk-pin" ;;
         esac
         ;;
 

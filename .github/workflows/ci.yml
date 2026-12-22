@@ -89,8 +89,9 @@ jobs:
       # the NDK from, so a CI run and a release cannot compile the same library with different
       # compilers — which is exactly what they were doing, 27.1 here against whatever the release
       # runner happened to carry.
+      # The call also sets NDK_VERSION for the steps after this one.
       - name: Resolve the pinned NDK
-        run: echo "NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml | sed 's/.*"\(.*\)".*/\1/')" >> "$GITHUB_ENV"
+        run: ./scripts/vox native ndk-pin
 
       - name: Resolve the pinned OpenCV commit
         id: opencv_pin

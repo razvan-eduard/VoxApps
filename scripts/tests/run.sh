@@ -159,6 +159,68 @@ DESC="unknown flow rejected";                  expect_fail ./scripts/vox nonsens
 DESC="incomplete command rejected";            expect_fail ./scripts/vox patches
 DESC="unknown check name rejected";            expect_fail ./scripts/vox check nonsense --report
 
+# The route of the NDK pin prints the pin and nothing else, and appends it to the job environment when
+# GITHUB_ENV names one. With no version to print, or no way to append it, it fails and prints nothing.
+#
+# `ndk_pin JOB_ENV [ROOT]` runs the route with GITHUB_ENV set to JOB_ENV, over the catalogue of the
+# repository or of the directory ROOT, and leaves its output in out and its status in rc.
+scratch NDK_PIN
+ndk_pin() {
+    out=$(GITHUB_ENV=$1 PROJECT_ROOT="${2:-$VOX_ROOT}" ./scripts/vox native ndk-pin 2>/dev/null); rc=$?
+}
+if [[ "$(./scripts/vox)" == *$'\n  native ndk-pin '* ]]; then
+    ok "the usage text lists native ndk-pin"
+else
+    bad "the usage text does not list native ndk-pin"
+fi
+out=$(env -u GITHUB_ENV ./scripts/vox native ndk-pin 2>/dev/null); rc=$?
+if [ "$rc" -eq 0 ] && [ -n "$out" ] && grep -qxF "ndk = \"$out\"" gradle/libs.versions.toml; then
+    ok "native ndk-pin prints the ndk value of gradle/libs.versions.toml: $out"
+else
+    bad "native ndk-pin does not print the ndk value of gradle/libs.versions.toml" \
+        "exit $rc, printed: $(printf '%s' "$out" | head -1)"
+fi
+echo KEPT=1 > "$NDK_PIN/env"
+ndk_pin "$NDK_PIN/env"
+if [ "$rc" -eq 0 ] && [ -n "$out" ] && [ "$(cat "$NDK_PIN/env")" = "KEPT=1"$'\n'"NDK_VERSION=$out" ]; then
+    ok "native ndk-pin appends NDK_VERSION to the job environment"
+else
+    bad "native ndk-pin does not append NDK_VERSION to the job environment" \
+        "exit $rc, GITHUB_ENV holds: $(tr '\n' ' ' < "$NDK_PIN/env")"
+fi
+mkdir -p "$NDK_PIN/none" "$NDK_PIN/noted/gradle" "$NDK_PIN/other/gradle" "$NDK_PIN/empty/gradle" \
+    "$NDK_PIN/unread/gradle"
+echo 'ndk = "1.2.3" # not "4.5.6"' > "$NDK_PIN/noted/gradle/libs.versions.toml"
+echo 'agp = "1.0"' > "$NDK_PIN/other/gradle/libs.versions.toml"
+echo 'ndk = ""' > "$NDK_PIN/empty/gradle/libs.versions.toml"
+echo "ndk = '1.2.3'" > "$NDK_PIN/unread/gradle/libs.versions.toml"
+ndk_pin "" "$NDK_PIN/noted"
+if [ "$rc" -eq 0 ] && [ "$out" = 1.2.3 ]; then
+    ok "native ndk-pin prints the value of the ndk key, not a quoted word of the comment after it"
+else
+    bad "native ndk-pin does not print the value of an ndk key with a comment after it" \
+        "exit $rc, printed: $(printf '%s' "$out" | head -1)"
+fi
+faults=""
+for root in none other empty unread; do
+    echo KEPT=1 > "$NDK_PIN/env"
+    ndk_pin "$NDK_PIN/env" "$NDK_PIN/$root"
+    [ "$rc" -ne 0 ] && [ -z "$out" ] && [ "$(cat "$NDK_PIN/env")" = KEPT=1 ] \
+        || faults="$faults$root: exit $rc, printed: $(printf '%s' "$out" | head -1), GITHUB_ENV holds: $(tr '\n' ' ' < "$NDK_PIN/env"); "
+done
+if [ -z "$faults" ]; then
+    ok "native ndk-pin fails without a version of digits and dots, prints nothing and leaves the job environment as it was"
+else
+    bad "native ndk-pin does not fail cleanly without a version of digits and dots" "$faults"
+fi
+ndk_pin "$NDK_PIN/none"
+if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+    ok "native ndk-pin fails when it cannot append to the job environment"
+else
+    bad "native ndk-pin hides that it could not append to the job environment" \
+        "exit $rc, printed: $(printf '%s' "$out" | head -1)"
+fi
+
 log_blue "── vendored invariant ──────────────────────────────────────"
 if ./scripts/vox patches verify >/dev/null 2>&1; then
     ok "every fork is upstream + patches"
@@ -863,6 +925,49 @@ licence_faults() {
     done
 }
 
+# The workflows of NDK_WORKFLOWS take the NDK pin from `vox native ndk-pin`. The steps after that call
+# have it in NDK_VERSION; a step that needs it at once assigns what the call prints, on a line of its
+# own, where a call that fails stops the step. A call is the end of its line, so that nothing after it
+# hides that it failed. A job runs `sdkmanager --licenses` in one step at most, the one with the call.
+# The key of the OpenCV cache names the NDK, which decides what it holds.
+NDK_WORKFLOWS=(.github/workflows/ci.yml .github/workflows/instrumented-tests.yml
+    .github/workflows/sync-llama.yml .github/workflows/sync-opencv.yml
+    .github/workflows/sync-ppocr-sdk.yml .github/workflows/sync-whisper.yml)
+ndk_faults() {
+    local wf
+    for wf in "$@"; do
+        uncommented "$wf" | awk -v name="$(basename "$wf" .yml)" '
+            BEGIN { route = "./scripts/vox native ndk-pin" }
+            function fault(text) { print name " " text }
+            function step_end() {
+                if (accepts && !calls) fault("accepts the SDK licences away from the route call")
+                if (accepts && ++accepting == 2) fault("accepts the SDK licences in two steps of a job")
+                if (calls) set = 1
+                accepts = calls = assigned = 0
+            }
+            /^  [^ ]/ { step_end(); accepting = set = 0 }
+            /^      - / { step_end() }
+            /ndk.*libs\.versions\.toml|\^ndk/ { fault("parses the NDK pin inline") }
+            /sdkmanager.* --licenses/ { accepts = 1 }
+            {
+                line = $0
+                gsub(/^ +| +$/, "", line)
+                if (line == "NDK_VERSION=$(" route ")") { assigned = calls = called = 1; next }
+                if (substr(line, length(line) - length(route) + 1) == route) calls = called = 1
+            }
+            /[$][{]?NDK_VERSION|env\.NDK_VERSION/ && !set && !assigned {
+                fault("reads NDK_VERSION before the route has set it")
+            }
+            /ndk;/ { if (/ndk;[$][{]NDK_VERSION[}]"/) installs = 1; else fault("installs another NDK than the pinned one") }
+            /key: opencv-/ && !/[$][{][{] env\.NDK_VERSION [}][}]/ { fault("has an OpenCV cache key without the NDK") }
+            END {
+                step_end()
+                if (!called) fault("does not call the route")
+                if (!installs) fault("does not install the pinned NDK")
+            }'
+    done
+}
+
 # git keeps a submodule's settings and its git directory under its name, and a workflow or a script
 # inits it by its path: the two are one string, so that the config reads the same as the tree. The
 # submodules of the tree are its gitlinks, and the file lists each of them and nothing else.
@@ -904,6 +1009,12 @@ none_of "LICENCE_WORKFLOWS lists the workflows that use the setup action and no 
 none_of "${#LICENCE_WORKFLOWS[@]} workflows pass the licence input under the name the setup action defines" \
     "a workflow passes the licence input under another name" \
     "$(licence_faults "${LICENCE_WORKFLOWS[@]}")"
+for wf in "${NDK_WORKFLOWS[@]}"; do
+    name=$(basename "$wf" .yml)
+    none_of "$name: takes the NDK pin from its vox route, and accepts the SDK licences beside it or not at all" \
+        "$name: does not take the NDK pin from its vox route, with the SDK licences accepted beside it" \
+        "$(ndk_faults "$wf")"
+done
 none_of ".gitmodules lists the submodules of the tree, each named by its path" \
     ".gitmodules does not list the submodules of the tree, each named by its path" \
     "$(gitmodules_faults .gitmodules)"
@@ -976,6 +1087,30 @@ for name in instrumented-tests ci release-notes; do
     finds licence_faults "$name" "the licence input under its old name" "names accept-android-licenses" \
         -e 's/accept-android-sdk-licenses/accept-android-licenses/'
 done
+finds ndk_faults sync-llama "an inline parse of the NDK pin" "parses the NDK pin inline" \
+    -e 's|[.]/scripts/vox native ndk-pin|grep -m1 "ndk = " gradle/libs.versions.toml|'
+finds ndk_faults sync-whisper "an inline parse that names the file first" "parses the NDK pin inline" \
+    -e 's#[.]/scripts/vox native ndk-pin#cat gradle/libs.versions.toml | grep "^ndk = "#'
+finds ndk_faults ci "a commented-out call of the NDK route" "does not call the route" \
+    -e 's|run: [.]/scripts/vox native ndk-pin|# &|'
+finds ndk_faults ci "a call of the NDK route whose failure is ignored" "does not call the route" \
+    -e 's#run: [.]/scripts/vox native ndk-pin#& || true#'
+finds ndk_faults ci "a call of the NDK route after the cache restore" "before the route has set it" \
+    -e '/run: [.]\/scripts\/vox native ndk-pin/d' \
+    -e 's|run: git submodule update --init --depth 1 vendor/opencv|run: ./scripts/vox native ndk-pin|'
+finds ndk_faults ci "a call of the NDK route in another job" "before the route has set it" \
+    -e '/run: [.]\/scripts\/vox native ndk-pin/d' -e 's|run: [.]/scripts/vox test|run: ./scripts/vox native ndk-pin|'
+finds ndk_faults sync-llama "a call whose failure is ignored" "before the route has set it" \
+    -e 's/(vox native ndk-pin[)])/\1 || true/'
+finds ndk_faults sync-opencv "a call of the NDK route whose output goes nowhere" "before the route has set it" \
+    -e 's|NDK_VERSION=.*(\./scripts/vox native ndk-pin).*|\1|'
+finds ndk_faults instrumented-tests "an install of another NDK" "installs another NDK" \
+    -e 's/ndk;[^"]*"/ndk;0.0.0"/'
+finds ndk_faults ci "an OpenCV cache key without the NDK" "cache key without the NDK" -e 's/-ndk[^-]*-/-/'
+finds ndk_faults sync-whisper "a second step that accepts the SDK licences" "in two steps of a job" \
+    -e 's/run: chmod .*/run: yes | sdkmanager --sdk_root=sdk --licenses/'
+finds ndk_faults sync-ppocr-sdk "a licence acceptance in a step of its own" "away from the route call" \
+    -e 's/run: chmod .*/run: yes | sdkmanager --licenses/' -e '/^ +yes [|] sdkmanager --licenses/d'
 finds gitmodules_faults .gitmodules "a submodule named by another path" \
     "the submodule at vendor/opencv is named elsewhere/opencv" \
     -e 's|submodule "vendor/opencv"|submodule "elsewhere/opencv"|'
@@ -999,11 +1134,13 @@ cat >> "$COPIES/sync-whisper.yml" <<'EOF'
       #   with:
       #     submodules: recursive
       #     accept-android-licenses: true
+      # - run: yes | sdkmanager --licenses
       - run: |
+          # NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml)
           # git submodule update --init --recursive vendor/makeacopy-upstream
           true # git submodule update --init vendor/opencv
 EOF
-faults=$(for check in recursion_faults init_faults order_faults licence_faults; do
+faults=$(for check in recursion_faults init_faults order_faults licence_faults ndk_faults; do
              "$check" "$COPIES/sync-whisper.yml"
          done)
 if [ -z "$faults" ]; then
