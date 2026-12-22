@@ -1466,6 +1466,33 @@ else
     bad "only $guarded of 6 release workflows carry the republish guard"
 fi
 
+# The tag action, the SBOM, the F-Droid metadata and the library publish each grep an app's build file
+# for the bare name versionName or versionCode, and take the first line that matches or all of them.
+# One line of each name, a comment that names it included, gives every reader the same value.
+#
+# `version_line_faults FILE...` prints each file that does not hold one line of each name.
+version_line_faults() {
+    local file name lines
+    for file in "$@"; do
+        for name in versionName versionCode; do
+            lines=$(grep -c "$name" "$file")
+            [ "$lines" = 1 ] || echo "$file has ${lines:-no} $name lines"
+        done
+    done
+}
+APP_BUILDS=(vox-*/build.gradle.kts)
+none_of "each of the ${#APP_BUILDS[@]} app build files has one versionName line and one versionCode line" \
+    "an app build file does not have one versionName line and one versionCode line" \
+    "$(version_line_faults "${APP_BUILDS[@]}"
+        [ "${#APP_BUILDS[@]}" -eq "$RELEASE_WF_COUNT" ] \
+            || echo "${#APP_BUILDS[@]} app build files for $RELEASE_WF_COUNT release workflows")"
+for file in "${APP_BUILDS[@]}"; do
+    for name in versionName versionCode; do
+        finds version_line_faults "$file" "a second $name line" "has 2 $name lines" \
+            -e "/$name/{p;s|.*|// $name|;}"
+    done
+done
+
 log_blue "── the smoke check judges the app's own process ────────────"
 # `vox check smoke` on a stub adb: the app is alive, and the crash buffer is the file crashes,
 # which adb fails to read when there is none.
