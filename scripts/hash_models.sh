@@ -16,6 +16,8 @@ set -uo pipefail
 # the commander schema) and the flat map (`{"<name>": {url, sha256}}`, vision's bundled
 # ocr_models.json). Downloads to a temp file and discards it; nothing lands in the repo but the
 # hash. Entries that already carry one are skipped, so it is safe to re-run and cheap to resume.
+# A model that cannot be fetched is named at the end and the exit code is 1; the hashes of the
+# others are written all the same.
 #
 # A schema under remote-schemas/ must be re-signed afterwards:  ./scripts/vox schemas sign
 # (bundled assets are covered by the APK signature and need nothing.)
@@ -28,6 +30,12 @@ SCHEMA="remote-schemas/commander/models.json"
 DRY_RUN=false
 ENGINE=""
 
+usage_error() {
+    log_error "❌ $1"
+    log_error "Usage: ./scripts/vox schemas hash-models [engine] [--dry-run] [--schema <path>]"
+    exit 1
+}
+
 EXPECT_SCHEMA=false
 for arg in "$@"; do
     if $EXPECT_SCHEMA; then
@@ -38,7 +46,11 @@ for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=true ;;
         --schema) EXPECT_SCHEMA=true ;;
-        *) ENGINE="$arg" ;;
+        -*) usage_error "Unknown option: $arg" ;;
+        *)
+            [ -z "$ENGINE" ] || usage_error "One engine at a time, not $ENGINE and $arg"
+            ENGINE="$arg"
+            ;;
     esac
 done
 $EXPECT_SCHEMA && { log_error "❌ --schema needs a path"; exit 1; }
@@ -51,7 +63,7 @@ log_blue "🔍 Looking for models with a URL and no sha256…"
 # Python does the JSON, because a schema is not a thing to edit with sed: it has to come back out
 # byte-identical apart from the field being added, or the signature covers a file nobody meant.
 DRY_RUN="$DRY_RUN" ENGINE="$ENGINE" SCHEMA="$SCHEMA" python3 <<'PY'
-import json, os, subprocess, sys, tempfile, hashlib
+import json, os, pathlib, subprocess, sys, tempfile, hashlib
 
 schema_path = os.environ["SCHEMA"]
 dry_run = os.environ["DRY_RUN"] == "true"
@@ -59,6 +71,11 @@ only_engine = os.environ["ENGINE"]
 
 with open(schema_path) as f:
     doc = json.load(f)
+
+# In the flat map each entry has the place of an engine.
+engines = doc["engines"] if isinstance(doc.get("engines"), dict) else doc
+if only_engine and not isinstance(engines.get(only_engine), dict):
+    sys.exit(f"❌ No engine {only_engine} in {schema_path}")
 
 targets = []
 if isinstance(doc.get("engines"), dict):
@@ -93,6 +110,7 @@ if dry_run:
     sys.exit(0)
 
 done = 0
+failed = []
 for engine_key, model, url in targets:
     mid = model.get("id", "?")
     print(f"  ↓ {engine_key}/{mid}", flush=True)
@@ -102,6 +120,7 @@ for engine_key, model, url in targets:
             capture_output=True, text=True)
         if result.returncode != 0:
             print(f"    ✗ could not fetch: {result.stderr.strip()[:100]}")
+            failed.append(f"{engine_key}/{mid}")
             continue
         digest = hashlib.sha256()
         with open(tmp.name, "rb") as fh:
@@ -116,6 +135,11 @@ if done:
         json.dump(doc, f, indent=2, ensure_ascii=False)
         f.write("\n")
     print(f"\n  Wrote {done} hash(es) into {schema_path}")
-    if schema_path.startswith("remote-schemas/"):
+    # Folders are compared, not their names: a relative, an absolute and a linked path of a signed
+    # schema all lead to the remote-schemas/ of this root, and to no other folder of that name.
+    if any(folder.samefile("remote-schemas") for folder in pathlib.Path(schema_path).resolve().parents):
         print("  Re-sign the schemas:  ./scripts/vox schemas sign")
+
+if failed:
+    sys.exit(f"\n❌ {len(failed)} model(s) could not be fetched: {', '.join(failed)}")
 PY

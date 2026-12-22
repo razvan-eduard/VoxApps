@@ -2494,26 +2494,53 @@ else
     bad "vox check smoke: a crash buffer that adb cannot read does not fail it" "$verdict"
 fi
 
-log_blue "── F-Droid deploys are wired to real workflow names ────────"
+log_blue "── the follow-ups of a release start on its name ───────────"
 # workflow_run triggers match on the display name. Renaming a release workflow silently detaches
-# its F-Droid deploy: GitHub does not warn about a trigger that matches nothing — the deploy just
-# stops firing for that app.
+# its F-Droid deploy and its row of the README table: GitHub does not warn about a trigger that
+# matches nothing — the follow-up just stops firing for that app.
+#
+# `trigger_faults FILE` prints each name that the triggers of FILE and the releases in $RELEASES do not
+# hold equally often. A release without a name stands there by its file, which no trigger names.
 DEPLOY=.github/workflows/deploy-fdroid.yml
-TRIGGERS=$(awk '/workflows:/{f=1;next} f && /^[[:space:]]*-/{line=$0; sub(/^[^-]*- */,"",line); gsub(/"/,"",line); print line; next} f{exit}' "$DEPLOY")
-TRIGGER_COUNT=0
-UNMATCHED=""
-while IFS= read -r wfname; do
-    [ -n "$wfname" ] || continue
-    TRIGGER_COUNT=$((TRIGGER_COUNT + 1))
-    hits=$(releases_with "^name: $wfname\$")
-    [ "$hits" -eq 1 ] || UNMATCHED="$UNMATCHED '$wfname'"
-done <<< "$TRIGGERS"
-if [ -z "$UNMATCHED" ] && [ "$TRIGGER_COUNT" -eq "$RELEASE_WF_COUNT" ]; then
-    ok "all $TRIGGER_COUNT deploy triggers name an existing release workflow, one each"
-else
-    bad "deploy-fdroid trigger drift ($TRIGGER_COUNT triggers, $RELEASE_WF_COUNT release workflows)" \
-        "unmatched:$UNMATCHED"
-fi
+FOLLOW_UPS=("$DEPLOY" .github/workflows/update-readme-releases.yml)
+trigger_faults() {
+    local wf name
+    name=$(basename "$1" .yml)
+    LC_ALL=C comm -3 \
+        <(for wf in "$RELEASES"/release-*.yml; do
+              sed -n 's/^name: //p' "$wf" | grep . || basename "$wf"
+          done | tr -d "\"'" | LC_ALL=C sort) \
+        <(uncommented "$1" | awk '
+              f && /^ *- / { sub(/^ *- */, ""); print; next }
+              f && NF { exit }
+              $1 == "workflows:" { f = 1 }' | tr -d "\"'" | LC_ALL=C sort) \
+        | sed -e $'s/^\t/'"$name has a trigger too many: /" -e t -e "s/^/$name has no trigger for: /"
+}
+# The releases with that of Hub under a new name, and beside them one without a name.
+mkdir "$COPIES/planted"
+cp "$RELEASES"/release-*.yml "$COPIES/planted"
+sed 's/^name: .*/name: Planted/' "$RELEASES/release-hub.yml" > "$COPIES/planted/release-hub.yml"
+sed '/^name: /d' "$RELEASES/release-hub.yml" > "$COPIES/planted/release-nameless.yml"
+hub=$(sed -n 's/^name: //p' "$RELEASES/release-hub.yml")
+notes=$(sed -n 's/^name: //p' "$RELEASES/release-notes.yml")
+for wf in "${FOLLOW_UPS[@]}"; do
+    name=$(basename "$wf" .yml)
+    none_of "$name starts on the name of each of the $RELEASE_WF_COUNT release workflows, once each" \
+        "$name does not start on the name of each release workflow, once each" "$(trigger_faults "$wf")"
+    finds trigger_faults "$name" "a trigger on a name that no release has" \
+        "$name has a trigger too many: Planted" -e "/$hub/{p;s/$hub/Planted/;}"
+    finds trigger_faults "$name" "a release named twice" "$name has a trigger too many: $hub" -e "/$hub/p"
+    finds trigger_faults "$name" "a release named twice in place of another" \
+        "$name has no trigger for: $hub" -e "s/$hub/$notes/"
+    finds trigger_faults "$name" "an empty list of triggers" "$name has no trigger for: $hub" \
+        -e '/workflows:/,/types:/{/^ +- /d;}'
+    faults=$(RELEASES=$COPIES/planted trigger_faults "$wf")
+    if [[ "$faults" == *"no trigger for: Planted"*"no trigger for: release-nameless.yml"* ]]; then
+        ok "a release under a new name and one without a name, neither in $name, are found"
+    else
+        bad "a release under a new name or one without a name, neither in $name, is NOT found" "$faults"
+    fi
+done
 
 # The deploy pushes to another repository, on which the workflow token has no right: FDROID_REPO_TOKEN
 # is the one token its checkout takes, and a run without that secret stops at its first step. A release
@@ -2604,7 +2631,7 @@ finds deploy_faults deploy-fdroid "a deploy that cancels the one in progress" "d
 # A release that calls nothing has no steps, whatever its own file says of it, so no check of the
 # releases may pass on one. `hollow_passes` makes such a release of Hub and prints each check that does.
 hollow_passes() {
-    local RELEASES=$COPIES/hollow hub=$COPIES/release-hub.yml
+    local RELEASES=$COPIES/hollow hub=$COPIES/release-hub.yml wf
     mkdir "$RELEASES"
     cp "$1"/release-*.yml "$RELEASES"
     sed '/^    uses: /d' .github/workflows/release-hub.yml > "$hub"
@@ -2612,7 +2639,9 @@ hollow_passes() {
     [ -n "$(release_faults "$hub")" ] || echo "the call"
     [ -n "$(missing_gates "$hub")" ] || echo "the gates"
     [ "$(releases_with 'Refuse to move a published tag')" -eq 5 ] || echo "the republish guard"
-    [ "$(releases_with '^name: Build Vox Hub Release APK$')" -eq 0 ] || echo "the F-Droid triggers"
+    for wf in "${FOLLOW_UPS[@]}"; do
+        [ -n "$(trigger_faults "$wf")" ] || echo "the triggers of $wf"
+    done
     [[ "$(deploy_faults "$DEPLOY")" == *"release-hub.yml has no build step"* ]] || echo "the build step"
     [ -n "$(init_faults "$RELEASES/release-hub.yml")" ] || echo "the submodules"
 }
@@ -3037,6 +3066,86 @@ else
     bad "catalogue NOT restored — $TOML differs from before the test"
 fi
 
+log_blue "── the model hashes are fetched and recorded ───────────────"
+# `vox schemas hash-models` on a copy of the script, in a root of its own. The stub curl has the bytes of
+# each model on models.example and reaches no other host.
+#
+# `hash_models ARGS...` writes the schemas anew, runs the route with ARGS, and leaves what it printed in
+# out and its status in rc. `hash_seen` is the detail line of a case that fails.
+scratch HASHING
+HASHED=remote-schemas/commander/models.json
+FLAT=vox-vision/ocr_models.json
+mkdir -p "$HASHING"/repo/{scripts/lib,remote-schemas/commander,remote-schemas.old,other/remote-schemas,vox-vision}
+cp scripts/vox scripts/hash_models.sh "$HASHING/repo/scripts/"
+cp scripts/lib/common.sh "$HASHING/repo/scripts/lib/"
+ln -s repo/remote-schemas/commander "$HASHING/link"
+printf 'model bytes\n' > "$HASHING/served"
+cat > "$HASHING/schema" <<'EOF'
+{"engines": {
+  "stt": {"models": [{"id": "gone", "path": "https://gone.example/a"},
+                     {"id": "whole", "path": "https://models.example/b"}]},
+  "tts": {"models": [{"id": "lost", "path": "https://gone.example/c"}]},
+  "nlu": {"models": [{"id": "small", "path": "https://models.example/d"}]}
+}}
+EOF
+echo '{"nlu": {"url": "https://models.example/e"}, "note": "text"}' > "$HASHING/flat"
+hash_models() {
+    local path
+    for path in "$HASHED" remote-schemas.old/models.json other/remote-schemas/models.json; do
+        cp "$HASHING/schema" "$HASHING/repo/$path"
+    done
+    cp "$HASHING/flat" "$HASHING/repo/$FLAT"
+    out=$(PATH="$STUB_BIN:$PATH" STUB_CURL_URL_1=models.example STUB_CURL_BODY_1='model bytes' \
+        bash "$HASHING/repo/scripts/vox" schemas hash-models "$@" 2>&1); rc=$?
+}
+hash_seen() { printf 'exit %s, output ends: %s' "$rc" "$(tail -4 <<< "$out" | tr '\n' ' ')"; }
+
+hash_models
+if [ "$rc" -eq 1 ] && grep -q ': stt/gone, tts/lost$' <<< "$out" && [[ "$out" == *"schemas sign"* ]] \
+        && [ "$(grep -c '"sha256"' "$HASHING/repo/$HASHED")" -eq 2 ] \
+        && [ "$(grep -c "\"sha256\": \"$(vox_sha256 "$HASHING/served")\"" "$HASHING/repo/$HASHED")" -eq 2 ]; then
+    ok "hash-models: failed downloads fail the run by name, and the hashes that were fetched are written"
+else
+    bad "hash-models: failed downloads do not fail the run by name, or cost a hash that was fetched" "$(hash_seen)"
+fi
+
+# A download would leave its hash in the schema.
+while IFS='|' read -r what list says; do
+    read -ra args <<< "$list"
+    hash_models "${args[@]}"
+    if [ "$rc" -ne 0 ] && [[ "$out" == *$says* ]] && cmp -s "$HASHING/schema" "$HASHING/repo/$HASHED" \
+            && cmp -s "$HASHING/flat" "$HASHING/repo/$FLAT"; then
+        ok "hash-models: $what stops the run before any download"
+    else
+        bad "hash-models: $what does not stop the run before any download" "$(hash_seen)"
+    fi
+done <<EOF
+an unknown option|--dryrun nlu|option: --dryrun*Usage:
+an unknown option of one letter|nlu -n|option: -n*Usage:
+a second engine|nlu stt|nlu and stt*Usage:
+an engine that the schema does not have|planted|No engine planted
+an entry of a flat schema that is no model|--schema $FLAT note|No engine note
+EOF
+
+# The manifest covers what remote-schemas/ of the root holds, however the path of a schema there is written.
+while IFS='|' read -r want what path; do
+    hash_models nlu --schema "$path"
+    said=no
+    [[ "$out" != *"schemas sign"* ]] || said=yes
+    if [ "$rc" -eq 0 ] && [[ "$out" == *"Wrote 1 hash"* ]] && [ "$said" = "$want" ]; then
+        ok "hash-models: a write to $what asks for a new signature: $want"
+    else
+        bad "hash-models: a write to $what asks for a new signature: $said, expected $want" "$(hash_seen)"
+    fi
+done <<EOF
+yes|./remote-schemas/|./$HASHED
+yes|remote-schemas/ by an absolute path|$HASHING/repo/$HASHED
+yes|remote-schemas/ by way of a link|$HASHING/link/models.json
+no|another folder of that name|other/remote-schemas/models.json
+no|a folder whose name begins with it|remote-schemas.old/models.json
+no|a schema of an app|$FLAT
+EOF
+
 log_blue "── the runtime build pins ──────────────────────────────────"
 # A pin is the address of a published runtime, so there is none over no input: when git cannot list
 # a pin's inputs, or lists none, the pin script prints nothing and fails, and the published check
@@ -3054,11 +3163,12 @@ for engine in llama whisper; do
     done
 done
 
-# A stub gh for the cases from here to the end of the publish cases. It appends each call to the
-# file STUB_GH_LOG names, says it is logged in, resolves the repository to $GH_STUB_REPO, or fails
-# to with STUB_GH_NO_REPO set, answers a plain `release view` as no such release and one with --json
+# A stub gh for the cases on the published runtimes, their publish and the README table. It appends each
+# call to the file STUB_GH_LOG names, says it is logged in, resolves the repository to $GH_STUB_REPO, or
+# fails to with STUB_GH_NO_REPO set, answers a plain `release view` as no such release and one with --json
 # as a release with the assets in STUB_GH_ASSETS, none when it is unset, or either with the error in
-# STUB_GH_VIEW_ERROR, and accepts a create or an upload without doing anything.
+# STUB_GH_VIEW_ERROR, lists the releases of that repository from the file STUB_GH_RELEASES names, and
+# accepts a create or an upload without doing anything.
 export GH_STUB_REPO=someone-else/VoxFork
 scratch GH_STUB
 cat > "$GH_STUB/gh" <<'EOF'
@@ -3067,6 +3177,7 @@ cat > "$GH_STUB/gh" <<'EOF'
 case "${1:-} ${2:-}" in
     "auth status"|"release create"|"release upload") exit 0 ;;
     "repo view") [ -z "${STUB_GH_NO_REPO:-}" ] || exit 1; echo "$GH_STUB_REPO"; exit 0 ;;
+    "api repos/$GH_STUB_REPO/releases") cat "$STUB_GH_RELEASES"; exit ;;
     "release view")
         [ -z "${STUB_GH_VIEW_ERROR:-}" ] || { printf '%s\n' "$STUB_GH_VIEW_ERROR" >&2; exit 1; }
         for a in "$@"; do
@@ -5134,6 +5245,105 @@ else
     else
         bad "a first subject over 500 characters leaves a changelog of ${length:-no} characters" "$(fdroid_seen)"
     fi
+fi
+
+log_blue "── the README table names the newest versions ──────────────"
+# `vox release readme` on a copy of the script, in a root of its own. The stub gh lists releases of each
+# app but Vision, on two pages. The newest version of an app was published first.
+#
+# `readme_links EDIT` puts a copy of README.md there, edited by the sed script EDIT, runs the route, and
+# leaves what it printed in out and its status in rc. `links_stop WHAT SAYS` wants a run that failed and
+# printed SAYS, that README.md as it was, and no README.md.tmp beside it.
+if ! command -v jq > /dev/null 2>&1; then
+    skip "the README table" "jq is not on PATH"
+else
+    scratch LINKS
+    mkdir -p "$LINKS/repo/scripts/lib" "$LINKS/bin"
+    cp scripts/vox scripts/update_release_readme_links.sh "$LINKS/repo/scripts/"
+    cp scripts/lib/common.sh "$LINKS/repo/scripts/lib/"
+    jq -Rn '[inputs | split(" ") as [$tag, $day] | ($tag | split("-")[0]) as $app | {
+        tag_name: $tag, published_at: "2026-01-\($day)T00:00:00Z", draft: false, prerelease: false,
+        assets: [{name: "Vox\($app[:1] | ascii_upcase)\($app[1:])-\($tag).apk", size: 3145728,
+                  created_at: "2025-12-\($day)T08:30:00Z"}]}] | [.[:7], .[7:]]' > "$LINKS/releases" <<'EOF'
+commander-v0.35beta 09
+commander-v0.36-beta 02
+calendar-v0.9 09
+calendar-v0.10 02
+calendar-v0.10-rc.1 08
+expenses-v1.0.0-beta.2 09
+expenses-v1.0.0-beta.10 02
+expenses-v1.0.0-alpha.11 08
+notes-v1.2.0-beta.3 09
+notes-v1.2.0-rc.1 02
+notes-v1.1.10 08
+hub-v0.15+2 08
+hub-v0.15.1 02
+hub-vision-v1 09
+EOF
+    readme_links() {
+        rm -f "$LINKS/repo/README.md.tmp"
+        sed -E "$1" README.md > "$LINKS/planted"
+        cp "$LINKS/planted" "$LINKS/repo/README.md"
+        out=$(PATH="$GH_STUB:$PATH" GITHUB_REPOSITORY=$GH_STUB_REPO STUB_GH_RELEASES="$LINKS/releases" \
+            bash "$LINKS/repo/scripts/vox" release readme 2>&1); rc=$?
+    }
+    links_stop() {
+        if [ "$rc" -ne 0 ] && [[ "$out" == *"$2"* ]] && cmp -s "$LINKS/planted" "$LINKS/repo/README.md" \
+                && [ ! -e "$LINKS/repo/README.md.tmp" ]; then
+            ok "the README table: $1 stops the run and leaves README.md as it was"
+        else
+            bad "the README table: $1 does not stop the run, or does not leave README.md as it was" \
+                "exit $rc, printed: $(tail -1 <<< "$out"), beside it: $(cd "$LINKS/repo" && echo *)"
+        fi
+    }
+
+    # The first line of this README.md has both markers within its text, where they mark nothing.
+    readme_links '1s/$/ <!-- LATEST_RELEASES:START --> <!-- LATEST_RELEASES:END -->/'
+    marked='/^<!-- LATEST_RELEASES:START/,/^<!-- LATEST_RELEASES:END/'
+    table=$(sed -n "${marked}p" "$LINKS/repo/README.md")
+    named=$(grep -oE 'releases/tag/[^)]*' <<< "$table" | cut -d/ -f3 | tr '\n' ' ')
+    if [ "$rc" -eq 0 ] && [[ "$out" == *"release found for: vision ("* ]] && [ "$named" = "\
+commander-v0.36-beta calendar-v0.10 expenses-v1.0.0-beta.10 notes-v1.2.0-rc.1 hub-v0.15.1 " ]; then
+        ok "the README table names the newest version of each app, not the one published last, and warns of an app without one"
+    else
+        bad "the README table does not name the newest version of each app, or does not warn of an app without one" \
+            "exit $rc, named: $named"
+    fi
+    row="| 2025-12-02 08:30 UTC | 3.0 MB | [Download APK](https://github.com/$GH_STUB_REPO/releases/download"
+    if [[ "$table" == *"$row/calendar-v0.10/VoxCalendar-calendar-v0.10.apk) |"* ]] \
+            && [ "$(sed "${marked}d" "$LINKS/planted")" = "$(sed "${marked}d" "$LINKS/repo/README.md")" ]; then
+        ok "the README table has the date, the size and the link of that APK, and the text around it stays"
+    else
+        bad "the README table has not the date, the size and the link of that APK, or the text around it changes" \
+            "$(grep 'Vox Calendar' <<< "$table" | cut -d'|' -f5-)"
+    fi
+
+    while IFS='|' read -r what edit; do
+        readme_links "$edit"
+        links_stop "$what" "LATEST_RELEASES:START"
+    done <<'EOF'
+a README.md without the END marker|/RELEASES:END/d
+a README.md without the START marker|/RELEASES:START/d
+a second START marker|/RELEASES:START/p
+a second END marker|/RELEASES:END/p
+an END marker above the START marker|s/RELEASES:START/RELEASES:X/;s/RELEASES:END/RELEASES:START/;s/RELEASES:X/RELEASES:END/
+a START marker in another spelling|s/<!-- (LATEST_RELEASES:START) -->/<!--\1-->/
+an END marker on the line of the START marker|/RELEASES:END/d;s/RELEASES:START -->/& <!-- LATEST_RELEASES:END -->/
+EOF
+
+    # The script takes the size of an APK from awk too, so only the call that writes the table fails.
+    cat > "$LINKS/bin/awk" <<'EOF'
+#!/bin/bash
+case "$*" in *blockfile=*) echo partial; exit 2 ;; esac
+command -p awk "$@"
+EOF
+    chmod +x "$LINKS/bin/awk"
+    PATH="$LINKS/bin:$PATH" readme_links ''
+    links_stop "an awk that fails halfway" ""
+
+    echo '[[]]' > "$LINKS/releases"
+    readme_links ''
+    links_stop "a list with no release at all" "no published release of any app"
 fi
 
 log_blue "── actionlint over the workflows ───────────────────────────"
