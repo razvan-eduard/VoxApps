@@ -51,9 +51,13 @@ if [ -z "$(adb shell pidof "$APP_ID" 2>/dev/null || true)" ]; then
     adb logcat -d -b crash | tail -40
     exit 1
 fi
-if adb logcat -d -b crash 2>/dev/null | grep -q "$APP_ID"; then
+# The buffer names the process that died in the "Process:" line of a Java crash and between the arrows
+# of a native one. The id has to be that whole name: a trace, or the name of another process, can hold
+# it too. The buffer is read to its end first, since a grep that stops at a match would fail the pipe.
+CRASHES=$(adb logcat -d -b crash) || { log_error "The crash buffer could not be read."; exit 1; }
+if grep -qF -e "Process: $APP_ID, PID: " -e ">>> $APP_ID <<<" <<< "$CRASHES"; then
     log_error "A crash was recorded for $APP_ID despite a live process."
-    adb logcat -d -b crash | tail -40
+    tail -40 <<< "$CRASHES"
     exit 1
 fi
 

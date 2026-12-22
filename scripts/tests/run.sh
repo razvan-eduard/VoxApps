@@ -1361,6 +1361,42 @@ else
     bad "a commented-out line trips one of these checks" "$(printf '%s' "$faults" | tr '\n' ';')"
 fi
 
+log_blue "── the issue chooser's links ───────────────────────────────"
+# With blank issues off, the new-issue page offers a reader the configured forms alone, so a contact
+# link to that page leads back to them unless it opens one by its file name. `link_faults CONFIG` prints
+# each link of the chooser's config that leads back, and each that names no form with a body.
+CHOOSER=.github/ISSUE_TEMPLATE/config.yml
+link_faults() {
+    local text urls url form
+    text=$(uncommented "$1")
+    urls=$(sed -nE 's/^ *(- )?url: *//p' <<< "$text" | tr -d "\"'")
+    [ -n "$urls" ] || echo "the config holds no contact link"
+    while read -r url; do
+        case "$url" in */issues/new|*/issues/new[/?]*) ;; *) continue ;; esac
+        form=$(sed -nE 's|.*/issues/new[?](.*&)?template=([^&]+).*|\2|p' <<< "$url")
+        if [ -n "$form" ]; then
+            grep -qs '^body:' "$(dirname "$CHOOSER")/$form" || echo "$url names no form with a body"
+        elif grep -q '^blank_issues_enabled: *false' <<< "$text"; then
+            echo "$url leads back to the forms"
+        fi
+    done <<< "$urls"
+}
+none_of "each contact link leads to a page where a reader can write" \
+    "a contact link leads to no page where a reader can write" "$(link_faults "$CHOOSER")"
+finds link_faults "$CHOOSER" "a contact link to the bare new-issue page, in quotes, a comment behind it," \
+    "leads back to the forms" -e 's|  url: (.*/issues/new).*|- url: "\1" # planted|'
+finds link_faults "$CHOOSER" "a contact link to the chooser itself" "leads back to the forms" \
+    -e 's|/issues/new|/issues/new/choose|'
+finds link_faults "$CHOOSER" "a contact link to an absent form" "names no form with a body" \
+    -e 's|/issues/new.*|/issues/new?title=planted\&template=absent.yml|'
+finds link_faults "$CHOOSER" "a contact link to a file with no form body" "names no form with a body" \
+    -e 's|/issues/new.*|/issues/new?template=config.yml|'
+finds link_faults "$CHOOSER" "a commented-out contact link" "holds no contact link" -e 's/url:/# &/'
+none_of "with blank issues on, a contact link may name no form" \
+    "with blank issues on, a contact link that names no form is reported" \
+    "$(link_faults <(sed -E -e 's/^(blank_issues_enabled:).*/\1 true/' \
+        -e 's|/issues/new.*|/issues/new|' "$CHOOSER"))"
+
 log_blue "── the release workflows do the same things ────────────────"
 # Six workflows publish with the same stakes, and each gate exists only in the file it was pasted
 # into. A gate present in five of six is invisible from inside any one of them: the sixth simply
@@ -1428,6 +1464,83 @@ if [ "$guarded" -eq 6 ]; then
     ok "every release workflow refuses to move a published tag"
 else
     bad "only $guarded of 6 release workflows carry the republish guard"
+fi
+
+log_blue "── the smoke check judges the app's own process ────────────"
+# `vox check smoke` on a stub adb: the app is alive, and the crash buffer is the file crashes,
+# which adb fails to read when there is none.
+# `java_crash NAME` and `native_crash NAME` print what Android logs for the death of the process NAME,
+# with the app's own code in the trace whatever the name. `smoke_verdict` prints `up` for exit 0,
+# `crashed` for exit 1 with a recorded crash, `unread` for exit 1 with no buffer to judge, and else what
+# the run printed.
+scratch SMOKE
+mkdir "$SMOKE/bin"
+: > "$SMOKE/app.apk"
+cat > "$SMOKE/bin/adb" <<'EOF'
+#!/bin/bash
+case "$*" in
+    "install -r "*|"logcat -c"|"shell monkey "*) ;;
+    "shell pidof com.voxapps.notes") echo 4242 ;;
+    "logcat -d -b crash") cat "$(dirname "$0")/../crashes" ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$SMOKE/bin/adb"
+java_crash() {
+    printf '12-22 10:00:00.000  4343  4343 E AndroidRuntime: %s\n' "FATAL EXCEPTION: main" \
+        "Process: $1, PID: 4343" "java.lang.IllegalStateException: planted" \
+        "    at com.voxapps.notes.MainActivity.onCreate(MainActivity.kt:7)"
+}
+native_crash() {
+    printf '12-22 10:00:00.000  4343  4343 F DEBUG   : %s\n' \
+        "pid: 4343, tid: 4350, name: worker  >>> $1 <<<" \
+        "signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0" \
+        "      #00 pc 0000000000000abc  /data/app/com.voxapps.notes-1/lib/arm64/libplanted.so"
+}
+smoke_verdict() {
+    local out rc
+    out=$(PATH="$SMOKE/bin:$PATH" VOX_SMOKE_WAIT=0 \
+        ./scripts/vox check smoke "$SMOKE/app.apk" com.voxapps.notes 2>&1); rc=$?
+    case "$rc:$out" in
+        0:*) echo up ;;
+        1:*"A crash was recorded for com.voxapps.notes"*) echo crashed ;;
+        1:*"The crash buffer could not be read"*) echo unread ;;
+        *) echo "exit $rc: $out" ;;
+    esac
+}
+for kind in java native; do
+    for name in com.voxapps.notes.helper org.com.voxapps.notes com.voxapps.notes:probe comxvoxapps.notes; do
+        "${kind}_crash" "$name"
+    done > "$SMOKE/crashes"
+    verdict=$(smoke_verdict)
+    if [ "$verdict" = up ]; then
+        ok "vox check smoke: a $kind crash of a process whose name only contains the id does not fail it"
+    else
+        bad "vox check smoke: a $kind crash of a process whose name only contains the id fails it" "$verdict"
+    fi
+    "${kind}_crash" com.voxapps.notes >> "$SMOKE/crashes"
+    verdict=$(smoke_verdict)
+    if [ "$verdict" = crashed ]; then
+        ok "vox check smoke: a $kind crash of the app's own process fails it"
+    else
+        bad "vox check smoke: a $kind crash of the app's own process does not fail it" "$verdict"
+    fi
+done
+# More than a pipe holds, so a reader that stops at the first match cuts adb off.
+{ java_crash com.voxapps.notes; for _ in {1..1000}; do native_crash org.example.other; done; } \
+    > "$SMOKE/crashes"
+verdict=$(smoke_verdict)
+if [ "$verdict" = crashed ]; then
+    ok "vox check smoke: a crash of the app ahead of a long crash buffer fails it"
+else
+    bad "vox check smoke: a crash of the app ahead of a long crash buffer does not fail it" "$verdict"
+fi
+rm "$SMOKE/crashes"
+verdict=$(smoke_verdict)
+if [ "$verdict" = unread ]; then
+    ok "vox check smoke: a crash buffer that adb cannot read fails it"
+else
+    bad "vox check smoke: a crash buffer that adb cannot read does not fail it" "$verdict"
 fi
 
 log_blue "── F-Droid deploys are wired to real workflow names ────────"
