@@ -158,6 +158,13 @@ DESC="bare invocation prints usage, exit 0";   expect_ok   ./scripts/vox
 DESC="unknown flow rejected";                  expect_fail ./scripts/vox nonsense
 DESC="incomplete command rejected";            expect_fail ./scripts/vox patches
 DESC="unknown check name rejected";            expect_fail ./scripts/vox check nonsense --report
+refusal=$(./scripts/vox patches 2>&1)
+if [[ "$(./scripts/vox)" == *$'\n  patches apply '* ]] && [[ "${refusal%%$'\n'*}" == *"| apply"* ]]; then
+    ok "the usage text and the refusal of a missing command list patches apply"
+else
+    bad "the usage text or the refusal of a missing command does not list patches apply" \
+        "the refusal: ${refusal%%$'\n'*}"
+fi
 
 # The route of the NDK pin prints the pin and nothing else, and appends it to the job environment when
 # GITHUB_ENV names one. With no version to print, or no way to append it, it fails and prints nothing.
@@ -833,7 +840,8 @@ DRIFT=$(mktemp -d)
     printf 'alpha\nbeta\ngamma\ndelta\nepsilon CHANGED UPSTREAM\n' > f.txt
     git add f.txt
     git apply --check p.patch 2>/dev/null && echo "PLAIN_APPLIED" || echo "PLAIN_REFUSED"
-    vox_patch_apply_3way p.patch pristine.txt
+    git hash-object -w pristine.txt
+    vox_patch_apply_3way p.patch
     grep -q 'OUR ADAPTATION' f.txt && grep -q 'CHANGED UPSTREAM' f.txt && echo "BOTH_KEPT"
 ) > "$DRIFT/out.txt" 2>&1
 if grep -q PLAIN_REFUSED "$DRIFT/out.txt" && grep -q '^clean$' "$DRIFT/out.txt" && grep -q BOTH_KEPT "$DRIFT/out.txt"; then
@@ -849,9 +857,10 @@ rm -rf "$DRIFT"
 # with a change of ours in each of its files `one`, `two` and `three`, and upstream's copies have taken
 # their place in the working tree, unstaged. A file holds the letters a to h, a line each, `three` holds
 # them twice, and our change, which a patch named after the file records, makes the first e OURS.
-# pristine/ has the files that the patches were cut against. `apply_patch NAME [PRISTINE-FILE]` applies
-# NAME.patch and prints the answer, the exit status and the files that are then listed for it.
-# `apply_verdict HOLDS FAILS WANT` holds what a case printed, $out, against WANT.
+# pristine/ has the files that the patches were cut against. `apply_patch NAME [PRISTINE-FILE]` puts that
+# file, the merge base, into the object database, applies NAME.patch and prints the answer, the exit
+# status and the files that are then listed for it. `apply_verdict HOLDS FAILS WANT` holds what a case
+# printed, $out, against WANT.
 scratch REVENDORED
 revendored() {
     local name
@@ -869,7 +878,8 @@ revendored() {
 }
 apply_patch() {
     local answer rc
-    answer=$(vox_patch_apply_3way "$1.patch" "${@:2}"); rc=$?
+    [ $# -eq 1 ] || git hash-object -w "$2" > /dev/null
+    answer=$(vox_patch_apply_3way "$1.patch" 2> /dev/null); rc=$?
     { echo "$1: $answer $rc"; vox_patch_conflicts "$1.patch"; } | paste -s -d ' ' -
 }
 apply_verdict() {
@@ -892,7 +902,8 @@ M  one
 
 # Upstream has changed the line of ours in `one` and `three`, and one near it in `two`. After the
 # collision a plain apply would still find a place: that of three.patch at the second e, and that of
-# again.patch, which is for another line of `one`, beside the conflict markers.
+# again.patch, which is for another line of `one`, beside the conflict markers. git is not asked about
+# the last one, so the library says why it fails.
 for state in unstaged staged; do
     out=$(
         revendored "$state"
@@ -906,6 +917,7 @@ for state in unstaged staged; do
         apply_patch two pristine/two
         apply_patch three pristine/three
         apply_patch again
+        vox_patch_apply_3way again.patch > /dev/null
         paste -s -d ' ' one two three
     )
     apply_verdict "a collision answers conflict, and each patch lists its own files alone (a re-vendor left $state)" \
@@ -914,6 +926,7 @@ for state in unstaged staged; do
 two: clean 0
 three: conflict 1 three
 again: failed 1 one
+error: one: unmerged, so none of the patch is applied
 a b c d <<<<<<< ours THEIRS ======= OURS >>>>>>> theirs f g h
 a b c d OURS f UPSTREAM h
 a b c d <<<<<<< ours THEIRS ======= OURS >>>>>>> theirs f g h a b c d e f g h'
@@ -1548,6 +1561,15 @@ inline_pin_faults() {
             /ndk.*libs\.versions\.toml|libs\.versions\.toml.*ndk|\^ndk/ { print name " parses the NDK pin inline" }'
     done
 }
+# A workflow or an action reaches the script library through vox alone, so none of its lines names
+# scripts/lib, whatever the line does with it. The one exception is a line that only runs shellcheck.
+library_faults() {
+    local file
+    for file in "$@"; do
+        uncommented "$file" | grep -F scripts/lib | grep -vE '^ *shellcheck [^;&|]*$' \
+            | sed "s|^ *|${file#.github/} reaches past vox: |"
+    done
+}
 
 # Gradle runs its daemon on the Java version that gradle/gradle-daemon-jvm.properties names, whatever
 # JDK a workflow sets up: where the two differ, the build runs on a JDK that no step chose.
@@ -1644,6 +1666,10 @@ for wf in "${NDK_WORKFLOWS[@]}" "$RELEASES"/release-{commander,vision}.yml; do
         "$name: does not take the NDK pin from its vox route, with the SDK licences accepted beside it" \
         "$(ndk_faults "$wf")"
 done
+every_action=(.github/actions/*/*)
+none_of "none of ${#every_workflow[@]} workflows and ${#every_action[@]} action files reaches scripts/lib past vox" \
+    "a workflow or an action reaches scripts/lib past vox" \
+    "$(library_faults "${every_workflow[@]}" "${every_action[@]}")"
 none_of ".gitmodules lists the submodules of the tree, each named by its path" \
     ".gitmodules does not list the submodules of the tree, each named by its path" \
     "$(gitmodules_faults .gitmodules)"
@@ -1728,6 +1754,12 @@ finds inline_pin_faults sync-whisper "an inline parse that names the file first"
     -e 's#[.]/scripts/vox native ndk-pin#cat gradle/libs.versions.toml | grep "ndk = "#'
 finds inline_pin_faults sync-vosk "an inline parse where no NDK is installed" "parses the NDK pin inline" \
     -e 's|run: chmod .*|run: grep -m1 "^ndk = " catalogue|'
+for call in "source scripts/lib/patches.sh" ". \"\$GITHUB_WORKSPACE/scripts/lib/patches.sh\"" \
+        "bash -e scripts/lib/patches.sh" "./scripts/lib/patches.sh" "shellcheck x; . scripts/lib/patches.sh"; do
+    finds library_faults sync-vosk "a run of '$call'" "reaches past vox" -e "s|run: chmod .*|run: true \&\& $call|"
+done
+finds library_faults .github/actions/compute-release-tag/action.yml "a source of the library" "reaches past vox" \
+    -e 's|^( +)run: [|]|\1run: source scripts/lib/common.sh|'
 finds ndk_faults ci "a commented-out call of the NDK route" "does not call the route" \
     -e 's|run: [.]/scripts/vox native ndk-pin|# &|'
 finds ndk_faults ci "a call of the NDK route whose failure is ignored" "does not call the route" \
@@ -1782,9 +1814,11 @@ cat >> "$COPIES/sync-whisper.yml" <<'EOF'
       - run: |
           # NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml)
           # git submodule update --init --recursive vendor/makeacopy-upstream
+          # source scripts/lib/patches.sh
           true # git submodule update --init vendor/opencv
 EOF
-faults=$(for check in recursion_faults init_faults order_faults licence_faults ndk_faults inline_pin_faults; do
+faults=$(for check in recursion_faults init_faults order_faults licence_faults ndk_faults inline_pin_faults \
+                 library_faults; do
              "$check" "$COPIES/sync-whisper.yml"
          done)
 if [ -z "$faults" ]; then
@@ -2166,6 +2200,353 @@ else
         -e 's/^( +)(git push origin) ("[$]BRANCH")$/\1\2 \3 || \2 --delete \3/'
     finds change_faults "$HANDOVER" "a patch without its binary files" "a change is not proposed" -e 's/ --binary//'
     finds change_faults "$HANDOVER" "a commit of every file in the tree" "not one commit of the change" -e 's/-- [$]PATHS/-A/'
+fi
+
+log_blue "── a sync names the patches that did not apply ─────────────"
+# The syncs of the two forks, and the route that applies the patches for them, on a throwaway repository.
+# `forks_fixture` makes it in $FORKS, where `with_forks COMMAND...` leads every address of GitHub.
+#
+# upstream is the upstream of both forks. In the folder of each it has the files one to six, whose text
+# is a line of its own, a code fence, an annotation, a line e and some lines more. Its versions:
+#     v1.0.0  the one that the patches were cut against, and the pin
+#     v1.1.0  a line near e differs in three and four
+#     v1.2.0  the line e itself differs in two as well, and five is gone
+#     v1.3.0  all but one have two thousand lines in place of e, and five a line of 3000 backticks too
+# repo has the scripts of this repository, the pins of both submodules, and the forks, whose patches
+# make the line e OURS: 0001-one in one, 0002-two in two and three, 0003-four in four, beside a file
+# that it adds, and 0004-five in five and six. No commit of repo has a file as upstream has it, and its
+# openWakeWord submodule stands at the pin.
+scratch FORKS
+WAKEWORD=core/wakeword/src/main/kotlin/com/rementia
+PPOCR=vendor/ppocr-sdk/src/main/java/com/paddle
+with_forks() {
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL="file" GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="url.file://$FORKS/.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/ "$@"
+}
+forks_fixture() (
+    set -e
+    git() { with_forks command git "$@"; }
+    commit() { git -C "$1" -c user.email=t@t -c user.name=t commit -qm planted; }
+    text() { printf '%s\n' "${dir##*/} $file" '```' @Keep; cat; printf '%s\n' f g h; }
+    lines() {
+        seq -f 'line %g of upstream' 1 100
+        [ "$file" != five ] || printf '%3000s\n' "" | tr ' ' '`'
+        seq -f 'line %g of upstream' 101 2000
+    }
+    cd "$FORKS"
+    git init -q upstream
+    git -C upstream config uploadpack.allowFilter true
+    git -C upstream config uploadpack.allowAnySHA1InWant true
+    mkdir PaddlePaddle Re-MENTIA
+    ln -s ../upstream PaddlePaddle/PaddleOCR.git
+    ln -s ../upstream Re-MENTIA/openwakeword-android-kt.git
+    for version in v1.0.0 v1.1.0 v1.2.0 v1.3.0; do
+        for dir in "deploy/ppocr-android/${PPOCR#vendor/}" "${WAKEWORD#core/}"; do
+            mkdir -p "upstream/$dir"
+            cd "upstream/$dir"
+            for file in one two three four five six; do
+                case "$version $file" in
+                    v1.0.0*) echo e | text > "$file" ;;
+                    "v1.1.0 three" | "v1.1.0 four") echo e | text | sed s/g/UPSTREAM/ > "$file" ;;
+                    "v1.2.0 two") echo THEIRS | text > "$file" ;;
+                    "v1.2.0 five") rm "$file" ;;
+                    "v1.3.0 one") ;;
+                    v1.3.0*) lines | text > "$file" ;;
+                esac
+            done
+            cd "$FORKS"
+        done
+        git -C upstream add -A
+        commit upstream
+        git -C upstream tag --no-sign "$version"
+    done
+
+    git init -q repo
+    mkdir -p repo/scripts/lib
+    cp "$VOX_ROOT/scripts/vox" "$VOX_ROOT"/scripts/*patch*.sh repo/scripts/
+    cp "$VOX_ROOT"/scripts/lib/*.sh repo/scripts/lib/
+    cp "$VOX_ROOT/.gitmodules" repo/
+    for dir in "$PPOCR" "$WAKEWORD"; do
+        patches=repo/${dir%%/src/*}/patches
+        mkdir -p "$patches" "repo/$dir"
+        while read -r name files; do
+            for file in $files; do
+                echo e | text > pristine
+                echo OURS | text > "repo/$dir/$file"
+                vox_patch_diff pristine "repo/$dir/$file" "$dir/$file"
+            done > "$patches/$name.patch"
+        done <<< $'0001-one one\n0002-two two three\n0003-four four\n0004-five five six'
+        echo OURS > "repo/$dir/added"
+        vox_patch_diff /dev/null "repo/$dir/added" "$dir/added" >> "$patches/0003-four.patch"
+    done
+    git -C repo add -A
+    for dir in vendor/paddleocr-upstream vendor/openwakeword-android-kt; do
+        git -C repo update-index --add --cacheinfo "160000,$(git -C upstream rev-parse v1.0.0),$dir"
+    done
+    commit repo
+    git -C repo submodule --quiet update --init vendor/openwakeword-android-kt
+)
+
+# `sync_steps FILE VERSION DIR STEP...` runs steps of the sync FILE as run_step does, with VERSION as the
+# newest one upstream. DIR is a copy of repo that the first call makes, and DIR.log takes what the steps
+# print. A compile passes after a clean apply; anything else that a step asks for is empty.
+sync_steps() {
+    local file=$1 version=$2 dir=$3 step status built sha
+    shift 3
+    [ -d "$dir" ] || cp -R "$FORKS/repo" "$dir"
+    : >> "$dir.output"
+    for step in "$@"; do
+        status=$(sed -n 's/^status=//p' "$dir.output")
+        built=""
+        [ "$status" != clean ] || built=pass
+        sha=$(git -C "$FORKS/upstream" rev-parse "$version")
+        sed -E -e "s/[$][{][{] needs\.versions\.outputs\.latest_sha \}\}/$sha/" \
+            -e "s/[$][{][{] needs\.versions\.outputs\.latest_tag \}\}/$version/" \
+            -e "s/[$][{][{] steps\.apply\.outputs\.status \}\}/$status/" \
+            -e "s/[$][{][{] steps\.build\.outputs\.status \}\}/$built/" \
+            -e 's/[$][{][{][^}]*\}\}//g' "$file" > "$dir.yml"
+        GITHUB_WORKSPACE=$dir with_forks run_step "$dir.yml" "$step" "$dir" >> "$dir.log" || return 1
+    done
+}
+# `markdown FILE text|code` prints what a Markdown reader takes for text, or for code: a line of three
+# backticks or more opens a code block, and the next line of as many or more, and nothing else, ends it.
+markdown() {
+    awk -v want="$2" '
+        { line = $0; sub(/^ ? ? ?/, "", line); run = match(line, /^`+/) ? RLENGTH : 0 }
+        open && run >= open && line ~ /^`+ *$/ { open = 0; next }
+        !open && run >= 3 { open = run; next }
+        (open > 0) == (want == "code")
+        END { if (open) print "a code block is left open" }' "$1"
+}
+
+# `patch_faults FILE` prints what the sync FILE does otherwise than this, in two runs. In the first each
+# patch merges, two of them beside a change near ours, and the PR speaks of all. The second starts from
+# what the first has committed, in clones of its own, as on a runner: the pin has moved, and the patches
+# still name the files of the version before it, whose pin is in the history that the job checks out. Two
+# of them do not apply. The PR names these alone, each with its outcome, its files and its reject output,
+# which stands in a file of its own as well. A body step that has nothing to name them with fails, and so
+# does an apply step without the route.
+PPOCR_BUMP="Bump submodule (sparse + shallow at the new commit) + re-vendor sources"
+WAKEWORD_BUMP="Bump submodule + re-vendor sources"
+patch_faults() {
+    local run body rejects paths module=wakeword dir=$WAKEWORD bump=$WAKEWORD_BUMP apply="Apply local patches"
+    case "$1" in *ppocr*) module=ppocr-sdk dir=$PPOCR bump=$PPOCR_BUMP apply="Re-apply our patches" ;; esac
+    run=$(mktemp -d "$FORKS/run.XXXXXX")
+    sync_steps "$1" v1.1.0 "$run/first" "$bump" "$apply" "Prepare PR body" \
+        || { echo "the first sync fails: $(tail -1 "$run/first.log")"; return; }
+    body=$run/first.temp/pr-body.md
+    grep -qx status=clean "$run/first.output" || echo "a change near ours does not merge"
+    grep -qF "${dir%%/src/*}/patches/" "$body" && ! grep -qE '[0-9]{4}-' "$body" \
+        || echo "the PR of a clean apply speaks of one patch, or of none"
+    # The clone that the PP-OCR sync makes holds the files of its checkout and those that are read out of
+    # it. So it lacks the six of the other fork, and it had no merge base before that was read.
+    [ "$module" = wakeword ] || [ "$(git -C "$run/first/vendor/paddleocr-upstream" rev-list --objects \
+        --missing=print HEAD:wakeword | grep -c '^?')" -eq 6 ] || echo "the clone holds more than its checkout"
+
+    [ "$(job "$1" build | grep -c '^ *fetch-depth: 0$')" -eq 1 ] || echo "the job checks out no older pin"
+    read -ra paths <<< "$(sync_paths "$(basename "$1" .yml)")"
+    with_forks git -C "$run/first" add -- "${paths[@]}"
+    with_forks git -C "$run/first" -c user.email=t@t -c user.name=t commit -qm synced
+    with_forks git clone -q "file://$run/first" "$run/next"
+    with_forks git -C "$run/next" submodule --quiet update --init vendor/openwakeword-android-kt
+    sync_steps "$1" v1.2.0 "$run/next" "$bump" "$apply" "Prepare PR body" \
+        || { echo "the next sync fails: $(tail -1 "$run/next.log")"; return; }
+    body=$run/next.temp/pr-body.md
+    rejects=$run/next.temp/patch-rejects
+    grep -qx status=conflict "$run/next.output" || echo "a collision is no conflict to the steps that follow"
+    [ "$(cd "$rejects" 2> /dev/null && printf '%s ' *.rej)" = "0002-two.patch.rej 0004-five.patch.rej " ] \
+        || echo "the reject files are not those of the two patches"
+    [ "$(markdown "$body" text | sed -n '/Manual merge/,$p' | grep .)" = "\
+**⚠️ Manual merge needed** — 2 of the 4 patches under \`${dir%%/src/*}/patches/\` did not apply cleanly. Everything else is merged.
+\`0002-two.patch\`: conflict. These files have conflict markers (\"ours\" is upstream, \"theirs\" is the patch):
+- \`$dir/two\`
+\`0004-five.patch\`: failed. git applies a patch whole or not at all, so all of its files lack our change:
+- \`$dir/five\`
+- \`$dir/six\`
+After resolving, regenerate the patches with \`./scripts/vox patches regen $module\`." ] \
+        || echo "the PR says: $(markdown "$body" text | sed -n '/Manual merge/,$p' | tr '\n' ' ')"
+    [ "$(markdown "$body" code)" = "$(cat "$rejects"/*.rej 2> /dev/null)" ] \
+        && [ "$(grep -cE '^[ +]{2}(<<<<<<< ours|THEIRS|OURS|>>>>>>> theirs)$' "$body")" -eq 4 ] \
+        && grep -q "^error: $dir/five: " "$body" || echo "the PR does not quote what was rejected"
+    # Of the refused patch git says that six was patched, which is not so in the tree.
+    [ "$(grep -c "^Applied patch to '$dir/t" "$body")" -eq 2 ] && ! grep -q "^Applied patch to '$dir/six" "$body" \
+        || echo "the PR quotes git on a file that it has not patched, or not on one that it has"
+
+    rm -f "$rejects/section.md" "$run/first/scripts/apply_vendored_patches.sh"
+    ! run_step "$run/next.yml" "Prepare PR body" "$run/next" > /dev/null \
+        || echo "a PR asks for a manual merge and names no patch"
+    ! run_step "$run/first.yml" "$apply" "$run/first" > /dev/null \
+        && [ "$(grep -c '^status=' "$run/first.output")" -eq 1 ] || echo "the sync goes on without the route"
+}
+forks_fixture > "$FORKS/log" 2>&1; rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "no throwaway forks: the apply of their patches is untested" "$(tail -1 "$FORKS/log")"
+else
+    for name in sync-ppocr-sdk sync-openwakeword; do
+        none_of "$name: the PR names each patch that did not apply, its files and its reject output, and no other" \
+            "$name: the PR does not name the patches that did not apply, with their files and reject output" \
+            "$(patch_faults ".github/workflows/$name.yml")"
+    done
+
+    # GitHub refuses a body of more than 65,536 characters. With three patches in a conflict that is
+    # longer the quotes take half of that, an equal share for each of the three, and the PR says after
+    # how many lines they are cut. That of five ends above the line of backticks: it would fit, and two
+    # fences longer than it would not. The log has every line. No line ends its code block: an
+    # annotation outside of one mentions a user.
+    sync_steps .github/workflows/sync-openwakeword.yml v1.3.0 "$FORKS/v1.3.0" \
+        "$WAKEWORD_BUMP" "Apply local patches" "Prepare PR body"
+    body=$FORKS/v1.3.0.temp/pr-body.md
+    size=$(wc -c < "$body" | tr -d ' ')
+    text=$(markdown "$body" text)
+    cat "$FORKS"/v1.3.0.temp/patch-rejects/*.rej > "$FORKS/rejected" 2> /dev/null
+    lines="$(markdown "$body" code | grep -c '') of $(grep -c '' "$FORKS/rejected")"
+    if [ "$(grep -oE '[0-9]{4}-[a-z]+\.patch|^Cut' <<< "$text" | paste -s -d ' ' -)" \
+            = "0002-two.patch Cut 0003-four.patch Cut 0004-five.patch Cut" ] \
+            && [ "$(awk '/^Cut/ { cut += $3; all += $5 } END { print cut " of " all }' <<< "$text")" = "$lines" ] \
+            && [ "$size" -gt 23000 ] && [ "$size" -lt 28000 ] && [[ "$text" != *@* ]] \
+            && [ "$(grep -c 'of upstream$' "$FORKS/rejected")" -eq 10000 ] \
+            && sed -n 's/^   | //p' "$FORKS/v1.3.0.log" | cmp -s - "$FORKS/rejected"; then
+        ok "a PR quotes the start of what is too long for it, and the log has the whole of it"
+    else
+        bad "a PR quotes more than its share, or outside its code blocks, or the log lacks a part" \
+            "$size bytes and lines $lines in the PR, outside the code: $(head -c 400 <<< "$text" | tr '\n' ' ')"
+    fi
+
+    # The route by itself. $FORKS/VERSION is a copy of repo as the bump of the openWakeWord sync leaves
+    # it, and `tree VERSION` makes a copy of it, $FORKS/tree. `route ARGUMENT...` runs the route there,
+    # with its stdout in out and its status in rc. `verdicts` prints the name and the outcome of each
+    # patch in that report, with the files below it. `state` sums up the tree and the index there, and
+    # the folder of the rejects. `pins COMMIT...` makes the first the pin in the commit of the patches
+    # and each other the pin in a commit after it, the second of which changes the mode of 0001-one. An
+    # empty one is no pin.
+    tree() { rm -rf "$FORKS/tree"; cp -R "$FORKS/$1" "$FORKS/tree"; }
+    route() { out=$(with_forks "$FORKS/tree/scripts/vox" patches apply "$@" 2> "$FORKS/err"); rc=$?; }
+    verdicts() {
+        sed -nE -e 's/^.* ([0-9]{4}-[a-z]+\.patch: [a-z]+).*/\1/p' \
+            -e "s|^   ($WAKEWORD/[a-z]+)$|\1|p" <<< "$out" | paste -s -d ' ' -
+    }
+    state() {
+        (cd "$FORKS/tree" && git status --porcelain && git ls-files -s && git diff) | cksum
+        (cd "$FORKS/rejects" && cksum ./*)
+    }
+    pins() {
+        local commit number=0 amend=--amend
+        for commit in "$@"; do
+            git -C "$FORKS/tree" update-index --force-remove vendor/openwakeword-android-kt
+            [ -z "$commit" ] || git -C "$FORKS/tree" update-index --add \
+                --cacheinfo "160000,$commit,vendor/openwakeword-android-kt"
+            number=$((number + 1))
+            [ "$number" -ne 2 ] || git -C "$FORKS/tree" update-index --chmod=+x core/wakeword/patches/0001-one.patch
+            with_forks git -C "$FORKS/tree" -c user.email=t@t -c user.name=t \
+                commit -q --allow-empty ${amend:+"$amend"} -m pin
+            amend=""
+        done
+    }
+    for version in v1.1.0 v1.2.0; do
+        sync_steps .github/workflows/sync-openwakeword.yml "$version" "$FORKS/$version" "$WAKEWORD_BUMP"
+    done
+
+    # The folder of the rejects holds a file of a run before, and one that is none of the route's.
+    mkdir "$FORKS/rejects"
+    touch "$FORKS/rejects/0001-one.patch.rej" "$FORKS/rejects/notes"
+    tree v1.2.0
+    route wakeword --rejects "$FORKS/rejects"
+    collided="exit $rc, $(cd "$FORKS/rejects" && echo *), $(verdicts)"
+
+    # Where a patch cannot be judged none is applied, the reason is given, and all is as it was, the
+    # reject files of the run before included. The first state is what that run has left. In the last
+    # three no commit has a pin, or neither pin has the merge base of one patch: its index line names an
+    # object that is nowhere, by a short id or by one of full length, which git takes for one that is
+    # there.
+    unjudged=""
+    for what in "an unmerged file" "no module" "a second module" "an unknown option" "no folder" \
+            "no patches" "no upstream checked out" "no pin" "another merge base" "an absent merge base"; do
+        [ "$what" = "an unmerged file" ] || tree v1.1.0
+        arguments=(wakeword --rejects "$FORKS/rejects")
+        patches=core/wakeword/patches
+        case "$what" in
+            "an unmerged file") says=$WAKEWORD/two ;;
+            "no module") arguments=(--rejects "$FORKS/rejects") says="No fork is named ''" ;;
+            "a second module") arguments+=(ppocr-sdk) says="One module at a time" ;;
+            "an unknown option") arguments+=(--reject) says="Unknown option: --reject" ;;
+            "no folder") arguments=(wakeword --rejects) says="--rejects needs a folder" ;;
+            "no patches") rm "$FORKS/tree/$patches"/*; says="No patches found under $patches/" ;;
+            "no upstream checked out")
+                rm "$FORKS/tree/vendor/openwakeword-android-kt/.git"
+                says="git submodule update --init vendor/openwakeword-android-kt" ;;
+            "no pin") pins ""; says="no commit of vendor/openwakeword-android-kt" ;;
+            "another merge base")
+                sed 's/^index [0-9a-f]*/index 1234567/' "$FORKS/repo/$patches/0002-two.patch" \
+                    > "$FORKS/tree/$patches/0002-two.patch"
+                says=0002-two.patch ;;
+            "an absent merge base")
+                sed "s/^index [0-9a-f]*/index $(printf '%040d' 4)/" "$FORKS/repo/$patches/0004-five.patch" \
+                    > "$FORKS/tree/$patches/0004-five.patch"
+                says=0004-five.patch ;;
+        esac
+        before=$(state)
+        route "${arguments[@]}"
+        [ "$rc" -eq 1 ] && [ -z "$(verdicts)" ] && [ "$(state)" = "$before" ] \
+            && grep -qF -- "$says" - "$FORKS/err" <<< "$out" \
+            || unjudged="$unjudged$what: exit $rc, reported: $(verdicts)"$'\n'
+    done
+    none_of "vox patches apply ends with 1 and leaves all as it was where it cannot judge every patch" \
+        "vox patches apply gives a verdict, or changes a file, where it cannot judge every patch" "$unjudged"
+
+    clean="0001-one.patch: clean 0002-two.patch: clean 0003-four.patch: clean 0004-five.patch: clean"
+    tree v1.1.0
+    route wakeword --rejects "$FORKS/rejects"
+    if [ "$collided" = "exit 3, 0002-two.patch.rej 0004-five.patch.rej notes section.md, 0001-one.patch: clean\
+ 0002-two.patch: conflict $WAKEWORD/two 0003-four.patch: clean 0004-five.patch: failed $WAKEWORD/five\
+ $WAKEWORD/six" ] && [ "exit $rc, $(cd "$FORKS/rejects" && echo *), $(verdicts)" = "exit 0, notes, $clean" ]; then
+        ok "vox patches apply reports each patch, and leaves the reject files of its own run alone"
+    else
+        bad "vox patches apply reports otherwise, or leaves other reject files than its own" \
+            "after a collision: $collided; after a clean run: exit $rc, $(cd "$FORKS/rejects" && echo *)"
+    fi
+
+    # A merge base is read out of the commit that HEAD pins, or else out of the one that was pinned when
+    # the patch, and not another one, was committed last. The one of the two that has it is on no branch
+    # here, so the submodule lacks it. It is fetched, once: into a whole clone with the history behind
+    # it, into a shallow one without. The pin of the index is neither: a re-vendor by hand can have
+    # staged the new version.
+    aside=$(git -C "$FORKS/upstream" -c user.email=t@t -c user.name=t \
+        commit-tree -m aside -p v1.0.0 "v1.0.0^{tree}")
+    bumped=$(git -C "$FORKS/upstream" rev-parse v1.1.0)
+    submodule=vendor/openwakeword-android-kt
+    fetched=""
+    for clone in "whole 2" "shallow 1"; do
+        tree v1.1.0
+        if [ "${clone% *}" = whole ]; then
+            pins "$bumped" "$bumped" "$aside"
+            git -C "$FORKS/tree" add "$submodule"
+        else
+            pins "$aside" "$bumped"
+            rm -rf "$FORKS/tree/$submodule"
+            with_forks git clone -q --depth 1 --branch v1.1.0 \
+                https://github.com/Re-MENTIA/openwakeword-android-kt.git "$FORKS/tree/$submodule" 2> /dev/null
+        fi
+        rm -f "$FORKS/trace"
+        GIT_TRACE="$FORKS/trace" route wakeword
+        seen="exit $rc, $(verdicts), $(grep -c 'built-in: git fetch --quiet' "$FORKS/trace") fetch"
+        seen="$seen, commits: $(git -C "$FORKS/tree/$submodule" rev-list --count "$aside" 2> /dev/null)"
+        [ "$seen" = "exit 0, $clean, 1 fetch, commits: ${clone#* }" ] || fetched="$fetched$clone: $seen"$'\n'
+    done
+    none_of "a merge base comes from the pin of HEAD or that of the patch, and an absent pin is fetched once" \
+        "a merge base is not taken from the two pins, or an absent pin is not fetched once" "$fetched"
+
+    # A caller in a repository of its own gets them there, out of the repository that has the pin.
+    out=$(
+        git init -q "$FORKS/apart" && cd "$FORKS/apart" && mkdir -p "$WAKEWORD" || exit 1
+        cp "$FORKS/v1.1.0/$WAKEWORD"/* "$WAKEWORD"
+        with_forks vox_patch_merge_bases wakeword ../v1.1.0 ../v1.1.0/core/wakeword/patches/*.patch || exit 1
+        vox_patch_apply_3way ../v1.1.0/core/wakeword/patches/0002-two.patch 2> /dev/null
+    )
+    if [ "$out" = clean ]; then
+        ok "the merge bases of a fork's patches go into the repository that asks for them"
+    else
+        bad "the merge bases of a fork's patches do not go into the repository that asks for them" "${out:-no answer}"
+    fi
 fi
 
 log_blue "── the issue chooser's links ───────────────────────────────"

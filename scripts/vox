@@ -38,7 +38,9 @@ Usage: ./scripts/vox <flow> [command] [args...]
 
   patches verify [module]      Assert a vendored fork is exactly upstream + its patches/
   patches regen <module>       Regenerate a fork's patches from its current source
+  patches apply <module>       Apply a fork's patches to its re-vendored source, with a report
                                  modules: ppocr-sdk wakeword
+                                 --rejects <dir>  also write there what did not apply
 
   release package              Build Commander's APK as published (stripped + signed)
   release sbom <app>           CycloneDX SBOM, including the vendored native sources
@@ -119,7 +121,8 @@ case "$FLOW" in
                     *) die "patches regen needs a module: ppocr-sdk | wakeword" ;;
                 esac
                 ;;
-            *) die "patches needs a command: verify | regen" ;;
+            apply) exec bash scripts/apply_vendored_patches.sh "$@" ;;
+            *) die "patches needs a command: verify | regen | apply" ;;
         esac
         ;;
 

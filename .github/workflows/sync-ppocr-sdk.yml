@@ -124,39 +124,21 @@ jobs:
           cp -r vendor/paddleocr-upstream/deploy/ppocr-android/ppocr-sdk/src/main/java/com/paddle/* \
                 vendor/ppocr-sdk/src/main/java/com/paddle/
 
-      # Every patch in the folder, in name order — the folder is the list. Naming one patch here
-      # meant 0002 would have had to be remembered twice, and the way that failure shows up is a
-      # re-vendor that silently drops an adaptation and reports thirteen compile errors with no
-      # mention of the patch that was never applied.
+      # Every patch of the fork's patches/ folder, in name order, is merged three-way: a change of
+      # upstream's near one of ours leaves both in place, and a collision leaves conflict markers, which
+      # a person can resolve in the PR. The route ends with 3 when a patch is not clean. Any other failure
+      # ends the sync there. A patch can have been cut against an older pin than this one, which the route
+      # looks up in the history of this repository, so the checkout above fetches the whole of it.
       - name: Re-apply our patches
         id: apply
         run: |
-          # Three-way, so an upstream release that moves lines near an adaptation merges instead of
-          # refusing. A refusal here is silent damage: the re-vendored file stays pristine and the
-          # adaptation is simply gone. A real collision arrives as conflict markers, which a person
-          # can resolve in the PR.
-          source scripts/lib/patches.sh
-          STATUS="clean"
-          for patch in vendor/ppocr-sdk/patches/*.patch; do
-            echo "--- $patch"
-            # The merge base for each hunk is the pristine upstream file the patch was cut against.
-            PRISTINE=()
-            while read -r rel; do
-              PRISTINE+=("vendor/paddleocr-upstream/deploy/ppocr-android/ppocr-sdk/${rel#vendor/ppocr-sdk/}")
-            done < <(vox_patch_files "$patch")
-
-            case "$(vox_patch_apply_3way "$patch" "${PRISTINE[@]}")" in
-              clean)    echo "    applied" ;;
-              conflict) echo "    applied with conflicts in:"
-                        vox_patch_conflicts "$patch" | sed 's/^/      /'
-                        # One conflict decides the whole step: a tree with markers in it is not
-                        # something to hand to a build and describe as clean.
-                        STATUS="conflict" ;;
-              *)        echo "    could not be applied at all"
-                        STATUS="conflict" ;;
-            esac
-          done
-          echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+          RC=0
+          ./scripts/vox patches apply ppocr-sdk --rejects "$RUNNER_TEMP/patch-rejects" || RC=$?
+          case "$RC" in
+            0) echo "status=clean" >> "$GITHUB_OUTPUT" ;;
+            3) echo "status=conflict" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$RC" ;;
+          esac
 
       # A re-vendor is a wholesale copy of someone else's source tree, and the review it gets is a
       # human reading a diff of dozens of third-party files. Files upstream has *added* are what
@@ -245,19 +227,14 @@ jobs:
               echo ""
             fi
             if [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "pass" ]; then
-              echo "**✅ Patch applied automatically. Compiles.** All sources are re-vendored and the byte-loading patch (vendor/ppocr-sdk/patches/0001-load-models-from-bytes.patch) is already re-applied — nothing left to hand-merge. Please review the diff and approve."
+              echo "**✅ All local patches applied automatically. Compiles.** All sources are re-vendored and every patch under vendor/ppocr-sdk/patches/ is already re-applied — nothing left to hand-merge. Please review the diff and approve."
             elif [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "fail" ]; then
               echo "**⚠️ Patch applied textually, but the build failed** — something else in this release broke compatibility. Log tail:"
               echo '```'
               tail -c 8000 /tmp/build.log 2>/dev/null || echo "(log unavailable)"
               echo '```'
             else
-              echo "**⚠️ Manual merge needed** — the byte-loading patch no longer applies cleanly (upstream changed the same lines in one of the 4 patched files). All other files are already re-vendored. Reject details:"
-              echo '```'
-              cat /tmp/apply-reject.txt 2>/dev/null || echo "(reject details unavailable)"
-              echo '```'
-              echo ""
-              echo "After resolving, regenerate the patch file with \`./scripts/vox patches regen ppocr-sdk\`."
+              cat "$RUNNER_TEMP/patch-rejects/section.md"
             fi
           } > "$RUNNER_TEMP/pr-body.md"
 

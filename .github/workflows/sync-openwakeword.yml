@@ -112,33 +112,21 @@ jobs:
           cp -r vendor/openwakeword-android-kt/wakeword/src/main/kotlin/com/rementia/* \
                 core/wakeword/src/main/kotlin/com/rementia/
 
+      # Every patch of the fork's patches/ folder, in name order, is merged three-way: a change of
+      # upstream's near one of ours leaves both in place, and a collision leaves conflict markers, which
+      # a person can resolve in the PR. The route ends with 3 when a patch is not clean. Any other failure
+      # ends the sync there. A patch can have been cut against an older pin than this one, which the route
+      # looks up in the history of this repository, so the checkout above fetches the whole of it.
       - name: Apply local patches
         id: apply
         run: |
-          # Three-way, so an upstream release that moves lines near an adaptation merges instead of
-          # refusing. A refusal here is silent damage: the re-vendored file stays pristine and the
-          # adaptation is simply gone. A real collision arrives as conflict markers, which a person
-          # can resolve in the PR.
-          source scripts/lib/patches.sh
-          STATUS="clean"
-          for PATCH_FILE in core/wakeword/patches/*.patch; do
-            NAME="$(basename "$PATCH_FILE")"
-            # The merge base for each hunk is the pristine upstream file the patch was cut against.
-            PRISTINE=()
-            while read -r rel; do
-              PRISTINE+=("vendor/openwakeword-android-kt/wakeword/${rel#core/wakeword/}")
-            done < <(vox_patch_files "$PATCH_FILE")
-
-            case "$(vox_patch_apply_3way "$PATCH_FILE" "${PRISTINE[@]}")" in
-              clean)    echo "✅ $NAME applied" ;;
-              conflict) echo "⚠️ $NAME applied with conflicts in:"
-                        vox_patch_conflicts "$PATCH_FILE" | sed 's/^/     /'
-                        STATUS="conflict" ;;
-              *)        echo "❌ $NAME could not be applied at all"
-                        STATUS="conflict" ;;
-            esac
-          done
-          echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+          RC=0
+          ./scripts/vox patches apply wakeword --rejects "$RUNNER_TEMP/patch-rejects" || RC=$?
+          case "$RC" in
+            0) echo "status=clean" >> "$GITHUB_OUTPUT" ;;
+            3) echo "status=conflict" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$RC" ;;
+          esac
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -190,14 +178,7 @@ jobs:
               tail -c 8000 /tmp/build.log 2>/dev/null || echo "(log unavailable)"
               echo '```'
             else
-              echo "**⚠️ Manual merge needed** — one or more local patches no longer apply cleanly (upstream changed the same lines). All other files/patches are already re-vendored/re-applied independently. Reject details:"
-              echo '```'
-              for f in /tmp/apply-reject-*.txt; do
-                [ -s "$f" ] && { echo "--- $(basename "$f")"; cat "$f"; }
-              done
-              echo '```'
-              echo ""
-              echo "After resolving, regenerate the patch file(s) with \`./scripts/vox patches regen wakeword\`."
+              cat "$RUNNER_TEMP/patch-rejects/section.md"
             fi
           } > "$RUNNER_TEMP/pr-body.md"
 

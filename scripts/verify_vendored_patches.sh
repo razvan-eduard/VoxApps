@@ -14,25 +14,22 @@ set -e
 # deliberate, capture it: write the diff as a new patches/000N-<name>.patch, then run the module's
 # regen script (regen_ppocr_sdk_patch.sh / regen_openwakeword_patch.sh) to normalise and verify it.
 #
-# Usage: verify_vendored_patches.sh [module ...]   (default: every module below)
+# Usage: verify_vendored_patches.sh [module ...]   (default: every fork in VOX_FORKS)
 # Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/patches.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/patches.sh"
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-# name : vendored dir : pristine upstream dir : subdirectory to compare
-MODULES=(
-    "ppocr-sdk:vendor/ppocr-sdk:vendor/paddleocr-upstream/deploy/ppocr-android/ppocr-sdk:src/main"
-    "wakeword:core/wakeword:vendor/openwakeword-android-kt/wakeword:src/main"
-)
-
 WANTED=("$@")
 FAILED=0
 
-for ENTRY in "${MODULES[@]}"; do
-    IFS=':' read -r NAME PATCHED_DIR PRISTINE_DIR SUBDIR <<< "$ENTRY"
+for ENTRY in "${VOX_FORKS[@]}"; do
+    IFS=':' read -r NAME PATCHED_DIR SUBMODULE SUBTREE SUBDIR <<< "$ENTRY"
+    PRISTINE_DIR="$SUBMODULE/$SUBTREE"
 
     if [ ${#WANTED[@]} -gt 0 ]; then
         SKIP=true
