@@ -868,12 +868,96 @@ else
     rm -f "$LIVE_COPY"
 fi
 
+log_blue "── the releases share one workflow ─────────────────────────"
+# The file of a release holds its triggers and one job, a call of reusable-release.yml, where the steps
+# stand. What the release of an app does follows from the two, so the cases on a release read it in
+# $RELEASES, which holds each release-<app>.yml as `release_of FILE` prints it: the name of FILE, then
+# the jobs of the reusable workflow, with what FILE passes, or else the default, in place of each
+# `${{ inputs.NAME }}`. Nothing is printed for a FILE that does not call the reusable workflow: it has
+# no steps. A copy of the reusable workflow as FILE is read as the release of Notes gets it.
+#
+# A step stays when each part of its `if:`, split at &&, is an input that is true, an input that is not
+# empty where it is compared with '', or a question the run answers: $IF_PUBLISHED, or a value of github or
+# steps compared with a text. A step with any other condition is left out. What release_of cannot read is
+# printed behind `unread in the steps:` or `unread in the call:`: such a condition, one that stands
+# elsewhere than on the `if:` line of a step, and an input that is not passed as `NAME: VALUE`.
+#
+# `uncommented FILE` prints a workflow without its comments, so a line that is commented out counts
+# neither for a check nor against it.
+RELEASE_WF=.github/workflows/reusable-release.yml
+IF_PUBLISHED="(github.event_name != 'workflow_dispatch' || inputs.publish)"
+uncommented() { sed -E 's/(^|[[:space:]])#.*$//' "$1"; }
+release_of() {
+    local caller=$1 called=$RELEASE_WF
+    case "$1" in *reusable-release.yml) caller=.github/workflows/release-notes.yml called=$1 ;; esac
+    { uncommented "$caller"; echo ---; uncommented "$called"; } | awk -v published="$IF_PUBLISHED" '
+        function value(name,    text) {
+            text = (name in given) ? given[name] : preset[name]
+            return text ~ /^(\047\047|"")$/ ? "" : text
+        }
+        function filled(text,    out) {
+            while (match(text, /[$][{][{] inputs[.][a-z-]+ [}][}]/)) {
+                out = out substr(text, 1, RSTART - 1) value(substr(text, RSTART + 11, RLENGTH - 14))
+                text = substr(text, RSTART + RLENGTH)
+            }
+            return out text
+        }
+        function unread(text) {
+            sub(/^ +/, "", text)
+            faults = faults "unread in the " (reusable ? "steps" : "call") ": " text "\n"
+            off = 1
+        }
+        function end_step() { if (!off) printf "%s", step; step = off = "" }
+        { sub(/ +$/, "") }
+        /^---$/ { if (!called) exit; print title; reusable = 1; next }
+        /^      - / { end_step() }
+        /(^|[-{, "\047])if["\047]? *:/ && !(reusable && /^        if: /) { unread($0) }
+        !reusable {
+            if (/^name: /) title = $0
+            if ($0 == "    uses: ./.github/workflows/reusable-release.yml") called = 1
+            if (/^    [^ ]/) block = $1
+            if (block == "with:" && /^      [^ ]/) {
+                if (match($0, /^      [a-z-]+: /)) given[substr($0, 7, RLENGTH - 8)] = substr($0, RLENGTH + 1)
+                else unread($0)
+            }
+            next
+        }
+        /^jobs:/ { jobs = 1 }
+        !jobs {
+            if (/^      [^ ]/) name = substr($1, 1, length($1) - 1)
+            if ($1 == "default:") preset[name] = $2
+            next
+        }
+        /^        if: / {
+            for (i = split(substr($0, 13), part, " && "); i > 0; i--) {
+                if (part[i] == published || part[i] ~ /^(github|steps)[.][a-z_.]+ [!=]= \047[^\047]*\047$/) continue
+                if (part[i] ~ /^inputs[.][a-z-]+$/) want = "^true$"
+                else if (part[i] ~ /^inputs[.][a-z-]+ != \047\047$/) want = "."
+                else { unread($0); break }
+                sub(/ .*/, "", part[i])
+                if (value(substr(part[i], 8)) !~ want) off = 1
+            }
+        }
+        { step = step filled($0) "\n" }
+        END { end_step(); if (called) printf "%s", faults }'
+}
+scratch RELEASES
+for wf in .github/workflows/release-*.yml; do
+    release_of "$wf" > "$RELEASES/$(basename "$wf")"
+done
+without=$(find "$RELEASES" -type f -empty -exec basename {} \; | sort | tr '\n' ' ')
+if [ -z "$without" ]; then
+    ok "every release workflow calls the reusable one and has its steps"
+else
+    bad "a release workflow does not call the reusable one, so it has no steps" "$without"
+fi
+
 log_blue "── the published Whisper runtime ───────────────────────────"
 #
 # AGP excludes the Whisper libraries from every release build and the app downloads them from a
 # release published by hand, so the pin can move without the runtime moving with it. The gate that
 # notices is only useful while the release job still runs it.
-if grep -q "check whisper-published" .github/workflows/release-commander.yml; then
+if grep -q "check whisper-published" "$RELEASES/release-commander.yml"; then
     ok "the release gates on the published Whisper runtime matching the pin"
 else
     bad "release-commander.yml no longer checks the published Whisper runtime"
@@ -930,7 +1014,7 @@ log_blue "── the published llama runtime ───────────�
 # Same shape as the Whisper gate above: AGP excludes libllama.so from every release build and the
 # app downloads it from a per-commit release published by hand, so the pin can move without the
 # runtime moving with it.
-if grep -q "check llama-published" .github/workflows/release-commander.yml; then
+if grep -q "check llama-published" "$RELEASES/release-commander.yml"; then
     ok "the release gates on the published llama runtime matching the pin"
 else
     bad "release-commander.yml no longer checks the published llama runtime"
@@ -1048,7 +1132,7 @@ release_pairing() {
     local step
     step=$(awk '/^ *- name: / { on = /- name: Native libraries satisfy each other$/; body = 0 }
                 on && body
-                /^ *run: \|$/ { body = 1 }' .github/workflows/release-commander.yml \
+                /^ *run: \|$/ { body = 1 }' "$RELEASES/release-commander.yml" \
         | sed "s/\${{ steps\.dlc\.outputs\.mode }}/$1/")
     out=$(cd "$PAIRING/release" \
         && env -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT HOME="$PAIRING" bash -c "$step" 2>&1); rc=$?
@@ -1083,8 +1167,7 @@ log_blue "── the syncs and releases check out what they build ────�
 # submodules of a submodule. The order is checked in the syncs, for two steps that read a submodule:
 # the checkout of its newest tag and the openWakeWord version check.
 #
-# `uncommented FILE` prints a workflow without its comments, so a line that is commented out counts
-# neither for a check nor against it. `run_block FILE N` prints the script of its N-th `run: |`.
+# `run_block FILE N` prints the script of the N-th `run: |` of a workflow, without its comments.
 #
 # `submodule_calls FILE` prints what a workflow does with submodules, one call a line, in the order of
 # the file, behind a line `job NAME` for each job, whose checkout is its own. It joins a command that a
@@ -1098,7 +1181,6 @@ log_blue "── the syncs and releases check out what they build ────�
 #     tags DIR            a fetch of the tags of the repository at DIR
 #     newest DIR          a checkout there of the newest upstream tag
 #     check NAME          a run of `vox check NAME`
-uncommented() { sed -E 's/(^|[[:space:]])#.*$//' "$1"; }
 run_block() {
     uncommented "$1" | awk -v want="$2" '
         n == want && /[^ ]/ { match($0, /[^ ]/); if (RSTART <= base) exit; print }
@@ -1198,6 +1280,7 @@ init_faults() {
             echo "$name has no entry in workflow_inits"
             continue
         fi
+        [ -s "$wf" ] || echo "$name has no steps"
         calls=$(submodule_calls "$wf" | awk '$1 == "job" { job = $2 } $1 == "init" { print job, $2 }')
         while read -r job; do
             want=$(sed -n "s/^$job //p" <<< "$entry")
@@ -1232,7 +1315,7 @@ order_faults() {
 }
 # The setup action takes the licence input under one name, and only warns about an input it does not
 # define. LICENCE_WORKFLOWS lists the workflows that use the action.
-LICENCE_WORKFLOWS=(.github/workflows/sync-*.yml .github/workflows/release-*.yml
+LICENCE_WORKFLOWS=(.github/workflows/sync-*.yml "$RELEASE_WF"
     .github/workflows/ci.yml .github/workflows/instrumented-tests.yml)
 licence_faults() {
     local wf text
@@ -1252,9 +1335,9 @@ licence_faults() {
 # own, where a call that fails stops the step. A call is the end of its line, so that nothing after it
 # hides that it failed. A job runs `sdkmanager --licenses` in one step at most, the one with the call.
 # The key of the OpenCV cache names the NDK, which decides what it holds. NDK_WORKFLOWS lists the
-# workflows that install an NDK.
-NDK_WORKFLOWS=(.github/workflows/ci.yml .github/workflows/instrumented-tests.yml
-    .github/workflows/release-commander.yml .github/workflows/release-vision.yml
+# workflows that install an NDK. The reusable release does so for a caller that asks for it, which the
+# releases of Commander and Vision have to do.
+NDK_WORKFLOWS=(.github/workflows/ci.yml .github/workflows/instrumented-tests.yml "$RELEASE_WF"
     .github/workflows/sync-llama.yml .github/workflows/sync-opencv.yml
     .github/workflows/sync-ppocr-sdk.yml .github/workflows/sync-whisper.yml)
 ndk_faults() {
@@ -1322,8 +1405,8 @@ none_of() {
     if [ -z "$3" ]; then ok "$1"; else bad "$2" "$(printf '%s' "$3" | tr '\n' ';')"; fi
 }
 none_of "no sync or release fetches submodules recursively" "a workflow fetches submodules recursively" \
-    "$(recursion_faults .github/workflows/sync-*.yml .github/workflows/release-*.yml)"
-for wf in .github/workflows/sync-*.yml .github/workflows/release-*.yml; do
+    "$(recursion_faults .github/workflows/sync-*.yml "$RELEASES"/release-*.yml)"
+for wf in .github/workflows/sync-*.yml "$RELEASES"/release-*.yml; do
     name=$(basename "$wf" .yml)
     inits=$(workflow_inits "$name" | paste -s -d , -)
     none_of "$name: inits what it has to and no other: ${inits:-no submodule}" \
@@ -1348,7 +1431,7 @@ none_of "NDK_WORKFLOWS lists the workflows that install an NDK and no other" \
     "NDK_WORKFLOWS differs from the workflows that install an NDK" \
     "$(LC_ALL=C comm -3 <(printf '%s\n' "${NDK_WORKFLOWS[@]}" | LC_ALL=C sort) \
         <(grep -lE '^[^#]*ndk;' "${every_workflow[@]}" | LC_ALL=C sort))"
-for wf in "${NDK_WORKFLOWS[@]}"; do
+for wf in "${NDK_WORKFLOWS[@]}" "$RELEASES"/release-{commander,vision}.yml; do
     name=$(basename "$wf" .yml)
     none_of "$name: takes the NDK pin from its vox route, and accepts the SDK licences beside it or not at all" \
         "$name: does not take the NDK pin from its vox route, with the SDK licences accepted beside it" \
@@ -1360,11 +1443,12 @@ none_of ".gitmodules lists the submodules of the tree, each named by its path" \
 
 # Each check has to find a fault planted in a scratch copy of a real file. `finds CHECK FILE FAULT
 # SAYS SED-ARGUMENT...` makes the copy with sed and wants a line that holds SAYS. FILE is a workflow
-# by its name, which has no dot, or another file by its path.
+# by its name, which has no dot, or another file by its path. The name of a release stands for its
+# file in $RELEASES, which has the steps.
 scratch COPIES
 finds() {
     local check=$1 file=$2 real=".github/workflows/$2.yml" copy fault=$3 says=$4 faults
-    case "$file" in *.*) real=$file ;; esac
+    case "$file" in *.*) real=$file ;; release-*) real="$RELEASES/$file.yml" ;; esac
     copy="$COPIES/$(basename "$real")"
     shift 4
     sed -E "$@" "$real" > "$copy"
@@ -1404,7 +1488,7 @@ finds init_faults release-vision "a git submodule init apart from its update" \
     -e 's|run: chmod .*|run: git submodule init vendor/makeacopy-upstream; git submodule update vendor/makeacopy-upstream|'
 finds init_faults release-commander "an init of an upstream that only the SBOM names" \
     "inits: vendor/OpenCL-Headers vendor/openwakeword-android-kt vox-commander/src/main/cpp/whisper.cpp - " \
-    -e 's|^ *vendor/OpenCL-Headers$|& vendor/openwakeword-android-kt|'
+    -e 's|vendor/OpenCL-Headers$|& vendor/openwakeword-android-kt|'
 finds init_faults release-notes "an init of a submodule the job does not build" "inits: vendor/opencv " \
     -e 's|run: chmod .*|run: git submodule update --init vendor/opencv|'
 for name in whisper llama; do
@@ -1427,7 +1511,7 @@ finds licence_faults sync-ppocr-sdk "the licence input under its old name" "name
     -e 's/accept-android-sdk-licenses/accept-android-licenses/'
 finds licence_faults sync-opencv "a commented-out licence input" "does not pass accept-android-sdk-licenses" \
     -e 's/accept-android-sdk-licenses/# &/'
-for name in instrumented-tests ci release-notes; do
+for name in instrumented-tests ci reusable-release; do
     finds licence_faults "$name" "the licence input under its old name" "names accept-android-licenses" \
         -e 's/accept-android-sdk-licenses/accept-android-licenses/'
 done
@@ -1435,7 +1519,7 @@ finds inline_pin_faults sync-llama "an inline parse of the NDK pin" "parses the 
     -e 's|[.]/scripts/vox native ndk-pin|grep -m1 "ndk = " gradle/libs.versions.toml|'
 finds inline_pin_faults sync-whisper "an inline parse that names the file first" "parses the NDK pin inline" \
     -e 's#[.]/scripts/vox native ndk-pin#cat gradle/libs.versions.toml | grep "ndk = "#'
-finds inline_pin_faults release-notes "an inline parse where no NDK is installed" "parses the NDK pin inline" \
+finds inline_pin_faults sync-vosk "an inline parse where no NDK is installed" "parses the NDK pin inline" \
     -e 's|run: chmod .*|run: grep -m1 "^ndk = " catalogue|'
 finds ndk_faults ci "a commented-out call of the NDK route" "does not call the route" \
     -e 's|run: [.]/scripts/vox native ndk-pin|# &|'
@@ -1910,21 +1994,78 @@ none_of "with blank issues on, a contact link may name no form" \
         -e 's|/issues/new.*|/issues/new|' "$CHOOSER"))"
 
 log_blue "── the release workflows do the same things ────────────────"
-# Six workflows publish with the same stakes, and each gate exists only in the file it was pasted
-# into. A gate present in five of six is invisible from inside any one of them: the sixth simply
-# publishes green without it. Parity is asserted per file, with the missing pieces named, and the
-# loop counts its files so a renamed glob cannot quietly assert nothing.
-RELEASE_WF_COUNT=0
-for wf in .github/workflows/release-*.yml; do
-    name=$(basename "$wf" .yml)
-    RELEASE_WF_COUNT=$((RELEASE_WF_COUNT + 1))
-    missing=""
+# A release starts on its own app's tag and build file, and hands that app to the reusable workflow, with
+# the name its files begin with and both keystore secrets by name. An app with a DLC mode hands over
+# `default` for a push, which has no value for the mode. The grants for the tag, the release and the
+# provenance stand with the call, since a called workflow cannot raise what the calling job grants. The
+# reusable workflow sets none itself, and no concurrency group: the run that calls it holds the group of
+# its app. Its steps in PUBLISHING ask for a run that publishes: a push, or a dispatch that is told to.
+#
+# `release_faults FILE...` prints what of the above does not hold, for a release or for the reusable
+# workflow, and what release_of cannot read in it.
+PUBLISHING=("Refuse to move a published tag" "Point the tag at this commit"
+    "Delete existing release for a fresh publish date" "Attest build provenance" "Create GitHub Release")
+release_faults() {
+    local wf name app text line says
+    for wf in "$@"; do
+        name=$(basename "$wf" .yml)
+        app=${name#release-}
+        text=$(uncommented "$wf")
+        if [ "$name" = "$(basename "$RELEASE_WF" .yml)" ]; then
+            release_of "$wf" | sed -n "s/^unread in the steps: /$name has a condition that release_of cannot read: /p"
+            [ "$(awk '/^    [^ ]/ { block = $1 } block == "secrets:" && /^      [^ ]/ { name = $1 }
+                    block == "secrets:" && $1 == "required:" { print name, $2 }' <<< "$text")" = "\
+RELEASE_KEYSTORE_BASE64: true
+RELEASE_KEYSTORE_PASSWORD: true" ] || echo "$name does not require the two keystore secrets"
+            ! grep -qE '^ *(permissions|concurrency):' <<< "$text" \
+                || echo "$name sets permissions or a concurrency group, which are its caller's"
+            for line in "${PUBLISHING[@]}"; do
+                grep -qxF "        if: steps.check_bump.outputs.changed != 'false' && $IF_PUBLISHED" \
+                    <<< "$(step "$wf" "$line")" || echo "$name does not ask for a run that publishes: $line"
+            done
+            continue
+        fi
+        release_of "$wf" | sed -n "s/^unread in the call: /$name has a line that release_of cannot read: /p"
+        [ "$(awk '/^jobs:/ { f = 1; next } f && /^  [^ ]/ { print $1 }' <<< "$text")" = release: ] \
+            || echo "$name has another job than the call"
+        grep -q "^      - '$app-v" <<< "$text" || echo "$name does not start on a tag of its app"
+        grep -qx "      artifact: Vox$(tr '[:lower:]' '[:upper:]' <<< "${app:0:1}")${app:1}" <<< "$text" \
+            || echo "$name does not name its files after its app"
+        [[ "$app" != commander && "$app" != vision ]] \
+            || grep -qxF "      dlc-mode: \${{ inputs.dlc_mode || 'default' }}" <<< "$text" \
+            || echo "$name does not hand over a DLC mode for a push"
+        while IFS='|' read -r line says; do
+            grep -qxF -- "${line//APP/$app}" <<< "$text" || echo "$name $says"
+        done <<'EOF'
+      - 'vox-APP/build.gradle.kts'|does not start on a push of its app's build file
+      contents: write|does not grant what its tag and its release need
+      id-token: write|does not grant the identity that signs the provenance
+      attestations: write|does not grant what records the provenance
+    uses: ./.github/workflows/reusable-release.yml|does not call the reusable release
+      app: APP|releases another app than its own
+      publish: ${{ inputs.publish == true }}|does not hand over whether a dispatch publishes
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}|does not hand over the keystore
+      RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}|does not hand over the keystore password
+EOF
+    done
+}
+
+# Six apps are published with the same stakes, and an input of the call can turn a gate off for one of
+# them: five releases have it, and the sixth simply publishes green without it. Parity is asserted per
+# release, with the missing pieces named, and the loop counts the releases so a renamed glob cannot
+# quietly assert nothing.
+#
+# `missing_gates FILE` prints the gates that are not among the steps release_of gives for FILE.
+missing_gates() {
+    local name wf=$COPIES/gates missing=""
+    name=$(basename "$1" .yml)
+    release_of "$1" > "$wf"
     grep -q 'apksigner" verify' "$wf" || missing="$missing apksigner-verify"
     grep -q 'prerelease:' "$wf" || missing="$missing prerelease-flag"
     grep -q 'check pairing' "$wf" || missing="$missing native-pairing"
     grep -q 'release sbom' "$wf" || missing="$missing sbom"
     grep -q 'attest-build-provenance' "$wf" || missing="$missing attestation"
-    # Vision is the one exemption, and it has to say so where the gate would have been. The gate
+    # Vision is the one exemption, and it has to say so beside the input that turns the gate off. The gate
     # boots an x86_64 image and reaches arm64-v8a libraries through translation; vision is the only
     # app carrying OpenCV, and OpenCV does not survive that — the process dies about a second after
     # launch while the same APK runs on real arm64. No hosted runner can boot a real arm64 AVD
@@ -1933,7 +2074,7 @@ for wf in .github/workflows/release-*.yml; do
     # so the absence must be argued in the file.
     if [ "$name" = "release-vision" ]; then
         grep -q 'check smoke' "$wf" && missing="$missing unexpected-smoke-gate"
-        grep -q 'No smoke test here' "$wf" || missing="$missing unexplained-smoke-exemption"
+        grep -q 'No smoke test here' "$1" || missing="$missing unexplained-smoke-exemption"
     else
         grep -q 'check smoke' "$wf" || missing="$missing smoke-gate"
     fi
@@ -1941,6 +2082,15 @@ for wf in .github/workflows/release-*.yml; do
     if grep -E 'gradlew.*[tT]est' "$wf" | grep -qE '\|\| (echo|true)'; then
         missing="$missing softened-tests"
     fi
+    echo "$missing"
+}
+RELEASE_WF_COUNT=0
+for wf in .github/workflows/release-*.yml; do
+    name=$(basename "$wf" .yml)
+    RELEASE_WF_COUNT=$((RELEASE_WF_COUNT + 1))
+    none_of "$name: calls the reusable release for its app, with the grants and the secrets it needs" \
+        "$name: does not call the reusable release as it has to" "$(release_faults "$wf")"
+    missing=$(missing_gates "$wf")
     if [ -z "$missing" ]; then
         ok "$name: every release gate present"
     else
@@ -1952,12 +2102,60 @@ if [ "$RELEASE_WF_COUNT" -eq 6 ]; then
 else
     bad "the parity loop saw $RELEASE_WF_COUNT release workflows, expected 6"
 fi
+none_of "the reusable release requires both keystore secrets, publishes from no dispatch unasked, and leaves its grants to the caller" \
+    "the reusable release does not take a call as a release makes it" "$(release_faults "$RELEASE_WF")"
+
+finds release_faults .github/workflows/release-expenses.yml "a call without the keystore password" \
+    "does not hand over the keystore password" -e '/^      RELEASE_KEYSTORE_PASSWORD: /d'
+finds release_faults .github/workflows/release-notes.yml "a hand-over of every secret" \
+    "does not hand over the keystore" -e 's/^    secrets:$/& inherit/' -e '/^      RELEASE_KEYSTORE_/d'
+finds release_faults .github/workflows/release-hub.yml "a job that may not sign" "the identity that signs" \
+    -e 's/id-token: write/id-token: read/'
+finds release_faults .github/workflows/release-calendar.yml "a job that may not record what it signs" \
+    "what records the provenance" -e '/attestations: write/d'
+finds release_faults .github/workflows/release-commander.yml "the app of another release" \
+    "another app than its own" -e 's/app: commander/app: vision/'
+finds release_faults .github/workflows/release-commander.yml "a file name in another case" \
+    "not name its files after its app" -e 's/artifact: .*/artifact: Voxcommander/'
+finds release_faults .github/workflows/release-vision.yml "a DLC mode that is empty on a push" "a DLC mode for a push" \
+    -e "s/ \|\| 'default'//"
+finds release_faults .github/workflows/release-hub.yml "an input whose name is quoted" "cannot read" \
+    -e '/^      app: /{p;s/app: .*/"smoke-test": false/;}'
+finds release_faults .github/workflows/release-vision.yml "a job beside the call" "another job than the call" \
+    -e '/^  release:$/{p;s/release/planted/;}'
+finds release_faults reusable-release "a keystore secret that a call may leave out" "require the two keystore secrets" \
+    -e '/^    secrets:/,$ s/required: true/required: false/'
+finds release_faults reusable-release "permissions of its own" "are its caller's" \
+    -e 's/^    runs-on: .*/    permissions: read-all/'
+finds release_faults reusable-release "a condition on the job" "cannot read" \
+    -e 's/^    runs-on: .*/    if: inputs.smoke-test/'
+finds release_faults reusable-release "a condition of another form on a step that is no gate" "cannot read" \
+    -e '/name: Run unit tests/,/ if: /s/ if: .*/ if: contains(inputs.app, 1)/'
+for line in "${PUBLISHING[@]}"; do
+    finds release_faults reusable-release "a dropped condition of '$line'" "a run that publishes: $line" \
+        -e "/name: $line$/,/ if: /s/ && \(github.*//"
+    finds release_faults reusable-release "an inverted condition of '$line'" "a run that publishes: $line" \
+        -e "/name: $line$/,/ if: /s/\(github.event_name !=/(github.event_name ==/"
+done
+
+for off in false "false  # planted" False "\${{ false }}"; do
+    finds missing_gates .github/workflows/release-hub.yml "a smoke test turned off by '$off'" "smoke-gate" \
+        -e "/^      app: /{p;s/app: .*/smoke-test: $off/;}"
+done
+finds missing_gates .github/workflows/release-vision.yml "a smoke test turned off for no stated reason" \
+    "unexplained-smoke-exemption" -e '/No smoke test here/d'
+built="steps.check_bump.outputs.changed != 'false'"
+for asks in "$built \&\& inputs.upload-artifact" "$built \&\& inputs.upload-artifact == true" \
+        "$built \&\& inputs.dlc-mode == 'full'" "\${{ $built \&\& inputs.upload-artifact }}" ">-"; do
+    finds missing_gates reusable-release "a gate with the condition ${asks//\\/}" "native-pairing" \
+        -e "/name: Native libraries satisfy/,/ if: /s/ if: .*/ if: $asks/"
+done
 
 # The emulator action runs each line of its `script:` input as a separate `sh -c` — a multi-line
 # script there is N independent commands, so an `if` block is a syntax error and a line
 # continuation a stray argument, discovered only when the workflow actually runs. Logic belongs
 # in scripts/; the action's input names one command.
-for wf in .github/workflows/*.yml; do
+for wf in .github/workflows/*.yml "$RELEASES"/*.yml; do
     grep -q 'android-emulator-runner' "$wf" || continue
     name=$(basename "$wf" .yml)
     if grep -qE '^[[:space:]]*script:[[:space:]]*[|>]' "$wf"; then
@@ -1971,7 +2169,10 @@ done
 # from the version it was compiled with. The guard that refuses to repoint one must exist in every
 # release workflow, or a build at an unbumped version silently replaces the assets behind every
 # installed APK's download URL.
-guarded=$(grep -l 'Refuse to move a published tag' .github/workflows/release-*.yml | wc -l | tr -d ' ')
+#
+# `releases_with PATTERN` prints the number of releases with a line that matches PATTERN.
+releases_with() { grep -l "$1" "$RELEASES"/release-*.yml 2>/dev/null | wc -l | tr -d ' '; }
+guarded=$(releases_with 'Refuse to move a published tag')
 if [ "$guarded" -eq 6 ]; then
     ok "every release workflow refuses to move a published tag"
 else
@@ -2093,7 +2294,7 @@ UNMATCHED=""
 while IFS= read -r wfname; do
     [ -n "$wfname" ] || continue
     TRIGGER_COUNT=$((TRIGGER_COUNT + 1))
-    hits=$(grep -l "^name: $wfname\$" .github/workflows/release-*.yml 2>/dev/null | wc -l | tr -d ' ')
+    hits=$(releases_with "^name: $wfname\$")
     [ "$hits" -eq 1 ] || UNMATCHED="$UNMATCHED '$wfname'"
 done <<< "$TRIGGERS"
 if [ -z "$UNMATCHED" ] && [ "$TRIGGER_COUNT" -eq "$RELEASE_WF_COUNT" ]; then
@@ -2150,7 +2351,7 @@ deploy_faults() {
         || echo "the runs that deploy do not wait for each other in one group that a stopped run stays out of"
 
     step=$(sed -nE 's/.*endswith\("([^"]+)"\).*/\1/p' <<< "$text")
-    for wf in .github/workflows/release-*.yml; do
+    for wf in "$RELEASES"/release-*.yml; do
         [ -n "$step" ] && [ "$(grep -A1 -E "^ +- name: .*$step$" "$wf" \
             | grep -cE "^ +(- name: |if: steps\.check_bump\.outputs\.changed != 'false'$)")" -eq 2 ] \
             || echo "$(basename "$wf") has no build step, skipped with check_bump, that ends in: ${step:-nothing}"
@@ -2188,6 +2389,24 @@ finds deploy_faults deploy-fdroid "a group per run" "do not wait for each other"
     -e "s/'deploy-fdroid-metadata'/github.run_id/"
 finds deploy_faults deploy-fdroid "a deploy that cancels the one in progress" "do not wait for each other" \
     -e 's/cancel-in-progress: false/cancel-in-progress: true/'
+
+# A release that calls nothing has no steps, whatever its own file says of it, so no check of the
+# releases may pass on one. `hollow_passes` makes such a release of Hub and prints each check that does.
+hollow_passes() {
+    local RELEASES=$COPIES/hollow hub=$COPIES/release-hub.yml
+    mkdir "$RELEASES"
+    cp "$1"/release-*.yml "$RELEASES"
+    sed '/^    uses: /d' .github/workflows/release-hub.yml > "$hub"
+    release_of "$hub" > "$RELEASES/release-hub.yml"
+    [ -n "$(release_faults "$hub")" ] || echo "the call"
+    [ -n "$(missing_gates "$hub")" ] || echo "the gates"
+    [ "$(releases_with 'Refuse to move a published tag')" -eq 5 ] || echo "the republish guard"
+    [ "$(releases_with '^name: Build Vox Hub Release APK$')" -eq 0 ] || echo "the F-Droid triggers"
+    [[ "$(deploy_faults "$DEPLOY")" == *"release-hub.yml has no build step"* ]] || echo "the build step"
+    [ -n "$(init_faults "$RELEASES/release-hub.yml")" ] || echo "the submodules"
+}
+none_of "a release that calls nothing passes no check of the releases" \
+    "a release that calls nothing passes a check of the releases" "$(hollow_passes "$RELEASES")"
 
 log_blue "── writer and reader agree on the library lists ────────────"
 # Each list exists in more than one place: what the build excludes, what the app loads, what the
@@ -2264,19 +2483,20 @@ fi
 # reads the asset: each name is the one build-logic gives.
 dlc_name() { sed -nE "s/.*$1\"([^\"]+)\".*/\1/p" "build-logic/src/main/kotlin/$2"; }
 dlc_name_faults() {
-    local task folder asset app wf text
+    local task folder asset app text
     task=$(dlc_name 'register<StageDlcLibs>\(' voxapps.dlc-libs.gradle.kts)
     folder=$(dlc_name 'stagingDir\.set\(.*dir\(' voxapps.dlc-libs.gradle.kts)
     asset=$(dlc_name 'File\(assets, ' StageDlcLibs.kt)
     [ -n "$task" ] && [ -n "$folder" ] && [ -n "$asset" ] \
         || echo "not found in build-logic: task [$task], folder [$folder], asset [$asset]"
+    grep -qwF -- "$task" "$RELEASE_WF" || echo "the reusable release does not name the task $task"
     for app in commander vision; do
-        wf=.github/workflows/release-$app.yml
-        grep -qwF -- "$task" "$wf" || echo "release-$app does not name the task $task"
-        text=$(uncommented "$wf")
+        text=$(cat "$RELEASES/release-$app.yml")
+        [[ "$text" == *"id: dlc"* ]] || echo "release-$app hands over no DLC mode"
         [[ "$text" == *"--with-libs vox-$app/build/$folder"[\ \"]* ]] \
             || echo "release-$app does not check the libraries in build/$folder"
-        [[ "$text" == *"'vox-$app/build/$folder/*.so'"* ]] || echo "release-$app does not upload build/$folder"
+        [[ "$text" == *"format('vox-{0}/build/$folder/*.so', inputs.app)"* ]] \
+            || echo "release-$app does not upload build/$folder"
         [[ "$text" == *"\"assets/$asset\""* ]] || echo "release-$app does not look for assets/$asset"
     done
     grep -qF "DIGEST_ASSET = \"$asset\"" core/nativelibs/src/main/java/com/voxapps/nativelibs/NativeLibs.kt \
@@ -2824,9 +3044,9 @@ pin_path_faults() { grep -HnE 'build_pin' "$@" | grep -vE '^[^:]*:[0-9]+:[[:spac
 none_of "Commander's build file and the workflows call no pin script by path" \
     "a pin script is called by path, not through its vox route" \
     "$(pin_path_faults vox-commander/build.gradle.kts .github/workflows/*)"
-finds pin_path_faults release-commander "a pin script called by its path" "whisper_build_pin.sh" \
+finds pin_path_faults reusable-release "a pin script called by its path" "whisper_build_pin.sh" \
     -e 's|[.]/scripts/vox native whisper-pin|./scripts/whisper_build_pin.sh|'
-finds pin_path_faults release-commander "a pin script called through bash" "whisper_build_pin.sh" \
+finds pin_path_faults reusable-release "a pin script called through bash" "whisper_build_pin.sh" \
     -e 's|[.]/scripts/vox native whisper-pin|bash scripts/whisper_build_pin.sh|'
 for engine in whisper llama; do
     finds pin_path_faults vox-commander/build.gradle.kts "the $engine pin script resolved from the root directory" \
@@ -4690,8 +4910,8 @@ else
         bad "the actionlint configuration filters more than the two empty choice options" "$fault"
     fi
 
-    # The same question of a copy in which one of the two workflows ends with a step whose `run:` is
-    # an empty string, which the configuration filters too. The answer has to be that one finding
+    # The same question of a copy in which one of the two workflows ends with a job whose step runs an
+    # empty string, which the configuration filters too. The answer has to be that one finding
     # more, and no other fault: a copy that actionlint does not lint has none filtered at all.
     SCOPE="$LINT/scope"
     want=".github/workflows/release-vision.yml: 2 findings filtered, expected 1; "
@@ -4699,7 +4919,8 @@ else
     if ! copy_tree "$SCOPE"; then
         bad "no throwaway repository for a second empty string: what the configuration filters is untested"
     else
-        printf "      - run: ''\n" >> "$SCOPE/.github/workflows/release-vision.yml"
+        printf "  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ''\n" \
+            >> "$SCOPE/.github/workflows/release-vision.yml"
         fault=$(filtered_fault "$SCOPE")
         if [ "$fault" = "$want" ]; then
             ok "a second empty string that the configuration filters is reported"

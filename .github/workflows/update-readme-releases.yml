@@ -5,7 +5,7 @@ name: Update README Release Links
 # that go stale the moment any app's version bumps or a new release lands.
 #
 # workflow_run, not release: published: every release-*.yml creates its GitHub Release with the
-# default GITHUB_TOKEN (see their "Create release" steps) — and GitHub explicitly does not let an
+# default GITHUB_TOKEN (see reusable-release.yml) — and GitHub explicitly does not let an
 # event triggered by GITHUB_TOKEN cascade into starting *another* workflow run (the same
 # anti-recursion rule that also stops a token-triggered PR event from starting a workflow run). A
 # plain `on: release: published` here would simply never fire. `workflow_run` is GitHub's

@@ -34,200 +34,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  release:
     permissions:
       contents: write
       # Provenance is signed with a short-lived OIDC identity and recorded in GitHub's
       # transparency log; neither is possible without these two.
       id-token: write
       attestations: write
-
-    steps:
-      - name: Checkout (without submodules — vendor/opencv fetched explicitly below)
-        uses: actions/checkout@v7
-        with:
-          submodules: false
-          # Shallow on purpose — see release-commander.yml for why depth 1.
-          fetch-depth: 1
-
+    uses: ./.github/workflows/reusable-release.yml
+    with:
+      app: vision
+      artifact: VoxVision
+      publish: ${{ inputs.publish == true }}
+      dlc-mode: ${{ inputs.dlc_mode || 'default' }}
       # The one submodule this job reads: :vendor:ppocr-sdk's preBuild compiles OpenCV from it. The
       # PaddleOCR and MakeACopy upstreams stay out: the app compiles the sources that
       # vendor/ppocr-sdk and vendor/docquad-sdk hold, and the SBOM takes the commit of each upstream
       # it names from the tree.
-      - name: Checkout the vendor/opencv submodule
-        run: git submodule update --init --depth 1 vendor/opencv
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: true
-
-      # This step did not exist, and its absence is why the OpenCV that shipped was not the OpenCV
-      # that was tested: with nothing installed, scripts/lib/common.sh took whichever NDK the runner
-      # happened to carry (27.3), while ci.yml and the Commander release both build with the pinned
-      # one. Native output from one NDK is not interchangeable with another's, so the same commit
-      # produced different libraries depending on where it was built.
-      - name: Install the pinned NDK and CMake
-        run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          NDK_VERSION=$(./scripts/vox native ndk-pin)
-          sdkmanager --install "ndk;${NDK_VERSION}" "cmake;3.22.1"
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Determine version tag
-        id: version
-        uses: ./.github/actions/compute-release-tag
-        with:
-          app-prefix: vision
-
-      - name: Detect versionCode bump (skip build if this version was already released)
-        id: check_bump
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # Checks whether a GitHub Release already exists for this exact version, instead of
-          # diffing versionCode against git's HEAD~1 — the old approach silently broke whenever
-          # a push landed more than one commit at once (HEAD~1 then lands *inside* the same
-          # push, already showing the bumped value, so prev==curr and the build gets skipped
-          # even though this version has never been released).
-          TAG="${{ steps.version.outputs.tag }}"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "$TAG already released — skipping build"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "$TAG not yet released — building"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Run unit tests
-        if: steps.check_bump.outputs.changed != 'false'
-        run: ./gradlew :vox-vision:testDebugUnitTest --no-daemon
-
-      - name: Decode signing keystore
-        if: steps.check_bump.outputs.changed != 'false'
-        run: echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
-
-      # The mode is declared once, in gradle.properties, and read here. It used to be declared here
-      # too, because Gradle and a shell packaging script each needed it and a mismatch shipped an APK
-      # missing libraries nothing would fetch. That script is gone — Gradle packages both modes now —
-      # so the only thing this workflow still needs the mode for is deciding whether to attach the
-      # .so release assets. Needing to know it is not a reason to declare it again.
-      - name: Resolve DLC mode
-        id: dlc
-        run: |
-          MODE="${{ github.event.inputs.dlc_mode }}"
-          if [ -z "$MODE" ]; then
-            MODE=$(grep -E '^voxDlc=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
-          fi
-          case "$MODE" in
-            minimal|full) ;;
-            *) echo "::error::voxDlc must be 'minimal' or 'full', got '$MODE'"; exit 1 ;;
-          esac
-          echo "Building in '$MODE' mode"
-          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-
-      - name: Build release APK and AAB
-        if: steps.check_bump.outputs.changed != 'false'
-        env:
-          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
-        run: |
-          ./gradlew :vox-vision:assembleRelease -PvoxDlc=${{ steps.dlc.outputs.mode }} --no-daemon
-          ./gradlew :vox-vision:bundleRelease -PvoxDlc=${{ steps.dlc.outputs.mode }} --no-daemon
-
-      - name: Rename APK and AAB with tag
-        if: steps.check_bump.outputs.changed != 'false'
-        run: |
-          cp vox-vision/build/outputs/apk/release/vox-vision-release.apk \
-             VoxVision-${{ steps.version.outputs.tag }}.apk
-          cp vox-vision/build/outputs/bundle/release/vox-vision-release.aab \
-             VoxVision-${{ steps.version.outputs.tag }}.aab
-
-      # A signed APK is the one thing this workflow cannot be wrong about: an unsigned or
-      # wrongly-signed build installs over nothing and, for a signature-level IPC app, silently
-      # breaks first-party routing. Gradle only signs when it sees the keystore env vars, so assert
-      # rather than assume.
-      - name: Verify the APK is signed
-        if: steps.check_bump.outputs.changed != 'false'
-        run: |
-          # -L: on a runner the SDK path can be a tree of symlinks, and an unfollowed find
-          # matches nothing (see scripts/lib/common.sh).
-          BUILD_TOOLS="$(find -L "$ANDROID_HOME/build-tools" -maxdepth 1 -type d | sort -V | tail -1)"
-          "$BUILD_TOOLS/apksigner" verify --print-certs \
-            "VoxVision-${{ steps.version.outputs.tag }}.apk"
-
-      # The digests the app verifies its downloads against ride inside the APK as a generated
-      # asset. Nothing else fails when the wiring that stages them is lost — build, suite and
-      # release all stay green while every install downloads unverified — so the APK is opened
-      # and checked here.
-      - name: Verification assets are inside the APK
-        if: steps.check_bump.outputs.changed != 'false' && steps.dlc.outputs.mode == 'full'
-        run: |
-          set -euo pipefail
-          APK="VoxVision-${{ steps.version.outputs.tag }}.apk"
-          # A herestring, not `unzip | grep -q`: -q closes the pipe at the first match and pipefail
-          # then reports a found asset as missing — racily.
-          LISTING=$(unzip -l "$APK")
-          grep -qF "assets/dlc-libs.sha256" <<< "$LISTING" \
-            || { echo "::error::assets/dlc-libs.sha256 missing from $APK"; exit 1; }
-
-      - name: Deepen checkout for changelog
-        if: steps.check_bump.outputs.changed != 'false'
-        run: git fetch --prune --unshallow --tags origin
-
-      - name: Generate CHANGELOG.md
-        if: steps.check_bump.outputs.changed != 'false'
-        id: changelog
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          PREV_TAG=$(git tag -l "vision-v*" --sort=-v:refname | grep -v "$TAG" | head -n 1 || echo "")
-          if [ -n "$PREV_TAG" ]; then
-            RANGE="${PREV_TAG}..HEAD"
-          else
-            RANGE="HEAD"
-          fi
-          {
-            echo "# VoxVision ${TAG}"
-            echo ""
-            echo "## Changes"
-            echo ""
-            # Scoped to this app's own directory, and restricted to user-facing commit
-            # types (feat/fix/perf) — otherwise the changelog lists every other app's
-            # (and docs/chore/ci) commits too.
-            git log "${RANGE}" --pretty=format:"- %s (%h)" --no-merges -- vox-vision/ \
-              | grep -iE '^- (feat|fix|perf)(\(|!?:)' || echo "- Maintenance update"
-            echo ""
-            echo ""
-            echo "## Full Changelog"
-            echo ""
-            if [ -n "$PREV_TAG" ]; then
-              echo "https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
-            else
-              echo "https://github.com/${{ github.repository }}/commits/${TAG}"
-            fi
-          } > CHANGELOG.md
-
-      # In `full`, `assembleRelease` also runs collectDlcLibs (packaging depends on it via the
-      # generated digests asset), which stages the upload set into vox-vision/build/dlc-libs/ from
-      # the same selection whose digests went into the APK. Uploading from that staging directory —
-      # not from src/main/jniLibs — keeps the published assets, the app's download list and the
-      # recorded digests one selection. In `minimal` these libraries are inside the APK and
-      # publishing them as assets would add ~43MB to the release that nothing ever downloads.
-      # Publishing is for a push, not for a dispatch. `check_bump` only runs on a push to main, so
-      # its output is empty on a manual run — and an empty value is not 'false', which meant every
-      # "just build it and see" dispatch tagged the commit and cut a release at whatever version
-      # happened to be current, walking straight around the guard that exists to prevent exactly
-      # that. Building and testing still run: that is what a dispatch is for.
+      submodules: vendor/opencv
+      sdk-packages: cmake;3.22.1
       # No smoke test here, and it is not an omission.
       #
       # The gate the other five apps run boots an x86_64 Android image and executes their arm64-v8a
@@ -247,101 +72,7 @@ jobs:
       # on a configuration no user runs does not add safety — it withholds releases and teaches
       # people to override it. Vision's launch is proved on real hardware instead:
       #     ANDROID_SERIAL=<arm64 avd> ./gradlew :vox-vision:connectedDebugAndroidTest
-
-      # A published tag is an address installed APKs still resolve — the DLC downloader builds its
-      # URLs from the version it was compiled with. Moving such a tag to a different commit
-      # replaces the assets behind every one of those addresses in place. Republishing the same
-      # commit (a fresh publish date) is fine; anything else needs a version bump.
-      - name: Refuse to move a published tag
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
-          # The peeled ref (^{}) sorts after the plain one, so tail -1 resolves an annotated tag
-          # to its commit and leaves a lightweight tag as-is.
-          REMOTE_SHA=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
-          if [ -n "$REMOTE_SHA" ] && [ "$REMOTE_SHA" != "$(git rev-parse HEAD)" ]; then
-            if gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft \
-                 --jq 'select(.isDraft == false)' 2>/dev/null | grep -q .; then
-              echo "::error::$TAG is already published from $REMOTE_SHA — bump the version before releasing"
-              exit 1
-            fi
-          fi
-
-      - name: Point the tag at this commit
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          # GITHUB_TOKEN can never hold the `workflows` scope, and what that forbids is making a ref
-          # point at a tree whose .github/workflows content differs from the repository's own. It
-          # bites when a workflow edit lands while a release is building: the tag then moves to a
-          # commit whose workflow files are already stale. Going through the git/refs API was tried
-          # and is subject to the same rule — it only trades an error naming the offending file for
-          # a bare 403, so this is a push again. Tag the tip and nothing is stale.
-          git tag -f "$TAG"
-          git push origin "$TAG" --force
-
-      - name: Delete existing release for a fresh publish date
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          gh release delete "$TAG" --yes || true
-
-      # What went into the APK: every resolved dependency, plus the vendored sources this app
-      # compiles at build time, which appear in no Gradle configuration and would otherwise be
-      # missing. Generated before the attestation so it is signed alongside the artifacts.
-      - name: Generate SBOM
-        if: steps.check_bump.outputs.changed != 'false'
-        run: ./scripts/vox release sbom vision
-
-      # The last thing between a built APK and a published one. A library that cannot resolve its
-      # dependencies produces an APK that installs, runs, and fails the moment the feature using it
-      # is touched — which is how a broken wake word reached two releases.
-      - name: Native libraries satisfy each other
-        if: steps.check_bump.outputs.changed != 'false'
-        run: |
-          set -euo pipefail
-          # In `full` the DLC libraries are not in the APK — they are downloaded at first launch —
-          # so they are added to the set being checked. Without them the APK looks as though its
-          # JNI bridge has no runtime, which would make `full` checked less thoroughly than
-          # `minimal`, exactly backwards.
-          EXTRA=""
-          if [ "${{ steps.dlc.outputs.mode }}" = "full" ]; then
-            EXTRA="--with-libs vox-vision/build/dlc-libs"
-          fi
-          # shellcheck disable=SC2086
-          ./scripts/vox check pairing VoxVision-*.apk $EXTRA
-
-      # Ties these exact bytes to this commit, this workflow and this runner, signed. A downloader
-      # runs `gh attestation verify VoxVision-<tag>.apk --repo ${{ github.repository }}` and learns
-      # the APK came from this build — rather than trusting it because of where it was hosted. Same
-      # guard as publishing: an artifact nobody can download needs no provenance.
-      - name: Attest build provenance
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: |
-            VoxVision-*.apk
-            VoxVision-*.aab
-            VoxVision-sbom.json
-
-      - name: Create GitHub Release
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          files: |
-            VoxVision-*.apk
-            VoxVision-*.aab
-            VoxVision-sbom.json
-            CHANGELOG.md
-            ${{ steps.dlc.outputs.mode == 'full' && 'vox-vision/build/dlc-libs/*.so' || '' }}
-          body_path: CHANGELOG.md
-          draft: false
-          prerelease: ${{ steps.version.outputs.is_prerelease }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      smoke-test: false
+    secrets:
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
