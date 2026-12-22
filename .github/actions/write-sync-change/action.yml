@@ -1,0 +1,31 @@
+name: Write the change of a sync
+description: >
+  Stages what a sync commits and writes it to $RUNNER_TEMP/sync-change, which the sync uploads as the
+  artifact its tail (reusable-sync-tail.yml) commits, pushes and opens the PR from: the staged change
+  as change.patch, the tree it gives as tree, and the PR body as body.md. The sync has written the
+  body to $RUNNER_TEMP/pr-body.md.
+
+inputs:
+  paths:
+    description: The paths to commit, separated by spaces.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # A patch and not the files themselves: an artifact keeps neither a file's mode nor the commit of
+    # a submodule. git writes no tree while a file is unmerged, so a conflict outside the paths above,
+    # which staging them has not settled, stops the sync here.
+    - name: Write the change
+      shell: bash
+      env:
+        PATHS: ${{ inputs.paths }}
+      run: |
+        CHANGE="$RUNNER_TEMP/sync-change"
+        mkdir -p "$CHANGE"
+        cp "$RUNNER_TEMP/pr-body.md" "$CHANGE/body.md"
+        # shellcheck disable=SC2086
+        git add -- $PATHS
+        TREE=$(git write-tree)
+        echo "$TREE" > "$CHANGE/tree"
+        git diff-tree -p --binary HEAD "$TREE" > "$CHANGE/change.patch"

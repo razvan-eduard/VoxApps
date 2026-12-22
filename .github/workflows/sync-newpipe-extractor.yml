@@ -22,9 +22,9 @@ on:
         type: boolean
         default: false
 
+# Read access for every job but `propose`, which pushes the branch and has a grant of its own.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # A native build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
@@ -34,14 +34,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-and-open-pr:
+  versions:
     runs-on: ubuntu-latest
+    outputs:
+      has_update: ${{ steps.versions.outputs.has_update }}
+      current: ${{ steps.versions.outputs.current }}
+      latest: ${{ steps.versions.outputs.latest }}
+      branch: chore/sync-newpipe-extractor-${{ steps.versions.outputs.latest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # Persisted for the branch push, so it is pushed by whoever opens the PR below.
-          token: ${{ secrets.README_PUSH_TOKEN }}
           submodules: false
           fetch-depth: 0
 
@@ -55,52 +58,45 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/vox check newpipe-extractor --report >> "$GITHUB_OUTPUT"
 
-      # `--state all` on purpose: a declined bump stays declined — without this gate the cron
-      # re-proposes it every week, forever. `select(.)` filters the null jq emits for an empty
-      # list, which would otherwise render as a non-empty string and read as an existing PR.
-      - name: Check whether this target was already proposed
-        if: steps.versions.outputs.has_update == 'true'
-        id: dedup
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          BRANCH="chore/sync-newpipe-extractor-${{ steps.versions.outputs.latest }}"
-          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
-          if [ -n "$EXISTING" ] && [ "${{ inputs.force }}" = "true" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$EXISTING" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — nothing to do"
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          fi
+  dedup:
+    needs: versions
+    if: needs.versions.outputs.has_update == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+
+  build:
+    needs: [versions, dedup]
+    if: needs.dedup.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 0
 
       - name: Set up JDK 17
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
 
       - name: Bump version in libs.versions.toml
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: bump
         run: |
-          LATEST="${{ steps.versions.outputs.latest }}"
-          BRANCH="chore/sync-newpipe-extractor-$LATEST"
-          git checkout -b "$BRANCH"
+          LATEST="${{ needs.versions.outputs.latest }}"
           sed -i "s/^newpipeExtractor = \".*\"/newpipeExtractor = \"$LATEST\"/" gradle/libs.versions.toml
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
 
       - name: Grant execute permission for gradlew
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: chmod +x gradlew
 
       # -x autoCompileWhisper etc.: these preBuild-wired tasks are unrelated to what this workflow
@@ -109,36 +105,42 @@ jobs:
       # this workflow doesn't install (unlike release-commander.yml) — same exclusion
       # sync-openwakeword.yml already uses.
       - name: Compile + run unit tests
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: |
           ./gradlew :vox-commander:compileDebugKotlin :vox-commander:testDebugUnitTest \
                     -PvoxSkipNativePrep \
                     --no-daemon
 
-      - name: Commit and push
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
+      - name: Write the PR body
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add gradle/libs.versions.toml
-          git commit -m "chore: bump NewPipeExtractor to ${{ steps.versions.outputs.latest }}"
-          git push origin "${{ steps.bump.outputs.branch }}"
+          cat > "$RUNNER_TEMP/pr-body.md" <<'EOF'
+          New NewPipeExtractor version detected on JitPack/GitHub (dependabot does not reliably track this coordinate — see scripts/check_newpipe_extractor_version.sh).
 
-      - name: Open PR
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: pr
-        env:
-          # A PAT, not GITHUB_TOKEN — see sync-whisper.yml's "Open PR" for why a PR opened with
-          # GITHUB_TOKEN can never satisfy a required check.
-          GH_TOKEN: ${{ secrets.README_PUSH_TOKEN }}
-        run: |
-          URL=$(gh pr create \
-            --title "chore: bump NewPipeExtractor ${{ steps.versions.outputs.current }} -> ${{ steps.versions.outputs.latest }}" \
-            --body "New NewPipeExtractor version detected on JitPack/GitHub (dependabot does not reliably track this coordinate — see scripts/check_newpipe_extractor_version.sh).
+          Compiles and unit tests pass. That is a weaker claim than it looks for this dependency: NewPipeExtractor breaks when YouTube changes its page structure, which a compile cannot see. Worth a quick check of YouTube search/playback before merging.
+          EOF
 
-          Compiles and unit tests pass. That is a weaker claim than it looks for this dependency: NewPipeExtractor breaks when YouTube changes its page structure, which a compile cannot see. Worth a quick check of YouTube search/playback before merging." \
-            --base main \
-            --head "${{ steps.bump.outputs.branch }}")
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
+      - name: Write the change for the tail
+        uses: ./.github/actions/write-sync-change
+        with:
+          paths: gradle/libs.versions.toml
+
+      - name: Upload the change
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-change
+          path: ${{ runner.temp }}/sync-change
+          if-no-files-found: error
+
+  propose:
+    needs: [versions, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      propose: true
+      branch: ${{ needs.versions.outputs.branch }}
+      commit-message: "chore: bump NewPipeExtractor to ${{ needs.versions.outputs.latest }}"
+      title: "chore: bump NewPipeExtractor ${{ needs.versions.outputs.current }} -> ${{ needs.versions.outputs.latest }}"
+    secrets:
+      SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
 
 # Nothing merges itself here. The PR above is where this workflow stops.

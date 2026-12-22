@@ -1,0 +1,154 @@
+name: Sync tail
+
+# What the seven sync-*.yml have in common once a new upstream version is known. A sync calls this
+# workflow twice, since its own build stands between the two and a called workflow runs as a job, on a
+# runner of its own:
+#   - for the dedup, whose `proceed` output says whether the sync goes on to its build;
+#   - with `propose: true` after the build, for the commit, the push and the PR. The change and the
+#     PR body come as the artifact `sync-change`, which .github/actions/write-sync-change fills.
+#
+# One job serves both calls, and its steps ask which call it is. With a job for each, one of the two
+# would be skipped in every call, and GitHub skips each job that waits for a call with a skipped job in
+# it: the build would never run.
+#
+# The job declares no `permissions`: a called workflow keeps or lowers what the calling job grants and
+# never raises it, and the two calls need different ones. The calling job grants read access to
+# contents and pull requests for the dedup, and `contents: write` for the push.
+
+on:
+  workflow_call:
+    inputs:
+      propose:
+        description: Commit the change, push it and open its PR. Without it the call is the dedup.
+        type: boolean
+        default: false
+      branch:
+        description: The branch the change is proposed on, one for each upstream version.
+        type: string
+        required: true
+      force:
+        description: Proceed even if the branch has had a PR. A scheduled run has no value for its own input, so the caller passes `inputs.force == true`.
+        type: boolean
+        default: false
+      commit-message:
+        type: string
+        default: ''
+      title:
+        description: The title of the PR.
+        type: string
+        default: ''
+    secrets:
+      SYNC_PR_TOKEN:
+        description: 'A fine-grained token with "Pull requests: write" on this repository and nothing else. The call that opens the PR hands it over.'
+        required: false
+    outputs:
+      proceed:
+        description: "\"true\" when the sync goes on to its build, else \"false\"."
+        value: ${{ jobs.tail.outputs.proceed }}
+
+jobs:
+  tail:
+    runs-on: ubuntu-latest
+    outputs:
+      proceed: ${{ steps.dedup.outputs.proceed }}
+    steps:
+      # `--state all` on purpose: closing a sync PR without merging it declines that version, and the
+      # schedule has to respect that, or it proposes the same version again on every run. A dispatch
+      # with `force` proposes a declined version again.
+      #
+      # `select(.)` filters the null jq emits for an empty list, which would otherwise render as a
+      # non-empty string and read as an existing PR.
+      - name: Check whether this target was already proposed
+        if: ${{ !inputs.propose }}
+        id: dedup
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
+          if [ -n "$EXISTING" ] && [ "$FORCE" = "true" ]; then
+            echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$EXISTING" ]; then
+            echo "PR $EXISTING already exists for $BRANCH — nothing to do"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The commit the build job checked out, with the workflow's own token, which also pushes.
+      - name: Checkout
+        if: inputs.propose
+        uses: actions/checkout@v7
+
+      - name: Download the change
+        if: inputs.propose
+        uses: actions/download-artifact@v8
+        with:
+          name: sync-change
+          path: ${{ runner.temp }}/sync-change
+
+      # The patch goes into the index alone, which needs no checkout of a submodule. The tree it gives
+      # has to be the one the build job staged, so a change that lost something on the way, or that
+      # meets another commit than the build did, goes no further.
+      #
+      # The pin can already stand at the commit of the new version. Then there is nothing to commit, and
+      # no PR.
+      - name: Commit the change
+        if: inputs.propose
+        id: commit
+        env:
+          BRANCH: ${{ inputs.branch }}
+          MESSAGE: ${{ inputs.commit-message }}
+        run: |
+          CHANGE="$RUNNER_TEMP/sync-change"
+          TREE=$(cat "$CHANGE/tree")
+          if [ "$TREE" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+            echo "Nothing to commit — the tree already holds this change. Skipping the PR."
+            echo "committed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git apply --cached --whitespace=nowarn "$CHANGE/change.patch"
+          if [ "$(git write-tree)" != "$TREE" ]; then
+            echo "::error::The patch does not give the tree the build job staged. Nothing was pushed."
+            exit 1
+          fi
+          git commit --quiet -m "$MESSAGE"
+          echo "committed=true" >> "$GITHUB_OUTPUT"
+
+      # SYNC_PR_TOKEN, not GITHUB_TOKEN. GitHub never triggers a workflow from an event caused by
+      # GITHUB_TOKEN — the rule that stops a workflow opening a PR that starts a workflow that opens a
+      # PR. The cost is that a PR opened that way has its required checks *absent* rather than pending,
+      # and a merge is blocked on absent exactly as it is on failing, so the PR can never become
+      # mergeable. Opening it as an account makes CI run on it.
+      #
+      # The push takes the credentials the checkout left, those of the workflow's own token. A branch with
+      # no PR would block the push of the next run. So without SYNC_PR_TOKEN the step stops ahead of the
+      # push, and when the PR cannot be opened it deletes the branch again, as long as that stands at the
+      # commit pushed here. A push that is rejected ends the step, and the branch on origin stays.
+      - name: Push the branch and open the PR
+        if: steps.commit.outputs.committed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
+          BRANCH: ${{ inputs.branch }}
+          TITLE: ${{ inputs.title }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The repository secret SYNC_PR_TOKEN is not set, so no PR can be opened. Nothing was pushed."
+            exit 1
+          fi
+          git push origin "$BRANCH"
+          if ! gh pr create \
+            --title "$TITLE" \
+            --body-file "$RUNNER_TEMP/sync-change/body.md" \
+            --base main \
+            --head "$BRANCH"; then
+            echo "::error::The PR could not be opened, so its branch is deleted again."
+            git push --force-with-lease="$BRANCH:$(git rev-parse HEAD)" --delete origin "$BRANCH"
+            exit 1
+          fi

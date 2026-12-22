@@ -932,65 +932,6 @@ else
         "exit $rc, checked: ${given:-none}: $(printf '%s' "$out" | tail -1)"
 fi
 
-log_blue "── the sync workflows' dedup gate ──────────────────────────"
-#
-# `gh pr list --json ... -q '.[0] | "\(.number) \(.state)"'` renders an empty result as the literal
-# string "null null", which is not empty — so a `[ -n "$EXISTING" ]` test reads "no PR exists" as
-# "a PR exists" and the sync skips every single run. Nothing reports it: the job is green, every
-# step after the gate is `skipped`, and the only symptom is upstream updates that never arrive.
-# `select(.)` drops the null so an absent PR is an empty string.
-#
-# A workflow with no gate at all is not exempt — it re-proposes a declined bump every cron,
-# forever. Skipping it here would also mean losing the gate loses the test.
-SYNC_WF_COUNT=0
-for wf in .github/workflows/sync-*.yml; do
-    name=$(basename "$wf" .yml)
-    SYNC_WF_COUNT=$((SYNC_WF_COUNT + 1))
-    if ! grep -q 'gh pr list --head' "$wf"; then
-        bad "$name: no dedup gate at all — a declined bump is re-proposed every cron"
-        continue
-    fi
-    if grep -q "select(\.)" "$wf"; then
-        ok "$name: dedup distinguishes no-PR from a PR"
-    else
-        bad "$name: dedup interpolates .[0] without select(.) — an absent PR reads as 'null null'" \
-            "$(grep -n 'gh pr list --head' "$wf" | head -1)"
-    fi
-
-    # The gate has to stay overridable, or a target declined once can never be reconsidered.
-    if grep -q 'inputs.force' "$wf"; then
-        ok "$name: a declined target can be re-proposed with force"
-    else
-        bad "$name: dedup has no force override"
-    fi
-done
-
-# A PR opened with GITHUB_TOKEN never triggers a workflow, so its required checks are absent rather
-# than pending — and a merge blocks on absent exactly as it does on failing. The PR looks fine,
-# reports nothing failing, and cannot be merged. Reads may keep GITHUB_TOKEN; opening the PR cannot.
-#
-# Asserted on behaviour, not spelling: `${{ secrets.X || github.token }}` never contains the string
-# `secrets.GITHUB_TOKEN`, yet resolves to exactly that token when the secret is unset — so any
-# mention of github.token in the PR-opening env is a failure, and the PAT must be named.
-for wf in .github/workflows/sync-*.yml; do
-    name=$(basename "$wf" .yml)
-    token_line=$(awk '/GH_TOKEN/{t=$0} /gh pr create/{print t; exit}' "$wf")
-    if printf '%s' "$token_line" | grep -qE 'github\.token|GITHUB_TOKEN'; then
-        bad "$name: the PR-opening token can resolve to GITHUB_TOKEN — required checks would never run" \
-            "$token_line"
-    elif printf '%s' "$token_line" | grep -q 'README_PUSH_TOKEN'; then
-        ok "$name: opens its PR with the PAT, so CI runs on it"
-    else
-        bad "$name: no PR-opening token found" "$token_line"
-    fi
-done
-
-if [ "$SYNC_WF_COUNT" -eq 7 ]; then
-    ok "the dedup and token loops saw all 7 sync workflows"
-else
-    bad "the sync loops saw $SYNC_WF_COUNT workflows, expected 7 — coverage shrank silently"
-fi
-
 log_blue "── the syncs and releases check out what they build ────────"
 # A sync or a release inits the submodules its own job reads, each once, and no other: the clone of a
 # repository the job does not build can fail the run, and a recursive fetch goes on into the
@@ -998,13 +939,13 @@ log_blue "── the syncs and releases check out what they build ────�
 # the checkout of its newest tag and the openWakeWord version check.
 #
 # `uncommented FILE` prints a workflow without its comments, so a line that is commented out counts
-# neither for a check nor against it.
+# neither for a check nor against it. `run_block FILE N` prints the script of its N-th `run: |`.
 #
 # `submodule_calls FILE` prints what a workflow does with submodules, one call a line, in the order of
-# the file. It joins a command that a backslash continues, follows `cd` and `git -C` inside a `run:`
-# block, and reads a git call behind any other words, as in `until timeout 9 git ...`. It reads the
-# `submodules:` input of the checkout action on a line of its own or inside `with: { ... }`. DIR is a
-# path from the repository root:
+# the file, behind a line `job NAME` for each job, whose checkout is its own. It joins a command that a
+# backslash continues, follows `cd` and `git -C` inside a `run:` block, and reads a git call behind any
+# other words, as in `until timeout 9 git ...`. It reads the `submodules:` input of the checkout action
+# on a line of its own or inside `with: { ... }`. DIR is a path from the repository root:
 #     recursive           a fetch that goes into nested submodules, by the checkout action or by git
 #     init DIR [shallow]  an init of the submodule at DIR, by `submodule init` or an --init, or a clone
 #                         into DIR, `shallow` when that call has a --depth, which leaves out the tags;
@@ -1013,6 +954,11 @@ log_blue "── the syncs and releases check out what they build ────�
 #     newest DIR          a checkout there of the newest upstream tag
 #     check NAME          a run of `vox check NAME`
 uncommented() { sed -E 's/(^|[[:space:]])#.*$//' "$1"; }
+run_block() {
+    uncommented "$1" | awk -v want="$2" '
+        n == want && /[^ ]/ { match($0, /[^ ]/); if (RSTART <= base) exit; print }
+        /^ *run: \|$/ { n++; match($0, /[^ ]/); base = RSTART }'
+}
 submodule_calls() {
     uncommented "$1" | awk '
         function under(dir, path) {
@@ -1049,6 +995,8 @@ submodule_calls() {
             if (init && !k) print "init *" shallow
             if (init) for (i = 1; i <= k; i++) print "init " under(dir, args[i]) shallow
         }
+        /^jobs:/ { jobs = 1 }
+        jobs && /^  [^ ]/ { print "job " substr($1, 1, length($1) - 1) }
         /(^|[{,])[ \t]*submodules:/ {
             sub(/^.*submodules:[ \t]*/, "")
             gsub(/["\047]|[ \t,}].*$/, "")
@@ -1066,20 +1014,22 @@ submodule_calls() {
         }'
 }
 
-# `workflow_inits NAME` prints the submodules a workflow has to init, sorted, and fails for a workflow
-# that has no entry here: those its job reads, less llama.cpp in the Commander release, which leaves
-# the init of it to check_llama.sh. The whisper and llama syncs assemble Commander, which compiles
-# both engines. An SBOM names upstreams its job does not read: it takes their commits from the tree.
+# `workflow_inits NAME` prints the submodules a workflow has to init, a line `JOB SUBMODULE...` for each
+# job that has any, sorted, and fails for a workflow that has no entry here: those the job reads, less
+# llama.cpp in the Commander release, which leaves the init of it to check_llama.sh. The whisper and
+# llama syncs assemble Commander, which compiles both engines. The openWakeWord sync reads its submodule
+# in two jobs, the version check and the build. An SBOM names upstreams its job does not read: it takes
+# their commits from the tree.
 workflow_inits() {
     local cpp=vox-commander/src/main/cpp
     case "$1" in
-        sync-whisper|sync-llama) echo "vendor/OpenCL-Headers $cpp/llama.cpp $cpp/whisper.cpp" ;;
-        sync-openwakeword) echo "vendor/openwakeword-android-kt" ;;
-        sync-opencv) echo "vendor/opencv" ;;
-        sync-ppocr-sdk) echo "vendor/opencv vendor/paddleocr-upstream" ;;
+        sync-whisper|sync-llama) echo "build vendor/OpenCL-Headers $cpp/llama.cpp $cpp/whisper.cpp" ;;
+        sync-openwakeword) printf '%s vendor/openwakeword-android-kt\n' build versions ;;
+        sync-opencv) echo "build vendor/opencv" ;;
+        sync-ppocr-sdk) echo "build vendor/opencv vendor/paddleocr-upstream" ;;
         sync-vosk|sync-newpipe-extractor) echo "" ;;
-        release-commander) echo "vendor/OpenCL-Headers $cpp/whisper.cpp" ;;
-        release-vision) echo "vendor/opencv" ;;
+        release-commander) echo "build vendor/OpenCL-Headers $cpp/whisper.cpp" ;;
+        release-vision) echo "build vendor/opencv" ;;
         release-calendar|release-expenses|release-hub|release-notes) echo "" ;;
         *) return 1 ;;
     esac
@@ -1096,27 +1046,33 @@ recursion_faults() {
     done
 }
 init_faults() {
-    local wf name want got
+    local wf name entry calls job want got
     for wf in "$@"; do
         name=$(basename "$wf" .yml)
-        if ! want=$(workflow_inits "$name"); then
+        if ! entry=$(workflow_inits "$name"); then
             echo "$name has no entry in workflow_inits"
             continue
         fi
-        got=$(submodule_calls "$wf" | awk '$1 == "init" { print $2 }' | LC_ALL=C sort | tr '\n' ' ')
-        [ "${got% }" = "$want" ] || echo "$name inits: ${got:-nothing }- it has to init: ${want:-nothing}"
+        calls=$(submodule_calls "$wf" | awk '$1 == "job" { job = $2 } $1 == "init" { print job, $2 }')
+        while read -r job; do
+            want=$(sed -n "s/^$job //p" <<< "$entry")
+            got=$(sed -n "s/^$job //p" <<< "$calls" | LC_ALL=C sort | tr '\n' ' ')
+            [ "${got% }" = "$want" ] \
+                || echo "$name, job $job, inits: ${got:-nothing }- it has to init: ${want:-nothing}"
+        done < <(printf '%s\n' "$entry" "$calls" | cut -d ' ' -f 1 | grep . | LC_ALL=C sort -u)
     done
 }
 # The newest tag of a submodule is there to check out once the submodule is inited and its tags are
-# fetched. The openWakeWord version check names the submodule's checkout by its tag, so it needs the
-# tags of a full init, or a fetch of them after a shallow one. The whisper, llama and OpenCV checks
-# read the gitlink alone.
+# fetched, in the same job. The openWakeWord version check names the submodule's checkout by its tag, so
+# it needs the tags of a full init, or a fetch of them after a shallow one. The whisper, llama and OpenCV
+# checks read the gitlink alone.
 order_faults() {
     local wf
     for wf in "$@"; do
         submodule_calls "$wf" | awk -v name="$(basename "$wf" .yml)" '
             BEGIN { oww = "vendor/openwakeword-android-kt" }
             function has(set, dir) { return (dir in set) || ("*" in set) }
+            $1 == "job" { split("", init); split("", full); split("", tagged) }
             $1 == "init" { init[$2]; if ($3 != "shallow") full[$2] }
             $1 == "tags" && has(init, $2) { tagged[$2] }
             $1 == "check" && $2 == "openwakeword" && !has(full, oww) && !(oww in tagged) {
@@ -1224,7 +1180,7 @@ none_of "no sync or release fetches submodules recursively" "a workflow fetches 
     "$(recursion_faults .github/workflows/sync-*.yml .github/workflows/release-*.yml)"
 for wf in .github/workflows/sync-*.yml .github/workflows/release-*.yml; do
     name=$(basename "$wf" .yml)
-    inits=$(workflow_inits "$name")
+    inits=$(workflow_inits "$name" | paste -s -d , -)
     none_of "$name: inits what it has to and no other: ${inits:-no submodule}" \
         "$name: does not init exactly the submodules it has to" "$(init_faults "$wf")"
 done
@@ -1317,6 +1273,11 @@ finds order_faults sync-openwakeword "a version check ahead of the init it needs
     -e 's|run: planted|run: ./scripts/vox check openwakeword --report|'
 finds order_faults sync-openwakeword "a version check after a shallow init" "check before the submodule" \
     -e 's/submodule update --init/submodule update --init --depth 1/'
+# What one job inits, or the pin it reads, is not there in the next.
+finds init_faults sync-openwakeword "an init in the job of the version check alone" "job build, inits: nothing " \
+    -e '/^  build:/,$ s/run: git submodule/# &/'
+finds order_faults sync-openwakeword "a newest tag of a submodule that only an earlier job inits" \
+    "newest tag of vendor/openwakeword-android-kt without fetching" -e '/^  build:/,$ s/run: git submodule/# &/'
 finds licence_faults sync-ppocr-sdk "the licence input under its old name" "names accept-android-licenses" \
     -e 's/accept-android-sdk-licenses/accept-android-licenses/'
 finds licence_faults sync-opencv "a commented-out licence input" "does not pass accept-android-sdk-licenses" \
@@ -1342,6 +1303,9 @@ finds ndk_faults ci "a call of the NDK route in another job" "before the route h
     -e '/run: [.]\/scripts\/vox native ndk-pin/d' -e 's|run: [.]/scripts/vox test|run: ./scripts/vox native ndk-pin|'
 finds ndk_faults sync-llama "a call whose failure is ignored" "before the route has set it" \
     -e 's/(vox native ndk-pin[)])/\1 || true/'
+finds ndk_faults sync-llama "a call of the NDK route in the job of the version check" \
+    "before the route has set it" -e 's|NDK_VERSION=.*/vox native ndk-pin.*|true|' \
+    -e 's|run: [.]/scripts/vox check .*|run: ./scripts/vox native ndk-pin|'
 finds ndk_faults sync-opencv "a call of the NDK route whose output goes nowhere" "before the route has set it" \
     -e 's|NDK_VERSION=.*(\./scripts/vox native ndk-pin).*|\1|'
 finds ndk_faults instrumented-tests "an install of another NDK" "installs another NDK" \
@@ -1387,6 +1351,381 @@ if [ -z "$faults" ]; then
     ok "a commented-out line trips none of these checks"
 else
     bad "a commented-out line trips one of these checks" "$(printf '%s' "$faults" | tr '\n' ';')"
+fi
+
+log_blue "── the syncs share one tail ────────────────────────────────"
+# A sync has four jobs. `versions` asks upstream for a newer version, `dedup` and `propose` call the
+# tail, which holds the dedup, commit, push and PR of all seven, and `build`, between the two, hands its
+# change on as an artifact that the write-sync-change action fills. Each of the last three has to wait
+# for the word of the one before it, or a declined bump is built and proposed again on every schedule.
+TAIL=.github/workflows/reusable-sync-tail.yml
+HANDOVER=.github/actions/write-sync-change/action.yml
+
+# `job FILE NAME` prints a job of a workflow, and `step FILE NAME` the step of that name.
+job() { uncommented "$1" | awk -v want="$2:" '/^jobs:/ { f = 1 } /^  [^ ]/ { name = $1 } f && name == want'; }
+step() {
+    uncommented "$1" | awk -v want="- name: $2" '
+        /^  [^ ]/ { on = 0 }
+        /^ +- name: / { sub(/^ +/, ""); on = $0 == want }
+        on'
+}
+
+# `sync_paths NAME` prints the paths a sync commits.
+sync_paths() {
+    case "$1" in
+        sync-whisper|sync-llama) echo "vox-commander/src/main/cpp/${1#sync-}.cpp" ;;
+        sync-openwakeword) echo "vendor/openwakeword-android-kt core/wakeword/src/main/kotlin" ;;
+        sync-opencv) echo "vendor/opencv" ;;
+        sync-ppocr-sdk) echo "vendor/paddleocr-upstream vendor/ppocr-sdk/src/main/java" ;;
+        sync-vosk|sync-newpipe-extractor) echo "gradle/libs.versions.toml" ;;
+        *) echo "no entry in sync_paths" ;;
+    esac
+}
+
+sync_faults() {
+    local wf name job line says
+    for wf in "$@"; do
+        name=$(basename "$wf" .yml)
+        [ "$(uncommented "$wf" | awk '/^jobs:/ { f = 1; next } f && /^  [^ ]/ { printf "%s", $1 }')" \
+            = versions:dedup:build:propose: ] || echo "$name has other jobs than versions, dedup, build and propose"
+        ! uncommented "$wf" | grep -E 'gh pr |git (commit|push)' > /dev/null \
+            || echo "$name commits, pushes or opens a PR beside the tail"
+        while IFS='|' read -r job line says; do
+            grep -qxF -- "$line" <<< "$(job "$wf" "$job")" || echo "$name $says"
+        done <<'EOF'
+versions|      has_update: ${{ steps.versions.outputs.has_update }}|never has an update
+dedup|    uses: ./.github/workflows/reusable-sync-tail.yml|does not take its dedup from the tail
+dedup|    if: needs.versions.outputs.has_update == 'true'|asks for the dedup with no update to propose
+dedup|      branch: ${{ needs.versions.outputs.branch }}|asks for the dedup of another branch
+dedup|      force: ${{ inputs.force == true }}|has no way to re-propose a declined version
+dedup|      pull-requests: read|gives the dedup no access to the PRs it lists
+build|    needs: [versions, dedup]|does not order its build after the dedup
+build|    if: needs.dedup.outputs.proceed == 'true'|builds whatever the dedup says
+build|        uses: ./.github/actions/write-sync-change|does not write its change for the tail
+build|          name: sync-change|uploads its change under another name
+build|          path: ${{ runner.temp }}/sync-change|uploads another directory than the one with its change
+propose|    uses: ./.github/workflows/reusable-sync-tail.yml|does not propose through the tail
+propose|      propose: true|does not ask the tail to propose
+propose|    needs: [versions, build]|proposes without a build
+propose|      branch: ${{ needs.versions.outputs.branch }}|proposes on another branch than the dedup looked for
+EOF
+        ! grep -q '^    if:' <<< "$(job "$wf" propose)" || echo "$name proposes on a condition of its own"
+        [ "$(job "$wf" propose | grep -cE '^      (commit-message|title): .')" -eq 2 ] \
+            || echo "$name proposes without a commit message or a title"
+        [ "$(job "$wf" versions | grep -o 'chore/[a-z-]*')" = "chore/$name-" ] \
+            || echo "$name names its branch after another sync"
+        [ "$(job "$wf" build | sed -n 's/^ *paths: //p')" = "$(sync_paths "$name")" ] \
+            || echo "$name commits other paths than its own"
+    done
+}
+
+# A PR opened with GITHUB_TOKEN never triggers a workflow, so its required checks are absent rather than
+# pending, and a merge blocks on absent exactly as it does on failing. So the PR is opened with
+# SYNC_PR_TOKEN, a token that can do nothing else, and that name stands in two places: where a sync hands
+# the secret to the call that proposes, and where the step that opens the PR takes it, with no other
+# token to fall back on. All else runs on the workflow's own token, which writes in that one job.
+token_faults() {
+    local wf name text holder line
+    for wf in "$@"; do
+        name=$(basename "$wf" .yml)
+        text=$(uncommented "$wf")
+        if [ "$name" = "$(basename "$TAIL" .yml)" ]; then
+            holder=$(step "$wf" "Push the branch and open the PR" | grep -B 99 'gh pr create')
+            line="          GH_TOKEN: \${{ secrets.SYNC_PR_TOKEN }}"
+            ! grep -q 'permissions:' <<< "$text" || echo "$name asks for permissions, which one of its two calls does not grant"
+        else
+            holder=$(job "$wf" propose)
+            line="      SYNC_PR_TOKEN: \${{ secrets.SYNC_PR_TOKEN }}"
+            [ "$(grep -E '^ *[a-z-]+: *write' <<< "$text")" = "      contents: write" ] \
+                && grep -qx '      contents: write' <<< "$holder" && grep -qx '  contents: read' <<< "$text" \
+                || echo "$name does not grant write access to its propose job alone"
+        fi
+        [ "$(grep -E 'secrets.*SYNC_PR_TOKEN' <<< "$text")" = "$line" ] && grep -qxF -- "$line" <<< "$holder" \
+            || echo "$name does not use SYNC_PR_TOKEN for its PR alone"
+        ! grep -q 'secrets: *inherit' <<< "$text" || echo "$name hands over every secret"
+        ! grep -qE '(^|[{,]) *token:' <<< "$text" || echo "$name checks out with a token it names"
+        ! grep -q README_PUSH_TOKEN "$wf" || echo "$name names README_PUSH_TOKEN"
+    done
+}
+
+SYNC_WF_COUNT=0
+for wf in .github/workflows/sync-*.yml; do
+    name=$(basename "$wf" .yml)
+    SYNC_WF_COUNT=$((SYNC_WF_COUNT + 1))
+    none_of "$name: builds and proposes only what the tail's dedup lets through" \
+        "$name: does not go through the tail" "$(sync_faults "$wf")"
+    none_of "$name: opens its PR with SYNC_PR_TOKEN, and does all else with the workflow's own token" \
+        "$name: does not keep its tokens apart" "$(token_faults "$wf")"
+done
+if [ "$SYNC_WF_COUNT" -eq 7 ]; then
+    ok "the sync loop saw all 7 sync workflows"
+else
+    bad "the sync loop saw $SYNC_WF_COUNT workflows, expected 7 — coverage shrank silently"
+fi
+none_of "the tail opens the PR with SYNC_PR_TOKEN, and does all else with the workflow's own token" \
+    "the tail does not keep its tokens apart" "$(token_faults "$TAIL")"
+none_of "README_PUSH_TOKEN stands in the README workflow alone, SYNC_PR_TOKEN in the syncs and their tail" \
+    "a token's name stands where it has no use" \
+    "$(grep -rlF README_PUSH_TOKEN .github | grep -vxF .github/workflows/update-readme-releases.yml
+       grep -rlF SYNC_PR_TOKEN .github | grep -vxF "$TAIL" | grep -v '^\.github/workflows/sync-[a-z-]*\.yml$')"
+
+finds sync_faults sync-vosk "a build that does not ask the dedup" "builds whatever the dedup says" \
+    -e '/needs\.dedup\.outputs/d'
+finds sync_faults sync-opencv "a dedup that takes no force" "no way to re-propose" -e '/^      force: /d'
+finds sync_faults sync-whisper "a PR that waits for no build" "proposes without a build" \
+    -e 's/^    needs: \[versions, build\]/    if: always()/'
+finds sync_faults sync-openwakeword "a PR with no title" "without a commit message or a title" -e '/^      title: /d'
+finds sync_faults sync-ppocr-sdk "a push beside the tail" "beside the tail" -e 's/run: chmod .*/run: git push origin HEAD/'
+finds sync_faults sync-vosk "a version check whose answer goes nowhere" "never has an update" \
+    -e 's/(has_update: .*outputs\.)has_update/\1hasupdate/'
+finds sync_faults sync-whisper "the branch of another sync" "names its branch after another sync" \
+    -e 's|chore/sync-whisper|chore/sync-llama|'
+finds sync_faults sync-whisper "the paths of another sync" "commits other paths than its own" \
+    -e '/^ +paths:/s/whisper\.cpp/llama.cpp/'
+finds token_faults sync-vosk "a token on a checkout" "checks out with a token" \
+    -e 's/^( +)submodules: false/\1token: \$\{\{ secrets.GITHUB_TOKEN }}/'
+finds token_faults sync-llama "README_PUSH_TOKEN" "names README_PUSH_TOKEN" -e 's/secrets\.GITHUB_TOKEN/secrets.README_PUSH_TOKEN/'
+finds token_faults sync-opencv "SYNC_PR_TOKEN on the version check" "for its PR alone" \
+    -e 's/secrets\.GITHUB_TOKEN/secrets.SYNC_PR_TOKEN/'
+finds token_faults sync-whisper "a hand-over of every secret" "hands over every secret" -e 's/^    secrets:$/    secrets: inherit/'
+finds token_faults sync-ppocr-sdk "write access for every job" "to its propose job alone" \
+    -e 's/^  contents: read/  contents: write/'
+finds token_faults reusable-sync-tail "SYNC_PR_TOKEN on the dedup" "for its PR alone" \
+    -e 's/secrets\.GITHUB_TOKEN/secrets.SYNC_PR_TOKEN/'
+finds token_faults reusable-sync-tail "a fallback to the workflow's own token" "for its PR alone" \
+    -e 's/(secrets\.SYNC_PR_TOKEN) /\1 || github.token /'
+
+# `call_faults FILE` prints what the tail does otherwise than below in taking a call and in the
+# dedup, and `change_faults FILE` what it and the write-sync-change action do otherwise with a
+# change, FILE being a copy of either. Both run the scripts of the steps. `run_step FILE NAME DIR`
+# runs a step in DIR, as a runner would: under `bash -e`, with the step's `env:`, whose expressions
+# have the values given there. DIR.temp is the runner's directory for files and DIR.output takes the
+# step's outputs. Its gh logs the PR it is asked for in DIR.gh, with what the branch on origin is by
+# then, and fails for the token `refused`. It lists $LISTED_PR as the PR of the branch, or, as gh does
+# for a list with none, what the query makes of null.
+scratch SYNC_RUN
+SYNC_BRANCH=chore/sync-planted-v2
+SYNC_TITLE="chore: planted \"v2\" \$(touch ran) — ready to review"
+SYNC_MESSAGE="chore: bump planted to \$(touch ran) v2"
+mkdir "$SYNC_RUN/bin"
+cat > "$SYNC_RUN/bin/gh" <<'EOF'
+#!/bin/bash
+case "$1 $2" in
+    "pr list")
+        [[ -n "$GH_REPO" && " $* " == *" --head $SYNC_BRANCH --state all "* ]] || exit 1
+        if [ -n "$LISTED_PR" ]; then echo "$LISTED_PR"
+        elif [[ "$*" != *"select(.)"* ]]; then echo "null null"
+        fi ;;
+    "pr create")
+        [ "$GH_TOKEN" != refused ] || exit 1
+        echo "with $GH_TOKEN for $(git ls-remote origin "refs/heads/$SYNC_BRANCH" | cut -f 1)" > "$GH_LOG"
+        for ((i = 3; i < $#; i += 2)); do
+            value=$((i + 1)); value=${!value}
+            [ "${!i}" != --body-file ] || value=$(cat "$value")
+            echo "${!i} $value" >> "$GH_LOG"
+        done ;;
+esac
+EOF
+chmod +x "$SYNC_RUN/bin/gh"
+run_step() {
+    local text key expr vars=()
+    text=$(step "$1" "$2")
+    while read -r key expr; do
+        expr=${expr#*\{\{ }
+        case "${expr% \}\}}" in
+            inputs.branch) expr=$SYNC_BRANCH ;;
+            inputs.commit-message) expr=$SYNC_MESSAGE ;;
+            inputs.title) expr=$SYNC_TITLE ;;
+            inputs.paths) expr="vendor/sub src" ;;
+            inputs.force) expr=$FORCED ;;
+            secrets.SYNC_PR_TOKEN) expr=$PR_TOKEN ;;
+        esac
+        vars+=("${key%:}=$expr")
+    done < <(awk '/^ +env:$/ { f = 1; next } f && !/^ +[A-Z_]+: / { exit } f' <<< "$text")
+    mkdir -p "$3.temp"
+    (cd "$3" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$SYNC_RUN/bin:$PATH" \
+        SYNC_BRANCH="$SYNC_BRANCH" LISTED_PR="${LISTED_PR:-}" GH_LOG="$3.gh" RUNNER_TEMP="$3.temp" \
+        GITHUB_OUTPUT="$3.output" ${vars[@]+"${vars[@]}"} \
+        bash -e -c "$(run_block <(printf '%s\n' "$text") 1)" 2>&1)
+}
+
+# `sync_fixture DIR` makes the repositories of a sync in DIR. origin.git is what every job checks out, and
+# moved.git the same with one commit more, which taken.git has on the branch of the sync. `bumped` is the checkout of a build job that has changed what a
+# sync can change: a submodule's commit, and under src/ a file of each kind, one of them unmerged after a
+# patch that collides. It has changed as well what the sync does not name. `unchanged` is the same
+# checkout as it was before. The file `tree` names the tree that a commit of vendor/sub and src gives.
+sync_fixture() (
+    set -e
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+    commit() { git -C "$1" -c user.email=t@t -c user.name=t commit -q --allow-empty -m planted; }
+    cd "$1"
+    git init -q upstream
+    commit upstream
+    git init -q bumped
+    cd bumped
+    git checkout -q -b main
+    git clone -q ../upstream vendor/sub
+    mkdir src
+    echo text | tee src/edited src/deleted src/script outside > src/kept
+    printf 'one\ntwo\nthree\n' > src/merged
+    printf 'a\000b' > src/binary
+    git add . 2> /dev/null
+    commit .
+    git clone -q --bare . ../origin.git
+    cp -R . ../unchanged
+    git clone -q ../origin.git ../moved
+    echo moved > ../moved/outside
+    git -C ../moved add outside
+    commit ../moved
+    git clone -q --bare ../moved ../moved.git
+    cp -R ../origin.git ../taken.git
+    git -C ../moved push -q ../taken.git "HEAD:refs/heads/$SYNC_BRANCH"
+
+    commit ../upstream
+    git -C vendor/sub fetch -q origin HEAD
+    git -C vendor/sub checkout -q FETCH_HEAD
+    echo edited >> src/edited
+    rm src/deleted
+    chmod +x src/script
+    printf 'a\000c\377' > src/binary
+    mkdir "src/new directory"
+    printf 'carriage\r\nno newline' > "src/new directory/added"
+    : > src/empty
+    ln -s edited src/link
+    printf 'one\nours\nthree\n' > src/merged
+    git diff src/merged > ../ours.patch
+    printf 'one\nupstream\nthree\n' > src/merged
+    git add src/merged
+    if git apply --3way ../ours.patch 2> /dev/null; then exit 1; fi
+    [ -n "$(git ls-files -u src/merged)" ]
+    echo built | tee -a outside > untracked
+    cp -R . ../staged
+    git -C ../staged add vendor/sub src
+    git -C ../staged write-tree > ../tree
+)
+
+# `propose TAIL BUILD DIR ORIGIN` runs the tail on the change that BUILD has written, in the clone DIR of a
+# copy of ORIGIN. The second step runs when the first says that it has committed.
+propose() {
+    cp -R "$SYNC_RUN/$4" "$3.git"
+    git clone -q --depth 1 "file://$3.git" "$3"
+    cp -R "$2.temp" "$3.temp"
+    run_step "$1" "Commit the change" "$3" || return 1
+    ! grep -qx committed=true "$3.output" || run_step "$1" "Push the branch and open the PR" "$3"
+}
+call_faults() {
+    local run pr force want n script line
+    run=$(mktemp -d "$SYNC_RUN/run.XXXXXX")
+    for n in 1 2 3; do
+        script=$(run_block "$1" "$n")
+        [[ -n "$script" && "$script" != *"\${{"* ]] || echo "script $n takes a value from elsewhere than env"
+    done
+    for line in "          name: sync-change" "          path: \${{ runner.temp }}/sync-change"; do
+        grep -qxF -- "$line" <<< "$(step "$1" "Download the change")" || echo "does not download: $line"
+    done
+    [ "$(uncommented "$1" | awk '/^jobs:/ { f = 1; next } f && /^  [^ ]/ { print $1 } f && /^    if:/')" = tail: ] \
+        || echo "skips a job in one of its two calls, and with it the jobs of a sync that wait for the call"
+    [ "$(job "$1" tail | sed -nE 's/^ +(- name|if): //p')" = "\
+Check whether this target was already proposed
+\${{ !inputs.propose }}
+Checkout
+inputs.propose
+Download the change
+inputs.propose
+Commit the change
+inputs.propose
+Push the branch and open the PR
+steps.commit.outputs.committed == 'true'" ] || echo "takes a step that its call does not ask for, or leaves one out"
+    [ "$(uncommented "$1" | grep -E '^ +(value|proceed): ')" = "\
+        value: \${{ jobs.tail.outputs.proceed }}
+      proceed: \${{ steps.dedup.outputs.proceed }}" ] || echo "does not hand on what the dedup says"
+    [ "$(uncommented "$1" | grep -A 3 '^      propose:$' | sed -n 's/^ *default: //p')" = false ] \
+        || echo "proposes without being asked"
+
+    mkdir "$run/dedup"
+    while IFS='|' read -r pr force want; do
+        : > "$run/dedup.output"
+        LISTED_PR=$pr FORCED=$force run_step "$1" "Check whether this target was already proposed" "$run/dedup" > /dev/null
+        [ "$(cat "$run/dedup.output")" = "proceed=$want" ] \
+            || echo "with ${pr:-no PR} for the branch and force $force the dedup says: $(cat "$run/dedup.output")"
+    done <<'EOF'
+|false|true
+77 CLOSED|false|false
+77 CLOSED|true|true
+EOF
+}
+change_faults() {
+    local tail=$TAIL action=$HANDOVER run dir
+    case "$1" in *action.yml) action=$1 ;; *) tail=$1 ;; esac
+    run=$(mktemp -d "$SYNC_RUN/run.XXXXXX")
+    for dir in bumped unchanged; do
+        cp -R "$SYNC_RUN/$dir" "$run/$dir"
+        mkdir "$run/$dir.temp"
+        echo "The body" > "$run/$dir.temp/pr-body.md"
+        run_step "$action" "Write the change" "$run/$dir" > /dev/null || echo "the change of a build is not written: $dir"
+    done
+    PR_TOKEN=planted-token propose "$tail" "$run/bumped" "$run/proposed" origin.git > "$run/log" \
+        || echo "a change is not proposed: $(tail -1 "$run/log")"
+    [ "$(git -C "$run/proposed.git" log -1 --format='%an, %T, %P, %s' "$SYNC_BRANCH" 2>&1)" \
+        = "github-actions[bot], $(cat "$SYNC_RUN/tree"), $(git -C "$run/proposed.git" rev-parse main), $SYNC_MESSAGE" ] \
+        || echo "what is pushed is not one commit of the change on the commit the build had"
+    [ "$(cat "$run/proposed.gh" 2> /dev/null)" = "with planted-token for $(git -C "$run/proposed" rev-parse HEAD)
+--title $SYNC_TITLE
+--body-file The body
+--base main
+--head $SYNC_BRANCH" ] || echo "the PR is not the one asked for, opened on the pushed branch"
+
+    ! PR_TOKEN="" propose "$tail" "$run/bumped" "$run/tokenless" origin.git > "$run/log" \
+        && grep -q SYNC_PR_TOKEN "$run/log" || echo "without SYNC_PR_TOKEN the run does not fail by that name"
+    ! PR_TOKEN=planted-token propose "$tail" "$run/bumped" "$run/other-base" moved.git > /dev/null \
+        || echo "a change goes on another commit than the build had"
+    PR_TOKEN=planted-token propose "$tail" "$run/unchanged" "$run/nothing" origin.git > /dev/null \
+        || echo "a run with nothing to commit fails"
+    ! PR_TOKEN=refused propose "$tail" "$run/bumped" "$run/refused" origin.git > /dev/null \
+        || echo "a run whose PR is refused does not fail"
+    ! PR_TOKEN=planted-token propose "$tail" "$run/bumped" "$run/taken" taken.git > /dev/null && [ ! -e "$run/taken.gh" ] \
+        && [ "$(git -C "$run/taken.git" rev-parse "$SYNC_BRANCH")" = "$(git -C "$SYNC_RUN/moved.git" rev-parse main)" ] \
+        || echo "a rejected push does not end the run and leave the branch on origin as it was"
+    for dir in tokenless other-base nothing refused; do
+        [ "$(git -C "$run/$dir.git" for-each-ref --format='%(refname)')" = refs/heads/main ] && [ ! -e "$run/$dir.gh" ] \
+            || echo "a branch is pushed or a PR opened: $dir"
+    done
+}
+none_of "the tail lets a version through that no PR has proposed yet, or that a forced run proposes again" \
+    "the tail does not take a call as a sync makes it" "$(call_faults "$TAIL")"
+finds call_faults reusable-sync-tail "a job that one of the calls skips" "skips a job" \
+    -e 's/^    runs-on: .*/    if: inputs.propose/'
+finds call_faults reusable-sync-tail "a push with no commit behind it" "its call does not ask for" \
+    -e '/if: steps\.commit\.outputs/d'
+finds call_faults reusable-sync-tail "a dedup that reads null as a PR" "with no PR for the branch and force false" \
+    -e 's/ \| select\(\.\)//'
+finds call_faults reusable-sync-tail "a dedup of open PRs alone" "with 77 CLOSED for the branch and force false" \
+    -e 's/--state all/--state open/'
+finds call_faults reusable-sync-tail "a dedup with no force" "with 77 CLOSED for the branch and force true" \
+    -e 's/"[$]FORCE" = "true"/"" = true/'
+finds call_faults reusable-sync-tail "a word of its own to the sync" "does not hand on what the dedup says" \
+    -e "s/^( +value:).*/\1 'true'/"
+finds call_faults reusable-sync-tail "an output the dedup does not set" "does not hand on what the dedup says" \
+    -e 's/steps\.dedup\.outputs\.proceed/steps.dedup.outputs.go/'
+finds call_faults reusable-sync-tail "a call that proposes unasked" "proposes without being asked" \
+    -e '/^      propose:/,/default:/s/false/true/'
+finds call_faults reusable-sync-tail "a title inside the script" "from elsewhere than env" \
+    -e 's/--title "[$]TITLE"/--title "\$\{\{ inputs.title }}"/'
+sync_fixture "$SYNC_RUN" > "$SYNC_RUN/log" 2>&1; rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "no throwaway repositories for the tail: what it does with a change is untested" "$(tail -1 "$SYNC_RUN/log")"
+else
+    none_of "the tail commits the change of a build whole, pushes it and opens its PR, or does none of it" \
+        "the tail does not do with a change what a sync asks of it" "$(change_faults "$TAIL")"
+    finds change_faults reusable-sync-tail "a push that does not wait for the token" "opened: tokenless" -e 's/exit 1$/true/'
+    finds change_faults reusable-sync-tail "a commit of a tree the build did not stage" "opened: other-base" \
+        -e 's/!= "[$]TREE"/= ""/'
+    finds change_faults reusable-sync-tail "a commit of nothing" "with nothing to commit fails" -e 's/\{tree\}/{commit}/'
+    finds change_faults reusable-sync-tail "a branch left behind by a refused PR" "opened: refused" -e '/--delete/d'
+    finds change_faults reusable-sync-tail "a rejected push that takes the branch away" "a rejected push does not end" \
+        -e 's/^( +)(git push origin) ("[$]BRANCH")$/\1\2 \3 || \2 --delete \3/'
+    finds change_faults "$HANDOVER" "a patch without its binary files" "a change is not proposed" -e 's/ --binary//'
+    finds change_faults "$HANDOVER" "a commit of every file in the tree" "not one commit of the change" -e 's/-- [$]PATHS/-A/'
 fi
 
 log_blue "── the issue chooser's links ───────────────────────────────"
@@ -1625,16 +1964,10 @@ fi
 # conclusion of that step and goes no further on `skipped`. Runs that deploy share one group, where a
 # later one waits; a run that is stopped names a group of its own.
 #
-# `run_block FILE N` prints the script of the N-th `run: |` of a workflow. `deploy_faults FILE` prints
-# what of the above does not hold. It runs the first two scripts of the workflow in an empty directory,
-# where the one command beside the shell's own is a gh that answers $BUILD_STEP to a request for that
-# step of the release run, and fails on any other and when $BUILD_STEP is `down`: whatever step stands
-# there, it finds no git, no rm and no script of this repository.
-run_block() {
-    uncommented "$1" | awk -v want="$2" '
-        n == want && /[^ ]/ { match($0, /[^ ]/); if (RSTART <= base) exit; print }
-        /^ *run: \|$/ { n++; match($0, /[^ ]/); base = RSTART }'
-}
+# `deploy_faults FILE` prints what of the above does not hold. It runs the first two scripts of the
+# workflow in an empty directory, where the one command beside the shell's own is a gh that answers
+# $BUILD_STEP to a request for that step of the release run, and fails on any other and when $BUILD_STEP
+# is `down`: whatever step stands there, it finds no git, no rm and no script of this repository.
 run_alone() { (cd "$GUARD/empty" && env -i PATH="$GUARD/bin" "${@:2}" /bin/bash -e -c "$1") > /dev/null 2>&1; }
 deploy_faults() {
     local text first step wf state out jobs

@@ -30,9 +30,9 @@ on:
         type: boolean
         default: false
 
+# Read access for every job but `propose`, which pushes the branch and has a grant of its own.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 env:
   # How far behind upstream's tip this sync deliberately stays. See the "Determine current pin"
@@ -47,14 +47,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-and-open-pr:
+  versions:
     runs-on: ubuntu-latest
+    outputs:
+      has_update: ${{ steps.versions.outputs.has_update }}
+      current_sha: ${{ steps.versions.outputs.current_sha }}
+      latest_sha: ${{ steps.versions.outputs.latest_sha }}
+      branch: ${{ steps.branch.outputs.branch }}
     steps:
-      - name: Checkout (without submodules — handled explicitly below)
+      - name: Checkout
         uses: actions/checkout@v7
         with:
-          # Persisted for the branch push, so it is pushed by whoever opens the PR below.
-          token: ${{ secrets.README_PUSH_TOKEN }}
           submodules: false
           fetch-depth: 0
 
@@ -68,41 +71,39 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/vox check ppocr-sdk --report >> "$GITHUB_OUTPUT"
 
-      - name: Check for an already-open PR for this target
-        if: steps.versions.outputs.has_update == 'true'
-        id: dedup
+      - name: Name the branch
+        id: branch
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          LATEST_SHA="${{ steps.versions.outputs.latest_sha }}"
-          BRANCH="chore/sync-ppocr-sdk-${LATEST_SHA:0:9}"
-          # --state all, not open: closing a sync PR without merging is a decision — "we are not
-          # taking this upstream commit" — and it has to stick. Deduping on open PRs only meant a
-          # closed one came straight back the following week, identical, so declining an update was
-          # impossible and the PRs accumulated as permanent noise instead.
-          #
-          # A decision is not a life sentence: dispatching with force re-proposes a declined target,
-          # which is how a target closed for a reason since fixed gets another run. Only a manual
-          # dispatch can set it, so the weekly schedule still respects every past decline.
-          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
-          if [ -n "$EXISTING" ] && [ "${{ inputs.force }}" = "true" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$EXISTING" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — nothing to do"
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          fi
+          LATEST_SHA: ${{ steps.versions.outputs.latest_sha }}
+        run: echo "branch=chore/sync-ppocr-sdk-${LATEST_SHA:0:9}" >> "$GITHUB_OUTPUT"
+
+  dedup:
+    needs: versions
+    if: needs.versions.outputs.has_update == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+
+  build:
+    needs: [versions, dedup]
+    if: needs.dedup.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.title.outputs.title }}
+    steps:
+      - name: Checkout (without submodules — handled explicitly below)
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 0
 
       - name: Bump submodule (sparse + shallow at the new commit) + re-vendor sources
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: bump
         run: |
-          LATEST_SHA="${{ steps.versions.outputs.latest_sha }}"
-          LATEST_SHORT="${LATEST_SHA:0:9}"
-          BRANCH="chore/sync-ppocr-sdk-$LATEST_SHORT"
-          git checkout -b "$BRANCH"
+          LATEST_SHA="${{ needs.versions.outputs.latest_sha }}"
 
           rm -rf vendor/paddleocr-upstream
           git clone --filter=blob:none --sparse --no-checkout \
@@ -123,14 +124,11 @@ jobs:
           cp -r vendor/paddleocr-upstream/deploy/ppocr-android/ppocr-sdk/src/main/java/com/paddle/* \
                 vendor/ppocr-sdk/src/main/java/com/paddle/
 
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-
       # Every patch in the folder, in name order — the folder is the list. Naming one patch here
       # meant 0002 would have had to be remembered twice, and the way that failure shows up is a
       # re-vendor that silently drops an adaptation and reports thirteen compile errors with no
       # mention of the patch that was never applied.
       - name: Re-apply our patches
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         id: apply
         run: |
           # Three-way, so an upstream release that moves lines near an adaptation merges instead of
@@ -165,7 +163,6 @@ jobs:
       # that reading is least likely to catch and what an injection would use, so they are called
       # out by name rather than left to be noticed.
       - name: Guard — did upstream add or remove files?
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         id: guard
         run: |
           ADDED=$(git status --porcelain vendor/ppocr-sdk/src/main/java/com/paddle \
@@ -185,20 +182,17 @@ jobs:
           fi
 
       - name: Set up JDK 17
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
 
       - name: Install NDK and CMake (needed to build OpenCV, a compile-time dependency of ppocr-sdk)
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           # From gradle/libs.versions.toml, so this cannot drift from what the scripts resolve.
@@ -207,11 +201,9 @@ jobs:
 
 
       - name: Fetch vendor/opencv submodule (needed to build OpenCV before ppocr-sdk can compile)
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: git submodule update --init vendor/opencv
 
       - name: Grant execute permission for gradlew
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: chmod +x gradlew
 
       # Only run the build when the patch applied cleanly — a conflict already means "needs manual
@@ -219,7 +211,7 @@ jobs:
       # (ppocr-sdk's Kotlin source imports its generated org.opencv.* bindings, unlike OpenWakeWord's
       # self-contained module) — expect this step to take a few minutes.
       - name: Compile (only if the patch applied cleanly)
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true' && steps.apply.outputs.status == 'clean'
+        if: steps.apply.outputs.status == 'clean'
         id: build
         run: |
           if ./gradlew :vendor:ppocr-sdk:compileDebugKotlin :vox-vision:compileDebugKotlin \
@@ -230,23 +222,13 @@ jobs:
             tail -c 20000 /tmp/build.log
           fi
 
-      - name: Commit re-vendor + submodule bump
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add vendor/paddleocr-upstream vendor/ppocr-sdk/src/main/java
-          git commit -m "chore: sync PaddleOCR ppocr-sdk fork to ${{ steps.versions.outputs.latest_sha }}"
-          git push origin "${{ steps.bump.outputs.branch }}"
-
       - name: Prepare PR body
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: |
           APPLY_STATUS="${{ steps.apply.outputs.status }}"
           BUILD_STATUS="${{ steps.build.outputs.status }}"
-          LATEST_SHORT="${{ steps.versions.outputs.latest_sha }}"
+          LATEST_SHORT="${{ needs.versions.outputs.latest_sha }}"
           LATEST_SHORT="${LATEST_SHORT:0:9}"
-          CURRENT_SHORT="${{ steps.versions.outputs.current_sha }}"
+          CURRENT_SHORT="${{ needs.versions.outputs.current_sha }}"
           CURRENT_SHORT="${CURRENT_SHORT:0:9}"
 
           {
@@ -277,18 +259,14 @@ jobs:
               echo ""
               echo "After resolving, regenerate the patch file with \`./scripts/vox patches regen ppocr-sdk\`."
             fi
-          } > /tmp/pr-body.md
+          } > "$RUNNER_TEMP/pr-body.md"
 
-      - name: Open PR
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        env:
-          # A PAT, not GITHUB_TOKEN — see sync-whisper.yml's "Open PR" for why a PR opened with
-          # GITHUB_TOKEN can never satisfy a required check.
-          GH_TOKEN: ${{ secrets.README_PUSH_TOKEN }}
+      - name: Choose the PR title
+        id: title
         run: |
           APPLY_STATUS="${{ steps.apply.outputs.status }}"
           BUILD_STATUS="${{ steps.build.outputs.status }}"
-          LATEST_SHORT="${{ steps.versions.outputs.latest_sha }}"
+          LATEST_SHORT="${{ needs.versions.outputs.latest_sha }}"
           LATEST_SHORT="${LATEST_SHORT:0:9}"
           if [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "pass" ]; then
             TITLE="chore: PaddleOCR ppocr-sdk $LATEST_SHORT — ready to review"
@@ -297,9 +275,29 @@ jobs:
           else
             TITLE="chore: PaddleOCR ppocr-sdk $LATEST_SHORT — manual merge needed"
           fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
-          gh pr create \
-            --title "$TITLE" \
-            --body-file /tmp/pr-body.md \
-            --base main \
-            --head "${{ steps.bump.outputs.branch }}"
+      - name: Write the change for the tail
+        uses: ./.github/actions/write-sync-change
+        with:
+          paths: vendor/paddleocr-upstream vendor/ppocr-sdk/src/main/java
+
+      - name: Upload the change
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-change
+          path: ${{ runner.temp }}/sync-change
+          if-no-files-found: error
+
+  propose:
+    needs: [versions, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      propose: true
+      branch: ${{ needs.versions.outputs.branch }}
+      commit-message: "chore: sync PaddleOCR ppocr-sdk fork to ${{ needs.versions.outputs.latest_sha }}"
+      title: ${{ needs.build.outputs.title }}
+    secrets:
+      SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}

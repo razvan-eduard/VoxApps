@@ -22,9 +22,9 @@ on:
         type: boolean
         default: false
 
+# Read access for every job but `propose`, which pushes the branch and has a grant of its own.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # A native build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
@@ -34,14 +34,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-and-open-pr:
+  versions:
     runs-on: ubuntu-latest
+    outputs:
+      has_update: ${{ steps.versions.outputs.has_update }}
+      current_sha: ${{ steps.versions.outputs.current_sha }}
+      latest_tag: ${{ steps.versions.outputs.latest_tag }}
+      branch: chore/sync-opencv-${{ steps.versions.outputs.latest_tag }}
     steps:
-      - name: Checkout (without submodules — vendor/opencv fetched explicitly below)
+      - name: Checkout
         uses: actions/checkout@v7
         with:
-          # Persisted for the branch push, so it is pushed by whoever opens the PR below.
-          token: ${{ secrets.README_PUSH_TOKEN }}
           submodules: false
           fetch-depth: 0
 
@@ -55,32 +58,33 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/vox check opencv --report >> "$GITHUB_OUTPUT"
 
-      - name: Check whether this target was already proposed
-        if: steps.versions.outputs.has_update == 'true'
-        id: dedup
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          BRANCH="chore/sync-opencv-${{ steps.versions.outputs.latest_tag }}"
-          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
-          if [ -n "$EXISTING" ] && [ "${{ inputs.force }}" = "true" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$EXISTING" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — nothing to do"
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          fi
+  dedup:
+    needs: versions
+    if: needs.versions.outputs.has_update == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+
+  build:
+    needs: [versions, dedup]
+    if: needs.dedup.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.title.outputs.title }}
+    steps:
+      - name: Checkout (without submodules — vendor/opencv fetched explicitly below)
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 0
 
       - name: Bump submodule to latest tag
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: bump
         run: |
-          LATEST_TAG="${{ steps.versions.outputs.latest_tag }}"
-          BRANCH="chore/sync-opencv-$LATEST_TAG"
-          git checkout -b "$BRANCH"
-
+          LATEST_TAG="${{ needs.versions.outputs.latest_tag }}"
           git submodule update --init vendor/opencv
           cd vendor/opencv
           git fetch --tags --quiet
@@ -92,23 +96,18 @@ jobs:
           # correctly, but a clean slate keeps this workflow's build step unambiguous either way.
           rm -rf vendor/ppocr-sdk/opencv vendor/opencv-android-build
 
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-
       - name: Set up JDK 17
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
 
       - name: Install NDK and CMake
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           # From gradle/libs.versions.toml, so this cannot drift from what the scripts resolve.
@@ -117,7 +116,6 @@ jobs:
 
 
       - name: Grant execute permission for gradlew
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: chmod +x gradlew
 
       # Compiles vendor/ppocr-sdk (which triggers autoCompileOpenCv as a preBuild dependency, building
@@ -125,7 +123,6 @@ jobs:
       # apply here — OpenCV is used unmodified — so this is the only correctness gate before opening
       # the PR. Expect this step to take a few minutes (a real OpenCV native build).
       - name: Compile
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         id: build
         run: |
           if ./gradlew :vendor:ppocr-sdk:compileDebugKotlin :vox-vision:compileDebugKotlin \
@@ -136,35 +133,14 @@ jobs:
             tail -c 20000 /tmp/build.log
           fi
 
-      - name: Commit submodule bump
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: commit
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add vendor/opencv
-          # Defensive no-op guard: has_update should now be accurate (see the ls-remote fix
-          # above), but if the submodule checkout ever ends up already matching what's staged
-          # (e.g. a manual bump landed between the version check and this step), skip cleanly
-          # instead of failing on "nothing to commit".
-          if git diff --cached --quiet; then
-            echo "Nothing to commit — vendor/opencv already at the target commit. Skipping PR."
-            echo "committed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git commit -m "chore: bump vendor/opencv submodule to ${{ steps.versions.outputs.latest_tag }}"
-          git push origin "${{ steps.bump.outputs.branch }}"
-          echo "committed=true" >> "$GITHUB_OUTPUT"
-
       - name: Prepare PR body
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true' && steps.commit.outputs.committed == 'true'
         run: |
           BUILD_STATUS="${{ steps.build.outputs.status }}"
-          CURRENT_SHORT="${{ steps.versions.outputs.current_sha }}"
+          CURRENT_SHORT="${{ needs.versions.outputs.current_sha }}"
           CURRENT_SHORT="${CURRENT_SHORT:0:9}"
 
           {
-            echo "Upstream [opencv/opencv](https://github.com/opencv/opencv) tagged \`${{ steps.versions.outputs.latest_tag }}\` (we were pinned at \`$CURRENT_SHORT\`)."
+            echo "Upstream [opencv/opencv](https://github.com/opencv/opencv) tagged \`${{ needs.versions.outputs.latest_tag }}\` (we were pinned at \`$CURRENT_SHORT\`)."
             echo ""
             if [ "$BUILD_STATUS" == "pass" ]; then
               echo "**✅ Bumped and confirmed it still builds** — \`vendor/ppocr-sdk\` (which builds OpenCV from source via \`autoCompileOpenCv\`) and \`vox-vision\` both compile cleanly against this version. No patch involved (OpenCV is vendored unmodified). Please review and approve."
@@ -176,24 +152,40 @@ jobs:
               echo ""
               echo "Check \`scripts/build_opencv_android.sh\` for CMake flags that may need updating for this release before merging."
             fi
-          } > /tmp/pr-body.md
+          } > "$RUNNER_TEMP/pr-body.md"
 
-      - name: Open PR
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true' && steps.commit.outputs.committed == 'true'
-        env:
-          # A PAT, not GITHUB_TOKEN — see sync-whisper.yml's "Open PR" for why a PR opened with
-          # GITHUB_TOKEN can never satisfy a required check.
-          GH_TOKEN: ${{ secrets.README_PUSH_TOKEN }}
+      - name: Choose the PR title
+        id: title
         run: |
           BUILD_STATUS="${{ steps.build.outputs.status }}"
           if [ "$BUILD_STATUS" == "pass" ]; then
-            TITLE="chore: OpenCV ${{ steps.versions.outputs.latest_tag }} — ready to review"
+            TITLE="chore: OpenCV ${{ needs.versions.outputs.latest_tag }} — ready to review"
           else
-            TITLE="chore: OpenCV ${{ steps.versions.outputs.latest_tag }} — build failed"
+            TITLE="chore: OpenCV ${{ needs.versions.outputs.latest_tag }} — build failed"
           fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
-          gh pr create \
-            --title "$TITLE" \
-            --body-file /tmp/pr-body.md \
-            --base main \
-            --head "${{ steps.bump.outputs.branch }}"
+      - name: Write the change for the tail
+        uses: ./.github/actions/write-sync-change
+        with:
+          paths: vendor/opencv
+
+      - name: Upload the change
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-change
+          path: ${{ runner.temp }}/sync-change
+          if-no-files-found: error
+
+  propose:
+    needs: [versions, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      propose: true
+      branch: ${{ needs.versions.outputs.branch }}
+      commit-message: "chore: bump vendor/opencv submodule to ${{ needs.versions.outputs.latest_tag }}"
+      title: ${{ needs.build.outputs.title }}
+    secrets:
+      SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}

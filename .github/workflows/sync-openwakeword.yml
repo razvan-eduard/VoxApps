@@ -26,9 +26,9 @@ on:
         type: boolean
         default: false
 
+# Read access for every job but `propose`, which pushes the branch and has a grant of its own.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # A native build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
@@ -38,14 +38,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-and-open-pr:
+  versions:
     runs-on: ubuntu-latest
+    outputs:
+      has_update: ${{ steps.versions.outputs.has_update }}
+      current_tag: ${{ steps.versions.outputs.current_tag }}
+      current_sha: ${{ steps.versions.outputs.current_sha }}
+      latest_tag: ${{ steps.versions.outputs.latest_tag }}
+      branch: chore/sync-openwakeword-${{ steps.versions.outputs.latest_tag }}
     steps:
       - name: Checkout (without submodules — the upstream source is fetched explicitly below)
         uses: actions/checkout@v7
         with:
-          # Persisted for the branch push, so it is pushed by whoever opens the PR below.
-          token: ${{ secrets.README_PUSH_TOKEN }}
           submodules: false
           fetch-depth: 0
 
@@ -64,32 +68,37 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/vox check openwakeword --report >> "$GITHUB_OUTPUT"
 
-      - name: Check whether this target was already proposed
-        if: steps.versions.outputs.has_update == 'true'
-        id: dedup
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          BRANCH="chore/sync-openwakeword-${{ steps.versions.outputs.latest_tag }}"
-          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
-          if [ -n "$EXISTING" ] && [ "${{ inputs.force }}" = "true" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$EXISTING" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — nothing to do"
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          fi
+  dedup:
+    needs: versions
+    if: needs.versions.outputs.has_update == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+
+  build:
+    needs: [versions, dedup]
+    if: needs.dedup.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.title.outputs.title }}
+    steps:
+      - name: Checkout (without submodules — the upstream source is fetched explicitly below)
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      # The checkout of this job is its own: what the version check has inited is not in it.
+      - name: Check out the upstream source
+        run: git submodule update --init vendor/openwakeword-android-kt
 
       - name: Bump submodule + re-vendor sources
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: bump
         run: |
-          LATEST_TAG="${{ steps.versions.outputs.latest_tag }}"
-          BRANCH="chore/sync-openwakeword-$LATEST_TAG"
-          git checkout -b "$BRANCH"
-
+          LATEST_TAG="${{ needs.versions.outputs.latest_tag }}"
           cd vendor/openwakeword-android-kt
           git fetch --tags --quiet
           git checkout "$LATEST_TAG"
@@ -103,10 +112,7 @@ jobs:
           cp -r vendor/openwakeword-android-kt/wakeword/src/main/kotlin/com/rementia/* \
                 core/wakeword/src/main/kotlin/com/rementia/
 
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-
       - name: Apply local patches
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         id: apply
         run: |
           # Three-way, so an upstream release that moves lines near an adaptation merges instead of
@@ -135,20 +141,17 @@ jobs:
           echo "status=$STATUS" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
 
       - name: Grant execute permission for gradlew
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: chmod +x gradlew
 
       # Only run the build when the patch applied cleanly — a conflict already means "needs manual
@@ -157,7 +160,7 @@ jobs:
       # version-check tasks wired into preBuild — this workflow only needs to prove the OpenWakeWord
       # module and its consumer still compile and pass unit tests.
       - name: Compile + test (only if the patch applied cleanly)
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true' && steps.apply.outputs.status == 'clean'
+        if: steps.apply.outputs.status == 'clean'
         id: build
         run: |
           if ./gradlew :core:wakeword:compileDebugKotlin \
@@ -171,23 +174,13 @@ jobs:
             tail -c 20000 /tmp/build.log
           fi
 
-      - name: Commit re-vendor + submodule bump
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add vendor/openwakeword-android-kt core/wakeword/src/main/kotlin
-          git commit -m "chore: sync OpenWakeWord fork to ${{ steps.versions.outputs.latest_tag }}"
-          git push origin "${{ steps.bump.outputs.branch }}"
-
       - name: Prepare PR body
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: |
           APPLY_STATUS="${{ steps.apply.outputs.status }}"
           BUILD_STATUS="${{ steps.build.outputs.status }}"
 
           {
-            echo "Upstream [Re-MENTIA/openwakeword-android-kt](https://github.com/Re-MENTIA/openwakeword-android-kt) released \`${{ steps.versions.outputs.latest_tag }}\` (we were pinned at \`${{ steps.versions.outputs.current_tag || steps.versions.outputs.current_sha }}\`)."
+            echo "Upstream [Re-MENTIA/openwakeword-android-kt](https://github.com/Re-MENTIA/openwakeword-android-kt) released \`${{ needs.versions.outputs.latest_tag }}\` (we were pinned at \`${{ needs.versions.outputs.current_tag || needs.versions.outputs.current_sha }}\`)."
             echo ""
             if [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "pass" ]; then
               echo "**✅ All local patches applied automatically. Compiles and unit tests pass.** All sources are re-vendored and every patch under core/wakeword/patches/ is already re-applied — nothing left to hand-merge. Please review the diff and approve."
@@ -206,27 +199,43 @@ jobs:
               echo ""
               echo "After resolving, regenerate the patch file(s) with \`./scripts/vox patches regen wakeword\`."
             fi
-          } > /tmp/pr-body.md
+          } > "$RUNNER_TEMP/pr-body.md"
 
-      - name: Open PR
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        env:
-          # A PAT, not GITHUB_TOKEN — see sync-whisper.yml's "Open PR" for why a PR opened with
-          # GITHUB_TOKEN can never satisfy a required check.
-          GH_TOKEN: ${{ secrets.README_PUSH_TOKEN }}
+      - name: Choose the PR title
+        id: title
         run: |
           APPLY_STATUS="${{ steps.apply.outputs.status }}"
           BUILD_STATUS="${{ steps.build.outputs.status }}"
           if [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "pass" ]; then
-            TITLE="chore: OpenWakeWord ${{ steps.versions.outputs.latest_tag }} — ready to review"
+            TITLE="chore: OpenWakeWord ${{ needs.versions.outputs.latest_tag }} — ready to review"
           elif [ "$APPLY_STATUS" == "clean" ]; then
-            TITLE="chore: OpenWakeWord ${{ steps.versions.outputs.latest_tag }} — applied but build failed"
+            TITLE="chore: OpenWakeWord ${{ needs.versions.outputs.latest_tag }} — applied but build failed"
           else
-            TITLE="chore: OpenWakeWord ${{ steps.versions.outputs.latest_tag }} — manual merge needed"
+            TITLE="chore: OpenWakeWord ${{ needs.versions.outputs.latest_tag }} — manual merge needed"
           fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
-          gh pr create \
-            --title "$TITLE" \
-            --body-file /tmp/pr-body.md \
-            --base main \
-            --head "${{ steps.bump.outputs.branch }}"
+      - name: Write the change for the tail
+        uses: ./.github/actions/write-sync-change
+        with:
+          paths: vendor/openwakeword-android-kt core/wakeword/src/main/kotlin
+
+      - name: Upload the change
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-change
+          path: ${{ runner.temp }}/sync-change
+          if-no-files-found: error
+
+  propose:
+    needs: [versions, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      propose: true
+      branch: ${{ needs.versions.outputs.branch }}
+      commit-message: "chore: sync OpenWakeWord fork to ${{ needs.versions.outputs.latest_tag }}"
+      title: ${{ needs.build.outputs.title }}
+    secrets:
+      SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
