@@ -31,20 +31,37 @@ vox_patch_diff() {
 
 # --- Applying ---------------------------------------------------------------------------------
 
+# vox_patch_files <patch-file>
+#
+# The files that the patch names, one per line, without the quotes git puts around a name that is not
+# ASCII. git leaves out those that lie outside the directory it runs in, so call this where the patch
+# is applied: at the repository root.
+vox_patch_files() {
+    git -c core.quotePath=false apply --numstat "$1" | cut -f 3
+}
+
 # vox_patch_apply_3way <patch-file> [pristine-file ...]
 #
 # Applies <patch-file> to the working tree, merging rather than refusing when upstream has moved.
 # Each pristine file is written into the object database first, because that is what the patch's
-# index lines name as the merge base; without them git reports "sha1 information is lacking" and
-# falls back to a plain apply.
+# index lines name as the merge base: the file as it was when the patch was cut. Without it git
+# applies the patch directly, and refuses it when upstream has touched a line near one of ours.
 #
 # Echoes one word and returns:
 #   clean     0   applied, whether or not upstream had drifted
-#   conflict  0   applied with conflict markers — a person has to resolve them
-#   failed    1   could not apply at all
+#   conflict  1   applied with conflict markers — a person has to resolve them
+#   failed    1   could not apply at all: the files are as they were, though staged
 #
-# Conflicts are checked for explicitly: `git apply --3way` exits 0 when it leaves markers behind,
-# so a caller that only tests the exit code will commit a file with `<<<<<<<` in it.
+# `git apply --3way` exits 1 when it leaves markers behind, as it does when it refuses a patch. The
+# index tells the two apart: a file with markers in it is unmerged there.
+#
+# --3way applies to the index as well, and refuses a file whose copy in the working tree differs from
+# the one there. After a re-vendor, which stages nothing, every file of a patch does. So this patch's
+# own files are staged first, those and no others, and after failed they stay staged, as the working
+# tree has them. One that upstream has dropped is staged as gone, or git would put back the copy that
+# the index holds and patch that. One that an earlier patch left unmerged must not be staged, which
+# would mark it resolved with the markers in it: git refuses the whole of a patch that names such a
+# file, so the answer is failed, with nothing staged.
 vox_patch_apply_3way() {
     local patch="$1"; shift
     local pristine
@@ -53,21 +70,27 @@ vox_patch_apply_3way() {
         [ -f "$pristine" ] && git hash-object -w "$pristine" >/dev/null 2>&1
     done
 
-    if ! git apply --3way "$patch" >/dev/null 2>&1; then
-        # No merge was possible. Try a plain apply so a patch predating this format still lands.
-        if git apply "$patch" >/dev/null 2>&1; then
-            echo clean; return 0
-        fi
+    if [ -n "$(vox_patch_conflicts "$patch")" ]; then
         echo failed; return 1
     fi
+    { vox_patch_files "$patch" | git update-index --add --remove --stdin; } >/dev/null 2>&1
 
-    if [ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]; then
-        echo conflict; return 0
+    if git apply --3way "$patch" >/dev/null 2>&1; then
+        echo clean; return 0
     fi
-    echo clean; return 0
+    if [ -n "$(vox_patch_conflicts "$patch")" ]; then
+        echo conflict; return 1
+    fi
+    echo failed; return 1
 }
 
-# vox_patch_conflicts — the files left with conflict markers by the call above, one per line.
+# vox_patch_conflicts <patch-file>
+#
+# Which of the patch's own files are unmerged, one per line. After the call above has answered conflict
+# for the patch, those are the files it left conflict markers in.
 vox_patch_conflicts() {
-    git diff --name-only --diff-filter=U 2>/dev/null
+    local file
+    vox_patch_files "$1" 2>/dev/null | while read -r file; do
+        git -c core.quotePath=false diff --name-only --diff-filter=U -- "$file" 2>/dev/null
+    done
 }

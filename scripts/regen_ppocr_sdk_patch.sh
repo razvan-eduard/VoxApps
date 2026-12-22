@@ -44,7 +44,7 @@ for PATCH_FILE in "${PATCH_FILES[@]}"; do
     REL_PATHS=()
     while read -r path; do
         REL_PATHS+=("${path#"$PATCHED_DIR"/}")
-    done < <(git apply --numstat "$PATCH_FILE" | awk '{print $3}')
+    done < <(vox_patch_files "$PATCH_FILE")
 
     if [ ${#REL_PATHS[@]} -eq 0 ]; then
         log_error "❌ Could not read any file paths out of $PATCH_FILE."

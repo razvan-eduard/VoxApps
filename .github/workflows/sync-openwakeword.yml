@@ -127,12 +127,12 @@ jobs:
             PRISTINE=()
             while read -r rel; do
               PRISTINE+=("vendor/openwakeword-android-kt/wakeword/${rel#core/wakeword/}")
-            done < <(git apply --numstat "$PATCH_FILE" | awk '{print $3}')
+            done < <(vox_patch_files "$PATCH_FILE")
 
             case "$(vox_patch_apply_3way "$PATCH_FILE" "${PRISTINE[@]}")" in
               clean)    echo "✅ $NAME applied" ;;
               conflict) echo "⚠️ $NAME applied with conflicts in:"
-                        vox_patch_conflicts | sed 's/^/     /'
+                        vox_patch_conflicts "$PATCH_FILE" | sed 's/^/     /'
                         STATUS="conflict" ;;
               *)        echo "❌ $NAME could not be applied at all"
                         STATUS="conflict" ;;

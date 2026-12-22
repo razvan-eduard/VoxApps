@@ -692,6 +692,151 @@ else
 fi
 rm -rf "$DRIFT"
 
+# What the apply answers for each way upstream can meet a patch, and what it leaves. `revendored NAME`
+# makes a repository, goes into it and leaves it as the re-vendor of a sync does: the fork is committed
+# with a change of ours in each of its files `one`, `two` and `three`, and upstream's copies have taken
+# their place in the working tree, unstaged. A file holds the letters a to h, a line each, `three` holds
+# them twice, and our change, which a patch named after the file records, makes the first e OURS.
+# pristine/ has the files that the patches were cut against. `apply_patch NAME [PRISTINE-FILE]` applies
+# NAME.patch and prints the answer, the exit status and the files that are then listed for it.
+# `apply_verdict HOLDS FAILS WANT` holds what a case printed, $out, against WANT.
+scratch REVENDORED
+revendored() {
+    local name
+    exec 2>&1
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    git init -q "$REVENDORED/$1" && cd "$REVENDORED/$1" && mkdir pristine || exit 1
+    printf '%s\n' a b c d e f g h | tee pristine/one > pristine/two
+    cat pristine/one pristine/two > pristine/three
+    for name in one two three; do
+        sed '5s/e/OURS/' "pristine/$name" > "$name"
+        vox_patch_diff "pristine/$name" "$name" "$name" > "$name.patch"
+    done
+    git add one two three && git -c user.email=t@t -c user.name=t commit -qm fork || exit 1
+    cp pristine/* .
+}
+apply_patch() {
+    local answer rc
+    answer=$(vox_patch_apply_3way "$1.patch" "${@:2}"); rc=$?
+    { echo "$1: $answer $rc"; vox_patch_conflicts "$1.patch"; } | paste -s -d ' ' -
+}
+apply_verdict() {
+    if [ "$out" = "$3" ]; then ok "$1"; else bad "$2" "$(printf '%s' "$out" | tr '\n' ';')"; fi
+}
+
+out=$(
+    revendored drift
+    sed 's/g/UPSTREAM/' pristine/one > one
+    apply_patch one pristine/one
+    paste -s -d ' ' one
+    git status --porcelain one two
+)
+apply_verdict "a patch merges into a file as the re-vendor left it, and stages no other file" \
+    "a patch does not merge into a file as the re-vendor left it, or stages another file" \
+    'one: clean 0
+a b c d OURS f UPSTREAM h
+M  one
+ M two'
+
+# Upstream has changed the line of ours in `one` and `three`, and one near it in `two`. After the
+# collision a plain apply would still find a place: that of three.patch at the second e, and that of
+# again.patch, which is for another line of `one`, beside the conflict markers.
+for state in unstaged staged; do
+    out=$(
+        revendored "$state"
+        sed '5s/e/THEIRS/' pristine/one > one
+        sed 's/g/UPSTREAM/' pristine/two > two
+        sed '5s/e/THEIRS/' pristine/three > three
+        sed 's/a/OURS/' one > again
+        vox_patch_diff one again one > again.patch
+        [ "$state" = unstaged ] || git add one two three
+        apply_patch one pristine/one
+        apply_patch two pristine/two
+        apply_patch three pristine/three
+        apply_patch again
+        paste -s -d ' ' one two three
+    )
+    apply_verdict "a collision answers conflict, and each patch lists its own files alone (a re-vendor left $state)" \
+        "a collision, or a patch that comes after it, gets the wrong answer (a re-vendor left $state)" \
+        'one: conflict 1 one
+two: clean 0
+three: conflict 1 three
+again: failed 1 one
+a b c d <<<<<<< ours THEIRS ======= OURS >>>>>>> theirs f g h
+a b c d OURS f UPSTREAM h
+a b c d <<<<<<< ours THEIRS ======= OURS >>>>>>> theirs f g h a b c d e f g h'
+done
+
+# A patch for three files, two of which collide. A name can hold a space, and git quotes one that is
+# not ASCII.
+out=$(
+    revendored several
+    sed 's/e/OURS/' pristine/one > ours
+    for name in one 'x y' é; do
+        vox_patch_diff pristine/one ours "$name"
+    done > several.patch
+    sed 's/e/THEIRS/' pristine/one | tee one > é
+    sed 's/g/UPSTREAM/' pristine/one > 'x y'
+    apply_patch several pristine/one
+    paste -s -d ' ' one 'x y' é
+)
+apply_verdict "a patch for several files covers each of them, whatever its name" \
+    "a patch for several files leaves one of them out" \
+    'several: conflict 1 one é
+a b c d <<<<<<< ours THEIRS ======= OURS >>>>>>> theirs f g h
+a b c d OURS f UPSTREAM h
+a b c d <<<<<<< ours THEIRS ======= OURS >>>>>>> theirs f g h'
+
+# Without the pristine file, or without index lines, there is no merge base and git applies the patch
+# directly: it lands where upstream has left the lines around our change alone.
+out=$(
+    revendored no-base
+    sed 's/e/THEIRS/' pristine/one > one
+    sed 's/a/UPSTREAM/' pristine/two > two
+    sed '/^index /d' two.patch > unindexed.patch
+    apply_patch one
+    apply_patch unindexed pristine/two
+    paste -s -d ' ' one two
+)
+apply_verdict "a patch with no merge base is applied directly, or answers failed" \
+    "a patch with no merge base is not applied directly, or does not answer failed" \
+    'one: failed 1
+unindexed: clean 0
+a b c d THEIRS f g h
+UPSTREAM b c d OURS f g h'
+
+# After a re-vendor a file can be in the index alone, or in the working tree alone. One that upstream has
+# dropped stays away, one that our patch adds is there again, and one that our patch leaves out goes.
+out=$(
+    revendored dropped
+    echo OURS > added
+    vox_patch_diff /dev/null added added > added.patch
+    git add added
+    rm one added
+    echo THEIRS > extra
+    vox_patch_diff extra /dev/null extra > extra.patch
+    apply_patch one pristine/one
+    apply_patch added
+    apply_patch extra
+    git status --porcelain one added extra
+)
+apply_verdict "a file that upstream dropped stays away, one that a patch adds comes back, one it leaves out goes" \
+    "a file that upstream dropped, or that a patch adds or leaves out, is not as the patch wants it" \
+    'one: failed 1
+added: clean 0
+extra: clean 0
+A  added
+D  one'
+
+# Which files a patch covers is read out of the patch, in one place for every script and workflow.
+out=$(grep -rnE 'apply --num[s]tat' scripts .github)
+if [[ "$out" == scripts/lib/patches.sh:* && "$out" != *$'\n'* ]]; then
+    ok "one helper reads the files of a patch"
+else
+    bad "the files of a patch are read in more places than the helper in scripts/lib/patches.sh" \
+        "$(printf '%s' "$out" | cut -d: -f1,2 | tr '\n' ' ')"
+fi
+
 log_blue "── the published schemas repository ────────────────────────"
 # schemas-repo/ is the template; razvan-eduard/VoxApps-schemas is what people fork. The mirror there
 # syncs remote-schemas and validate_schemas.py — never its own workflow — so a change made here to

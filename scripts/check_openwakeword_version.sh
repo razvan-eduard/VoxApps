@@ -8,6 +8,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/upstream_report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
 
+# shellcheck source=scripts/lib/patches.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/patches.sh"
+
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SUBMODULE_DIR="$PROJECT_ROOT/vendor/openwakeword-android-kt"
 UPSTREAM_URL="https://github.com/Re-MENTIA/openwakeword-android-kt.git"
@@ -90,7 +93,7 @@ if [ "$CURRENT_TAG" != "$LATEST_TAG" ]; then
         REL_PATHS=()
         while read -r path; do
             REL_PATHS+=("$path")
-        done < <(cd "$PROJECT_ROOT" && git apply --numstat "$PATCH_FILE" | awk '{print $3}')
+        done < <(cd "$PROJECT_ROOT" && vox_patch_files "$PATCH_FILE")
 
         BACKUP_DIR="$BACKUP_ROOT"
         FETCH_OK=true

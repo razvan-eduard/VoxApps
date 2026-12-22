@@ -8,6 +8,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/upstream_report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
 
+# shellcheck source=scripts/lib/patches.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/patches.sh"
+
 # Must match STALENESS_FLOOR_DAYS in .github/workflows/sync-ppocr-sdk.yml. This is the only upstream
 # followed by default branch rather than by tag, so nobody upstream decides a commit is ready — the
 # wait stands in for that. Reporting the tip here while the bot takes a week-old commit would have
@@ -102,7 +105,7 @@ if [ "$CURRENT_SHA" != "$LATEST_SHA" ]; then
         REL_PATHS=()
         while read -r path; do
             REL_PATHS+=("${path#vendor/ppocr-sdk/}")
-        done < <(cd "$PROJECT_ROOT" && git apply --numstat "$PATCH_FILE" | awk '{print $3}')
+        done < <(cd "$PROJECT_ROOT" && vox_patch_files "$PATCH_FILE")
 
         BACKUP_DIR="$BACKUP_ROOT"
         FETCH_OK=true

@@ -143,12 +143,12 @@ jobs:
             PRISTINE=()
             while read -r rel; do
               PRISTINE+=("vendor/paddleocr-upstream/deploy/ppocr-android/ppocr-sdk/${rel#vendor/ppocr-sdk/}")
-            done < <(git apply --numstat "$patch" | awk '{print $3}')
+            done < <(vox_patch_files "$patch")
 
             case "$(vox_patch_apply_3way "$patch" "${PRISTINE[@]}")" in
               clean)    echo "    applied" ;;
               conflict) echo "    applied with conflicts in:"
-                        vox_patch_conflicts | sed 's/^/      /'
+                        vox_patch_conflicts "$patch" | sed 's/^/      /'
                         # One conflict decides the whole step: a tree with markers in it is not
                         # something to hand to a build and describe as clean.
                         STATUS="conflict" ;;
