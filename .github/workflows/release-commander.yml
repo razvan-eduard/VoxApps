@@ -85,7 +85,7 @@ jobs:
           # The NDK comes from gradle/libs.versions.toml, the same file scripts/lib/common.sh
           # resolves it from — restating it here is how a release and a CI run end up compiling the
           # same library with different compilers.
-          NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml | sed 's/.*"\(.*\)".*/\1/')
+          NDK_VERSION=$(./scripts/vox native ndk-pin)
           sdkmanager --install "ndk;${NDK_VERSION}" "cmake;3.22.1" "build-tools;36.0.0"
 
 

@@ -1150,8 +1150,10 @@ licence_faults() {
 # have it in NDK_VERSION; a step that needs it at once assigns what the call prints, on a line of its
 # own, where a call that fails stops the step. A call is the end of its line, so that nothing after it
 # hides that it failed. A job runs `sdkmanager --licenses` in one step at most, the one with the call.
-# The key of the OpenCV cache names the NDK, which decides what it holds.
+# The key of the OpenCV cache names the NDK, which decides what it holds. NDK_WORKFLOWS lists the
+# workflows that install an NDK.
 NDK_WORKFLOWS=(.github/workflows/ci.yml .github/workflows/instrumented-tests.yml
+    .github/workflows/release-commander.yml .github/workflows/release-vision.yml
     .github/workflows/sync-llama.yml .github/workflows/sync-opencv.yml
     .github/workflows/sync-ppocr-sdk.yml .github/workflows/sync-whisper.yml)
 ndk_faults() {
@@ -1168,7 +1170,6 @@ ndk_faults() {
             }
             /^  [^ ]/ { step_end(); accepting = set = 0 }
             /^      - / { step_end() }
-            /ndk.*libs\.versions\.toml|\^ndk/ { fault("parses the NDK pin inline") }
             /sdkmanager.* --licenses/ { accepts = 1 }
             {
                 line = $0
@@ -1186,6 +1187,15 @@ ndk_faults() {
                 if (!called) fault("does not call the route")
                 if (!installs) fault("does not install the pinned NDK")
             }'
+    done
+}
+# No workflow reads the pin out of the version catalogue itself, one that installs no NDK included. A
+# line is such a read when it names the catalogue and the ndk key, in either order, or anchors the key.
+inline_pin_faults() {
+    local wf
+    for wf in "$@"; do
+        uncommented "$wf" | awk -v name="$(basename "$wf" .yml)" '
+            /ndk.*libs\.versions\.toml|libs\.versions\.toml.*ndk|\^ndk/ { print name " parses the NDK pin inline" }'
     done
 }
 
@@ -1230,6 +1240,13 @@ none_of "LICENCE_WORKFLOWS lists the workflows that use the setup action and no 
 none_of "${#LICENCE_WORKFLOWS[@]} workflows pass the licence input under the name the setup action defines" \
     "a workflow passes the licence input under another name" \
     "$(licence_faults "${LICENCE_WORKFLOWS[@]}")"
+every_workflow=(.github/workflows/*.y*ml)
+none_of "none of the ${#every_workflow[@]} workflows parses the NDK pin inline" "a workflow parses the NDK pin inline" \
+    "$(inline_pin_faults "${every_workflow[@]}")"
+none_of "NDK_WORKFLOWS lists the workflows that install an NDK and no other" \
+    "NDK_WORKFLOWS differs from the workflows that install an NDK" \
+    "$(LC_ALL=C comm -3 <(printf '%s\n' "${NDK_WORKFLOWS[@]}" | LC_ALL=C sort) \
+        <(grep -lE '^[^#]*ndk;' "${every_workflow[@]}" | LC_ALL=C sort))"
 for wf in "${NDK_WORKFLOWS[@]}"; do
     name=$(basename "$wf" .yml)
     none_of "$name: takes the NDK pin from its vox route, and accepts the SDK licences beside it or not at all" \
@@ -1308,10 +1325,12 @@ for name in instrumented-tests ci release-notes; do
     finds licence_faults "$name" "the licence input under its old name" "names accept-android-licenses" \
         -e 's/accept-android-sdk-licenses/accept-android-licenses/'
 done
-finds ndk_faults sync-llama "an inline parse of the NDK pin" "parses the NDK pin inline" \
+finds inline_pin_faults sync-llama "an inline parse of the NDK pin" "parses the NDK pin inline" \
     -e 's|[.]/scripts/vox native ndk-pin|grep -m1 "ndk = " gradle/libs.versions.toml|'
-finds ndk_faults sync-whisper "an inline parse that names the file first" "parses the NDK pin inline" \
-    -e 's#[.]/scripts/vox native ndk-pin#cat gradle/libs.versions.toml | grep "^ndk = "#'
+finds inline_pin_faults sync-whisper "an inline parse that names the file first" "parses the NDK pin inline" \
+    -e 's#[.]/scripts/vox native ndk-pin#cat gradle/libs.versions.toml | grep "ndk = "#'
+finds inline_pin_faults release-notes "an inline parse where no NDK is installed" "parses the NDK pin inline" \
+    -e 's|run: chmod .*|run: grep -m1 "^ndk = " catalogue|'
 finds ndk_faults ci "a commented-out call of the NDK route" "does not call the route" \
     -e 's|run: [.]/scripts/vox native ndk-pin|# &|'
 finds ndk_faults ci "a call of the NDK route whose failure is ignored" "does not call the route" \
@@ -1361,7 +1380,7 @@ cat >> "$COPIES/sync-whisper.yml" <<'EOF'
           # git submodule update --init --recursive vendor/makeacopy-upstream
           true # git submodule update --init vendor/opencv
 EOF
-faults=$(for check in recursion_faults init_faults order_faults licence_faults ndk_faults; do
+faults=$(for check in recursion_faults init_faults order_faults licence_faults ndk_faults inline_pin_faults; do
              "$check" "$COPIES/sync-whisper.yml"
          done)
 if [ -z "$faults" ]; then

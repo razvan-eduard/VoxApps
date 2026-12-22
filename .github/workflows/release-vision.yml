@@ -77,7 +77,7 @@ jobs:
       - name: Install the pinned NDK and CMake
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml | sed 's/.*"\(.*\)".*/\1/')
+          NDK_VERSION=$(./scripts/vox native ndk-pin)
           sdkmanager --install "ndk;${NDK_VERSION}" "cmake;3.22.1"
 
       - name: Grant execute permission for gradlew
