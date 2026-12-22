@@ -1163,9 +1163,9 @@ fi
 
 log_blue "── the published llama runtime ─────────────────────────────"
 #
-# Same shape as the Whisper gate above: AGP excludes libllama.so from every release build and the
-# app downloads it from a per-commit release published by hand, so the pin can move without the
-# runtime moving with it.
+# Same shape as the Whisper gate above, in `full` alone: that mode excludes libllama.so from the
+# release build and the app downloads it from a per-commit release published by hand, so the pin can
+# move without the runtime moving with it.
 if grep -q "check llama-published" "$RELEASES/release-commander.yml"; then
     ok "the release gates on the published llama runtime matching the pin"
 else
@@ -2211,6 +2211,10 @@ log_blue "── the release workflows do the same things ───────�
 # provenance stand with the call, since a called workflow cannot raise what the calling job grants. The
 # reusable workflow sets none itself, and no concurrency group: the run that calls it holds the group of
 # its app. Its steps in PUBLISHING ask for a run that publishes: a push, or a dispatch that is told to.
+# Every build checks the certificate of its APK, and fetches the history and the tags before it writes
+# the changelog, which reads both. A gate on a published runtime stands for the APKs that leave the
+# runtime out: of an app that downloads its runtimes, Whisper in every DLC mode and llama in `full`. The
+# failure of a step ends the job, whichever step it is.
 #
 # `release_faults FILE...` prints what of the above does not hold, for a release or for the reusable
 # workflow, and what release_of cannot read in it.
@@ -2230,10 +2234,23 @@ RELEASE_KEYSTORE_BASE64: true
 RELEASE_KEYSTORE_PASSWORD: true" ] || echo "$name does not require the two keystore secrets"
             ! grep -qE '^ *(permissions|concurrency):' <<< "$text" \
                 || echo "$name sets permissions or a concurrency group, which are its caller's"
+            ! grep -q continue-on-error <<< "$text" || echo "$name goes on after a step that fails"
+            [ "$(grep -E '^ +(run: git fetch|- name: Generate CHANGELOG)' <<< "$text")" = "\
+        run: git fetch --prune --unshallow --tags origin
+      - name: Generate CHANGELOG.md" ] || echo "$name writes the changelog without the history and the tags"
             for line in "${PUBLISHING[@]}"; do
                 grep -qxF "        if: steps.check_bump.outputs.changed != 'false' && $IF_PUBLISHED" \
                     <<< "$(step "$wf" "$line")" || echo "$name does not ask for a run that publishes: $line"
             done
+            while IFS='|' read -r line says; do
+                grep -qxF "        if: steps.check_bump.outputs.changed != 'false'$says" \
+                    <<< "$(step "$wf" "$line")" || echo "$name does not run this step for the builds it is for and no other: $line"
+            done <<'EOF'
+Verify the APK is signed|
+Deepen checkout for changelog|
+The published Whisper runtime matches this source| && inputs.published-runtimes
+The published llama runtime matches this source| && inputs.published-runtimes && steps.dlc.outputs.mode == 'full'
+EOF
             continue
         fi
         release_of "$wf" | sed -n "s/^unread in the call: /$name has a line that release_of cannot read: /p"
@@ -2313,7 +2330,7 @@ if [ "$RELEASE_WF_COUNT" -eq 6 ]; then
 else
     bad "the parity loop saw $RELEASE_WF_COUNT release workflows, expected 6"
 fi
-none_of "the reusable release requires both keystore secrets, publishes from no dispatch unasked, and leaves its grants to the caller" \
+none_of "the reusable release requires both keystore secrets, runs its gates for the builds they are for, publishes from no dispatch unasked, and leaves its grants to the caller" \
     "the reusable release does not take a call as a release makes it" "$(release_faults "$RELEASE_WF")"
 
 finds release_faults .github/workflows/release-expenses.yml "a call without the keystore password" \
@@ -2348,6 +2365,21 @@ for line in "${PUBLISHING[@]}"; do
     finds release_faults reusable-release "an inverted condition of '$line'" "a run that publishes: $line" \
         -e "/name: $line$/,/ if: /s/\(github.event_name !=/(github.event_name ==/"
 done
+
+finds release_faults reusable-release "a certificate step that a build skips" "no other: Verify the APK is signed" \
+    -e "/name: Verify the APK is signed/,/ if: /s/!= 'false'/== 'false'/"
+finds release_faults reusable-release "a step whose failure counts for nothing" "goes on after a step that fails" \
+    -e '/name: Native libraries satisfy/{p;s/- name: .*/  continue-on-error: true/;}'
+finds release_faults reusable-release "a changelog from a shallow checkout" "without the history and the tags" \
+    -e '/name: Deepen checkout/,/ run: /d'
+finds release_faults reusable-release "a checkout deepened after the changelog" "without the history and the tags" \
+    -e '/name: Deepen checkout/,/ run: /{H;d;}' -e '/name: Upload artifact/{x;G;}'
+finds release_faults reusable-release "a llama gate for every DLC mode" "no other: The published llama" \
+    -e "/name: The published llama/,/ if: /s/ && steps\.dlc.*//"
+finds release_faults reusable-release "a llama gate for the APKs that hold the runtime" "no other: The published llama" \
+    -e "/name: The published llama/,/ if: /s/mode == /mode != /"
+finds release_faults reusable-release "a Whisper gate for one DLC mode" "no other: The published Whisper" \
+    -e "/name: The published Whisper/,/ if: /s/( if: .*)/\1 \&\& steps.dlc.outputs.mode == 'full'/"
 
 for off in false "false  # planted" False "\${{ false }}"; do
     finds missing_gates .github/workflows/release-hub.yml "a smoke test turned off by '$off'" "smoke-gate" \
@@ -2416,6 +2448,155 @@ for file in "${APP_BUILDS[@]}"; do
             -e "/$name/{p;s|.*|// $name|;}"
     done
 done
+
+log_blue "── what a release says and who signs it ────────────────────"
+# `release_run FILE TAG STEP DIR` runs a step of FILE in DIR as `run_step` does, for the release of TAG.
+# FILE is a release, or a copy of the reusable workflow, which is read as the release of Notes gets it.
+scratch ISSUED
+release_run() {
+    release_of "$1" | sed -e "s|\${{ steps\.version\.outputs\.tag }}|$2|g" \
+        -e 's|\${{ github\.repository }}|planted/repository|g' > "$ISSUED/workflow.yml"
+    run_step "$ISSUED/workflow.yml" "$3" "$4"
+}
+
+none_of "no workflow has GitHub generate notes, which list the changes of every app" \
+    "a workflow has GitHub generate notes, which list the changes of every app" \
+    "$(grep -l generate_release_notes "${every_workflow[@]}")"
+
+# A changelog begins at the newest version among the tags of its own app in the history before the
+# release, less the tag of the release itself: one without a published release is moved forward. A tag
+# with no number behind its `-v` is no version.
+#
+# `changelog_faults FILE` prints each line of its table that the changelog of FILE does not match: where
+# a release is made, its tag, the tag the changelog begins at, and how many changes it lists. The
+# repository has the commits one to five on main, one beside the last and one on top of the first, each
+# a change to three apps.
+changelog_fixture() (
+    set -e
+    git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c user.email=t@t -c user.name=t "$@"; }
+    change() {
+        local tag
+        echo "$1" | tee vox-notes/file vox-commander/file > vox-hub/file
+        git add .
+        git commit -qm "feat: $1"
+        for tag in "${@:2}"; do git tag "$tag"; done
+    }
+    git init -q "$1"
+    cd "$1"
+    git checkout -q -b main
+    mkdir vox-notes vox-commander vox-hub
+    change one notes-v0.1 commander-v0.9-beta
+    change two notes-v0.2-beta.10
+    change three notes-v0.2-beta.1 notes-v0.2-beta.2
+    change four notes-v0.2 notes-vnext
+    git checkout -q -b beside
+    change beside notes-v0.9 commander-v1.0
+    git checkout -q main
+    change five
+    git checkout -q -b patched notes-v0.1
+    change patched
+)
+changelog_faults() {
+    local repo=$ISSUED/repo app at tag from changes want said
+    app=$(basename "$1" .yml)
+    app=${app#release-}
+    [ "$app" != reusable-release ] || app=notes
+    while IFS='|' read -r at tag from changes; do
+        [ "${tag%-v*}" = "$app" ] || continue
+        git -C "$repo" checkout -q "$at"
+        rm -f "$repo/CHANGELOG.md"
+        release_run "$1" "$tag" "Generate CHANGELOG.md" "$repo" > /dev/null
+        said=$(awk '/^https:/ { link = $0; sub(/.*planted\/repository\/(commits\/)?/, "", link) }
+            /^- feat: / { n++ } END { print link " with " (n + 0) }' "$repo/CHANGELOG.md" 2>&1)
+        want="${from:+compare/$from...}$tag with $changes"
+        [ "$said" = "$want" ] || echo "$tag on $at gives $said, and not $want"
+    done <<'EOF'
+main|notes-v1.0|notes-v0.2|1
+patched|notes-v0.1.1|notes-v0.1|1
+main|notes-v0.2|notes-v0.2-beta.10|3
+notes-v0.2|notes-v0.3|notes-v0.2-beta.10|2
+notes-v0.1|notes-v0.1||1
+main|commander-v0.10-beta|commander-v0.9-beta|4
+main|hub-v0.1||5
+EOF
+}
+changelog_fixture "$ISSUED/repo" > "$ISSUED/log" 2>&1; rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "no throwaway repository for the changelogs: the tag they begin at is untested" "$(tail -1 "$ISSUED/log")"
+else
+    for app in notes commander hub; do
+        none_of "$app: a changelog begins at the app's own newest tag before the release" \
+            "$app: a changelog does not begin at the app's own newest tag before the release" \
+            "$(changelog_faults ".github/workflows/release-$app.yml")"
+    done
+    finds changelog_faults reusable-release "a tag that is not in the history of the release" \
+        "gives compare/notes-v0.9..." -e 's/ --merged HEAD\^//'
+    finds changelog_faults reusable-release "a tag of the release compared as a pattern" \
+        "gives compare/notes-v0.1...notes-v0.2 with" -e 's/grep -vxF/grep -v/'
+    finds changelog_faults reusable-release "a pre-release taken as later than its final release" \
+        "gives compare/notes-v0.2-beta.10...notes-v1.0 with" -e 's/ -c versionsort\.suffix=-//'
+fi
+
+# An APK passes when apksigner verifies it and its one signer has the certificate whose digest the step
+# names. The stand-in for apksigner prints the lines apksigner has for a signer. It calls the one signer
+# of an APK `Signer #1` up to build-tools 36. From 37 on it names the newest signature scheme of the APK:
+# `V3.0 Signer:` with a v3 signature, `V2 Signer:` with none newer than v2.
+#
+# `signature_faults FILE` prints each line of its table that the step does not match: what it does, the
+# exit code of apksigner, and what that prints a digest of, the expected one (KEY) or another (OTHER).
+# A step that fails has to show the expected digest and each one it was given.
+APKSIGNER=$ISSUED/sdk/build-tools/36.0.0/apksigner
+mkdir -p "${APKSIGNER%/*}" "$ISSUED/signed"
+cat > "$APKSIGNER" <<'EOF'
+#!/bin/bash
+[ "$*" = "verify --print-certs VoxNotes-notes-v0.1.apk" ] || exit 64
+cat "$0.printed"
+exit "$(cat "$0.exit")"
+EOF
+chmod +x "$APKSIGNER"
+signature_faults() {
+    local key other does code items out rc verdict digest
+    key=$(step "$1" "Verify the APK is signed" | sed -n 's/^ *EXPECTED_CERTIFICATE: //p')
+    [[ "$key" =~ ^[0-9a-f]{64}$ ]] || echo "expects no SHA-256 digest: ${key:-none}"
+    other=$(printf '%064d' 0)
+    while IFS='|' read -r does code items; do
+        echo "$code" > "$APKSIGNER.exit"
+        awk -F ';' -v KEY="$key" -v OTHER="$other" '{
+            for (i = 1; i <= NF; i++) {
+                digest = ($i ~ / KEY$/) ? KEY : OTHER
+                sub(/ [A-Z]+$/, "", $i)
+                print $i " DN: CN=Planted\n" $i " SHA-256 digest: " digest "\n" $i " SHA-1 digest: 0\n" $i " MD5 digest: 0"
+            }
+        }' <<< "$items" > "$APKSIGNER.printed"
+        out=$(ANDROID_HOME=$ISSUED/sdk release_run "$1" notes-v0.1 "Verify the APK is signed" "$ISSUED/signed"); rc=$?
+        verdict=passes
+        if [ "$rc" -ne 0 ]; then
+            verdict=fails
+            for digest in "$key" $(grep -oE '[0-9a-f]{64}$' "$APKSIGNER.printed"); do
+                [[ "$(grep '^::error::' <<< "$out")" == *"$digest"* ]] || verdict="fails without a word of $digest"
+            done
+        fi
+        [ "$verdict" = "$does" ] || echo "$verdict on exit $code with ${items:-no signer}"
+    done <<'EOF'
+passes|0|Signer #1 certificate KEY
+passes|0|V3.0 Signer: certificate KEY
+passes|0|Signer #1 certificate KEY;Signer #1 public key OTHER;Source Stamp Signer certificate OTHER
+fails|0|Signer #1 certificate OTHER
+fails|0|V3.0 Signer: certificate OTHER
+fails|0|Signer #1 certificate KEY;Signer #2 certificate OTHER
+fails|0|V3.0 Signer: certificate OTHER;Source Stamp Signer: certificate KEY
+fails|0|
+fails|1|Signer #1 certificate KEY
+EOF
+}
+none_of "a release passes an APK that is signed with the expected certificate alone, and names both digests of any other" \
+    "a release does not judge an APK by the certificate it is signed with" "$(signature_faults "$RELEASE_WF")"
+finds signature_faults reusable-release "a failure of apksigner that counts for nothing" "passes on exit 1" \
+    -e 's/\|\| STATUS=.*/|| true/'
+finds signature_faults reusable-release "a source stamp taken for a signer" "Source Stamp Signer certificate OTHER" \
+    -e 's, && !/\^Source Stamp /,,'
+finds signature_faults reusable-release "a second signer left unread" "with Signer #1 certificate KEY;Signer #2 certificate OTHER" \
+    -e "s/paste -sd ' ' -/head -n 1/"
 
 log_blue "── the smoke check judges the app's own process ────────────"
 # `vox check smoke` on a stub adb: the app is alive, and the crash buffer is the file crashes,

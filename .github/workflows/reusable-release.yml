@@ -38,11 +38,7 @@ on:
         type: string
         default: ''
       published-runtimes:
-        description: The app downloads the Whisper and llama runtimes from releases of their own. The build reads the digests of those releases, and the job checks that both match this source.
-        type: boolean
-        default: false
-      repository-wide-notes:
-        description: Start the changelog at the nearest tag before this commit, whichever app's it is, and append the notes GitHub generates. Without it the changelog starts at the newest tag of this app.
+        description: The app downloads the runtimes its APK leaves out, Whisper always and llama in `full`, from releases of their own. The build reads the digests of both releases, and the job checks that each one the app downloads from matches this source.
         type: boolean
         default: false
       upload-artifact:
@@ -205,14 +201,30 @@ jobs:
       # wrongly-signed build installs over nothing and, for a signature-level IPC app, silently
       # breaks first-party routing. Gradle only signs when it sees the keystore env vars, so assert
       # rather than assume.
+      #
+      # EXPECTED_CERTIFICATE is the SHA-256 digest of the public certificate of the release key, which
+      # is no secret: every APK carries that certificate. A fork that signs with a key of its own puts
+      # the digest of its own certificate there.
       - name: Verify the APK is signed
         if: steps.check_bump.outputs.changed != 'false'
+        env:
+          EXPECTED_CERTIFICATE: 540b09cb7ab8750557c9fb7145f93dceed853fbd47d46026cd08a68ae3405431
         run: |
           # -L: on a runner the SDK path can be a tree of symlinks, and an unfollowed find
           # matches nothing (see scripts/lib/common.sh).
           BUILD_TOOLS="$(find -L "$ANDROID_HOME/build-tools" -maxdepth 1 -type d | sort -V | tail -1)"
-          "$BUILD_TOOLS/apksigner" verify --print-certs \
-            "${{ inputs.artifact }}-${{ steps.version.outputs.tag }}.apk"
+          APK="${{ inputs.artifact }}-${{ steps.version.outputs.tag }}.apk"
+          STATUS=0
+          PRINTED=$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK") || STATUS=$?
+          echo "$PRINTED"
+          # Each signer has the line `<signer> certificate SHA-256 digest: <digest>`, under a name that
+          # changes with the version of apksigner. A source stamp has such a line too, and is no signer.
+          FOUND=$(echo "$PRINTED" \
+            | awk '/ certificate SHA-256 digest: / && !/^Source Stamp / { print $NF }' | paste -sd ' ' -)
+          if [ "$STATUS" -ne 0 ] || [ "$FOUND" != "$EXPECTED_CERTIFICATE" ]; then
+            echo "::error::$APK is not signed with the release certificate alone: expected $EXPECTED_CERTIFICATE, found ${FOUND:-none}, apksigner exit $STATUS"
+            exit 1
+          fi
 
       # The digests the app verifies its downloads against ride inside the APK as generated
       # assets. Nothing else fails when the wiring that stages them is lost — build, suite and
@@ -271,12 +283,12 @@ jobs:
         id: changelog
         run: |
           TAG="${{ steps.version.outputs.tag }}"
-          # Find previous tag
-          if [ "${{ inputs.repository-wide-notes }}" = "true" ]; then
-            PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          else
-            PREV_TAG=$(git tag -l "${{ inputs.app }}-v*" --sort=-v:refname | grep -v "$TAG" | head -n 1 || echo "")
-          fi
+          # Find previous tag: the newest version among this app's tags in the history before this
+          # commit. The tag being released can stand there, since one without a published release is
+          # moved forward. The suffix setting makes git order every <version>-<pre-release> before
+          # <version> itself.
+          PREV_TAG=$(git -c versionsort.suffix=- tag -l "${{ inputs.app }}-v[0-9]*" --merged HEAD^ --sort=-v:refname \
+            | grep -vxF -- "$TAG" | head -n 1 || echo "")
           if [ -n "$PREV_TAG" ]; then
             RANGE="${PREV_TAG}..HEAD"
           else
@@ -407,10 +419,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same gate for the llama runtime: excluded from every release build, downloaded from its
-      # per-commit release, published by hand — so the pin can move without the runtime moving.
+      # Same gate for the llama runtime, in `full` alone: that mode leaves libllama.so out of the APK,
+      # and the app downloads it from its per-commit release, published by hand — so the pin can move
+      # without the runtime moving. A `minimal` APK holds the library.
       - name: The published llama runtime matches this source
-        if: steps.check_bump.outputs.changed != 'false' && inputs.published-runtimes
+        if: steps.check_bump.outputs.changed != 'false' && inputs.published-runtimes && steps.dlc.outputs.mode == 'full'
         run: ./scripts/vox check llama-published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -475,7 +488,6 @@ jobs:
             CHANGELOG.md
             ${{ steps.dlc.outputs.mode == 'full' && format('vox-{0}/build/dlc-libs/*.so', inputs.app) || '' }}
           body_path: CHANGELOG.md
-          generate_release_notes: ${{ inputs.repository-wide-notes }}
           draft: false
           prerelease: ${{ steps.version.outputs.is_prerelease }}
         env:

@@ -57,7 +57,6 @@ jobs:
       # build-tools for zipalign/apksigner.
       sdk-packages: cmake;3.22.1 build-tools;36.0.0
       published-runtimes: true
-      repository-wide-notes: true
       upload-artifact: true
     secrets:
       RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
