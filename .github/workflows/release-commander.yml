@@ -389,9 +389,16 @@ jobs:
           # so they are added to the set being checked. Without them the APK looks as though its
           # JNI bridge has no runtime, which would make `full` checked less thoroughly than
           # `minimal`, exactly backwards.
+          #
+          # libllama.so is not in the APK either, and no other library needs it, so the check cannot
+          # tell that it was not given: the step looks for the file itself. It is read where the
+          # native build leaves it, since build/dlc-libs holds the release assets and it is not one
+          # of them. libwhisper.so and libomp.so are built into the same folder and checked with it.
           EXTRA=""
           if [ "${{ steps.dlc.outputs.mode }}" = "full" ]; then
-            EXTRA="--with-libs vox-commander/build/dlc-libs"
+            BUILT=vox-commander/src/main/jniLibs/arm64-v8a
+            [ -f "$BUILT/libllama.so" ] || { echo "::error::$BUILT/libllama.so is missing"; exit 1; }
+            EXTRA="--with-libs vox-commander/build/dlc-libs --with-libs $BUILT"
           fi
           # shellcheck disable=SC2086
           ./scripts/vox check pairing VoxCommander-*.apk $EXTRA

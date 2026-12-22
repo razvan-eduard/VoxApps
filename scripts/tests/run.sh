@@ -578,6 +578,15 @@ for staged, lib in (("other", "libother.so"), ("runtime", "libabsent.so")):
     os.mkdir(os.path.join(root, staged))
     with open(os.path.join(root, staged, lib), "wb") as out:
         out.write(elf("libc.so"))
+
+app = os.path.join(root, "release", "vox-commander")
+for folder, libs in (("build/dlc-libs", ("libonnxruntime.so", "libsherpa-onnx-jni.so", "libvosk.so")),
+                     ("src/main/jniLibs/arm64-v8a", ("libllama.so",))):
+    os.makedirs(os.path.join(app, folder))
+    for lib in libs:
+        with open(os.path.join(app, folder, lib), "wb") as out:
+            out.write(elf("libabsent.so"))
+zipfile.ZipFile(os.path.join(root, "release", "VoxCommander-v0.apk"), "w").close()
 PYEOF
 pairing() {
     env -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT HOME="$PAIRING" \
@@ -600,6 +609,44 @@ if [ "$rc" -eq 0 ] && [[ "$out" == *✓* ]]; then
 else
     bad "pairing fails with every needed library there" \
         "exit $rc: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+fi
+
+# What Commander's release gives the check: the step of the workflow runs in a tree that holds, where
+# the build puts it, a stand-in for each library that only a `full` APK leaves out. Each of them
+# needs libabsent.so, so the check names every library it was given; the stand-in APK holds none.
+# `release_pairing MODE` puts the step's output in $out, its exit code in $rc and those names in $given.
+cp -R scripts "$PAIRING/release/"
+release_pairing() {
+    local step
+    step=$(awk '/^ *- name: / { on = /- name: Native libraries satisfy each other$/; body = 0 }
+                on && body
+                /^ *run: \|$/ { body = 1 }' .github/workflows/release-commander.yml \
+        | sed "s/\${{ steps\.dlc\.outputs\.mode }}/$1/")
+    out=$(cd "$PAIRING/release" \
+        && env -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT HOME="$PAIRING" bash -c "$step" 2>&1); rc=$?
+    given=$(printf '%s\n' "$out" | awk '$3 == "needs" { print $2 }' | sort | tr '\n' ' ')
+}
+release_pairing full
+if [ "$given" = "libllama.so libonnxruntime.so libsherpa-onnx-jni.so libvosk.so " ]; then
+    ok "in full mode, commander's release checks each library that only a full APK leaves out"
+else
+    bad "in full mode, commander's release does not check each library that only a full APK leaves out" \
+        "checked: ${given:-none}: $(printf '%s' "$out" | tail -1)"
+fi
+release_pairing minimal
+if [ "$rc" -eq 0 ] && [ -z "$given" ] && [[ "$out" == *✓* ]]; then
+    ok "in minimal mode, commander's release checks the APK alone"
+else
+    bad "in minimal mode, commander's release does not check the APK alone" \
+        "exit $rc, also checked: ${given:-none}: $(printf '%s' "$out" | tail -1)"
+fi
+rm "$PAIRING/release/vox-commander/src/main/jniLibs/arm64-v8a/libllama.so"
+release_pairing full
+if [ "$rc" -ne 0 ] && [ -z "$given" ] && [[ "$out" == *"::error::"*libllama.so* ]]; then
+    ok "in full mode, commander's release stops when libllama.so is not there to check"
+else
+    bad "in full mode, commander's release goes on to the check without libllama.so" \
+        "exit $rc, checked: ${given:-none}: $(printf '%s' "$out" | tail -1)"
 fi
 
 log_blue "── the sync workflows' dedup gate ──────────────────────────"
@@ -1206,6 +1253,42 @@ else
     bad "commander dlcLibs and NativeLibManager.libs disagree" \
         "gradle=[${C_GRADLE//$'\n'/ }] kt=[${C_KT//$'\n'/ }]"
 fi
+
+# The task that stages those libraries is one class with one registration, which both apps configure.
+staging=$(git grep --untracked -hcE 'class StageDlcLibs|register<StageDlcLibs>' -- 'build-logic/*.kt' 'build-logic/*.kts' \
+    | awk '{ n += $1 } END { print n + 0 }')
+elsewhere=$(git grep --untracked -lE 'class StageDlcLibs|register<StageDlcLibs>' -- '*.kt' '*.kts' ':!build-logic')
+if [ "$staging" -eq 2 ] && [ -z "$elsewhere" ]; then
+    ok "the DLC staging task is defined and registered once, in build-logic"
+else
+    bad "the DLC staging task is not defined and registered once, in build-logic" \
+        "lines in build-logic: $staging, files elsewhere: ${elsewhere//$'\n'/ }"
+fi
+
+# The release workflows name that task, the folder it stages to and its digest asset, and the app
+# reads the asset: each name is the one build-logic gives.
+dlc_name() { sed -nE "s/.*$1\"([^\"]+)\".*/\1/p" "build-logic/src/main/kotlin/$2"; }
+dlc_name_faults() {
+    local task folder asset app wf text
+    task=$(dlc_name 'register<StageDlcLibs>\(' voxapps.dlc-libs.gradle.kts)
+    folder=$(dlc_name 'stagingDir\.set\(.*dir\(' voxapps.dlc-libs.gradle.kts)
+    asset=$(dlc_name 'File\(assets, ' StageDlcLibs.kt)
+    [ -n "$task" ] && [ -n "$folder" ] && [ -n "$asset" ] \
+        || echo "not found in build-logic: task [$task], folder [$folder], asset [$asset]"
+    for app in commander vision; do
+        wf=.github/workflows/release-$app.yml
+        grep -qwF -- "$task" "$wf" || echo "release-$app does not name the task $task"
+        text=$(uncommented "$wf")
+        [[ "$text" == *"--with-libs vox-$app/build/$folder"[\ \"]* ]] \
+            || echo "release-$app does not check the libraries in build/$folder"
+        [[ "$text" == *"'vox-$app/build/$folder/*.so'"* ]] || echo "release-$app does not upload build/$folder"
+        [[ "$text" == *"\"assets/$asset\""* ]] || echo "release-$app does not look for assets/$asset"
+    done
+    grep -qF "DIGEST_ASSET = \"$asset\"" core/nativelibs/src/main/java/com/voxapps/nativelibs/NativeLibs.kt \
+        || echo "NativeLibs.kt does not read the asset $asset"
+}
+none_of "build-logic, the release workflows and NativeLibs.kt agree on the DLC task, folder and asset" \
+    "build-logic and a reader of the DLC task, folder or asset disagree on a name" "$(dlc_name_faults)"
 
 V_GRADLE=$(so_list vox-vision/build.gradle.kts 'val dlcLibs = listOf(')
 V_KT=$(so_list vox-vision/src/main/java/com/voxapps/vision/data/NativeLibManager.kt 'libs = listOf(')
