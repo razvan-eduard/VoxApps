@@ -2140,6 +2140,24 @@ dlc_name_faults() {
 none_of "build-logic, the release workflows and NativeLibs.kt agree on the DLC task, folder and asset" \
     "build-logic and a reader of the DLC task, folder or asset disagree on a name" "$(dlc_name_faults)"
 
+# The release signing config is defined once, in build-logic, with the key and the schemes that every
+# release has, and put on the release build type there: six lines of code. No other build file holds a
+# signing block, a keystore val or a read of the keystore environment; a comment may name them.
+signing_lines='signingConfigs( \{|\.(create|register)\()|signingConfig = |keyAlias = "vox-apps"$'
+signing_lines="$signing_lines|enableV1Signing = false\$|enableV[23]Signing = true\$"
+release_signing=$(git grep --untracked -hE "^ +($signing_lines)" -- 'build-logic/*.kt' 'build-logic/*.kts' \
+    | wc -l | tr -d ' ')
+release_wired=$(git grep --untracked -hE -A1 '^ +release \{$' -- 'build-logic/*.kt' 'build-logic/*.kts' \
+    | grep -cE '^ +signingConfig = signingConfigs\.getByName\("release"\)$' || true)
+elsewhere=$(git grep --untracked -nE 'signingConfig|releaseKeystorePath|RELEASE_KEYSTORE_' \
+    -- '*.gradle.kts' '*.gradle' ':!build-logic' | grep -vE '^[^:]*:[0-9]+:[[:space:]]*(//|\*)' | cut -d: -f1 | sort -u)
+if [ "$release_signing" -eq 6 ] && [ "$release_wired" -eq 1 ] && [ -z "$elsewhere" ]; then
+    ok "the release signing config is defined and applied once, in build-logic"
+else
+    bad "the release signing config is not defined and applied once, in build-logic" \
+        "lines in build-logic: $release_signing of 6, on the release build type: $release_wired, build files elsewhere: ${elsewhere//$'\n'/ }"
+fi
+
 V_GRADLE=$(so_list vox-vision/build.gradle.kts 'val dlcLibs = listOf(')
 V_KT=$(so_list vox-vision/src/main/java/com/voxapps/vision/data/NativeLibManager.kt 'libs = listOf(')
 v_count=$(printf '%s\n' "$V_KT" | grep -c . || true)

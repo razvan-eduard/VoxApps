@@ -115,35 +115,6 @@ android {
         }
     }
 
-    // CI-only release signing: RELEASE_KEYSTORE_PATH is only set in release-commander.yml (decoded
-    // from a GitHub Actions secret there), so local `./gradlew assembleRelease` without it still
-    // produces an unsigned APK exactly as before.
-    val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
-    signingConfigs {
-        if (releaseKeystorePath != null) {
-            create("release") {
-                storeFile = file(releaseKeystorePath)
-                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-                // Shared across every vox-* app so their signature-level custom permissions
-                // (com.voxapps.vox.permission.*) and first-party IPC routing check
-                // (PackageManager.checkSignatures()) actually match in release builds — each app
-                // previously used its own distinct per-app alias, which are unrelated keys even
-                // within the same keystore file, breaking both mechanisms silently until release
-                // APKs were installed side-by-side for the first time.
-                keyAlias = "vox-apps"
-                keyPassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-                // Stated rather than defaulted. Signing moved from a post-build apksigner call to
-                // Gradle, and AGP's default here is v2 alone — while every published release so far
-                // is v3 (verified against the commander-v0.16-beta asset). An installed app updates
-                // only from an APK signed by the same certificate, so the scheme is not a detail to
-                // let a default change. v1 is JAR signing, unnecessary above API 24; minSdk is 29.
-                enableV1Signing = false
-                enableV2Signing = true
-                enableV3Signing = true
-            }
-        }
-    }
-
     buildTypes {
         // Native packaging is NOT configured here — see the androidComponents block below the
         // android {} block for why a `packaging {}` inside a build type does not do what it reads
@@ -152,9 +123,6 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (releaseKeystorePath != null) {
-                signingConfig = signingConfigs.getByName("release")
-            }
         }
     }
     compileOptions {
