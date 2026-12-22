@@ -38,6 +38,8 @@ Usage: ./scripts/vox <flow> [command] [args...]
 
   patches verify [module]      Assert a vendored fork is exactly upstream + its patches/
   patches regen <module>       Regenerate a fork's patches from its current source
+                                 --new <name>  also record the changes in files that no
+                                               patch names, as one new patch
   patches apply <module>       Apply a fork's patches to its re-vendored source, with a report
                                  modules: ppocr-sdk wakeword
                                  --rejects <dir>  also write there what did not apply
@@ -117,8 +119,8 @@ case "$FLOW" in
             verify) exec bash scripts/verify_vendored_patches.sh "$@" ;;
             regen)
                 case "${1:-}" in
-                    ppocr-sdk) exec bash scripts/regen_ppocr_sdk_patch.sh ;;
-                    wakeword)  exec bash scripts/regen_openwakeword_patch.sh ;;
+                    ppocr-sdk) exec bash scripts/regen_ppocr_sdk_patch.sh "${@:2}" ;;
+                    wakeword)  exec bash scripts/regen_openwakeword_patch.sh "${@:2}" ;;
                     *) die "patches regen needs a module: ppocr-sdk | wakeword" ;;
                 esac
                 ;;

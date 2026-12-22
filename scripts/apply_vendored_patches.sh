@@ -77,12 +77,12 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-FORK=$(vox_fork "$MODULE") || stop "No fork is named '$MODULE'. The modules: ${VOX_FORKS[*]%%:*}"
+FORK=$(vox_fork "$MODULE") || exit 1
 IFS=: read -r DIR SUBMODULE _ <<< "$FORK"
 PATCHES=("$DIR"/patches/*.patch)
 [ -f "${PATCHES[0]}" ] || stop "No patches found under $DIR/patches/."
-[ -e "$SUBMODULE/.git" ] \
-    || stop "No upstream checked out at $SUBMODULE. Run: git submodule update --init $SUBMODULE"
+[ -e "$SUBMODULE/.git" ] || stop "No upstream checked out at $SUBMODULE. Run:
+$(vox_fork_init_hint "$MODULE")"
 UNMERGED=$(git -c core.quotePath=false diff --name-only --diff-filter=U -- "$DIR" | paste -s -d ' ' -)
 [ -z "$UNMERGED" ] || stop "Resolve and stage first what is unmerged: $UNMERGED"
 vox_patch_merge_bases "$MODULE" . "${PATCHES[@]}" || stop "No patch is applied."

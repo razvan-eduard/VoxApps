@@ -296,6 +296,15 @@ else
     bad "a vendored fork differs from upstream + patches"
 fi
 
+# A module that is not one of the forks is refused by its name, beside one that is, and nothing runs.
+out=$(./scripts/vox patches verify wakeword wakewrod vendor/ppocr-sdk 2>&1); rc=$?
+if [ "$rc" -ne 0 ] && [[ "$out" == *"'wakewrod'"*"'vendor/ppocr-sdk'"* ]] && [[ "$out" == *"ppocr-sdk wakeword"* ]] \
+        && [[ "$out" != *"'wakeword'"* ]] && [ "$(grep -c '' <<< "$out")" -eq 2 ]; then
+    ok "verify refuses each module that is no fork by its name, and names the forks"
+else
+    bad "verify does not refuse a module that is no fork by its name" "exit $rc, printed: $(tr '\n' ' ' <<< "$out")"
+fi
+
 # The check must FAIL on an unrecorded edit — a verifier that only ever passes proves nothing. This
 # is the failure that shipped three adaptations nobody had captured as patches.
 CANARY="core/wakeword/src/main/kotlin/com/rementia/openwakeword/lib/ml/MelSpectrogram.kt"
@@ -1000,6 +1009,16 @@ if [[ "$out" == scripts/lib/patches.sh:* && "$out" != *$'\n'* ]]; then
 else
     bad "the files of a patch are read in more places than the helper in scripts/lib/patches.sh" \
         "$(printf '%s' "$out" | cut -d: -f1,2 | tr '\n' ' ')"
+fi
+
+# One loop regenerates the patches of a fork. The script of each fork calls it, and is nothing beside.
+out=$(grep -nE '^([^#]*[ (;])?(for|while|git|cp|mktemp|vox_patch_[a-z_]*) ' scripts/regen_*_patch.sh
+    grep -LE '^vox_fork_regen [a-z-]+ "\$@"$' scripts/regen_*_patch.sh)
+if [ -z "$out" ]; then
+    ok "each regen script only calls the regen loop of the library"
+else
+    bad "a regen script has a loop of its own, or does not call that of the library" \
+        "$(cut -d : -f 1,2 <<< "$out" | tr '\n' ' ')"
 fi
 
 log_blue "── the published schemas repository ────────────────────────"
@@ -2503,7 +2522,7 @@ else
             "no patches") rm "$FORKS/tree/$patches"/*; says="No patches found under $patches/" ;;
             "no upstream checked out")
                 rm "$FORKS/tree/vendor/openwakeword-android-kt/.git"
-                says="git submodule update --init vendor/openwakeword-android-kt" ;;
+                says="git submodule update --init --depth 1 vendor/openwakeword-android-kt" ;;
             "no pin") pins ""; says="no commit of vendor/openwakeword-android-kt" ;;
             "another merge base")
                 sed 's/^index [0-9a-f]*/index 1234567/' "$FORKS/repo/$patches/0002-two.patch" \
@@ -2577,6 +2596,334 @@ else
     else
         bad "the merge bases of a fork's patches do not go into the repository that asks for them" "${out:-no answer}"
     fi
+
+    log_blue "── the regen and the verify of a vendored fork ─────────────"
+    # On copies of repo without its history. $FORKS/both has the upstream of each fork checked out. In
+    # $FORKS/changed each fork has a line more in its files one, two, four and five, which puts each patch
+    # out of date, and $FORKS/fresh is what a regen makes of that.
+    #
+    # `fork_run ARGUMENT...` runs `vox patches` in $FORKS/tree, with its output in out and its status in rc.
+    # The locale is one where a-z can take in capitals and letters with accents. The folders that mktemp
+    # makes are in $FORKS/tmp, which is a repository. $at interferes, as PATTERN|NUMBER|ACTION: of the calls
+    # of git, cp, find and mktemp that PATTERN matches, the one of that number fails, or kills the run, or
+    # interrupts it. A copy that fails or kills has written a part of the file. A signal goes to the whole
+    # process group, as a terminal sends it, and such a run has a session of its own, so it ends nothing else.
+    # `seen` sums up what a run has left: its status, and each patch of the fork in $folder, `was` for one as
+    # in $FORKS/changed, `now` for one as in $FORKS/fresh, `part` for what is no patch yet and its name for
+    # any other. Behind them stands a change of the files of a fork, which no run may make, and a folder that
+    # is still in $FORKS/tmp.
+    # `wants WHAT SEEN SAYS...` adds to faults what the last run, of WHAT, left otherwise or did not say.
+    mkdir "$FORKS/bin"
+    cat > "$FORKS/bin/git" << 'EOF'
+#!/bin/bash
+PATH=${PATH#*:}
+name=${0##*/}
+[ "$name $1" != "mktemp -d" ] || made=$(mktemp -d "$STUB_DIR/tmp/XXXXXX")
+IFS='|' read -r pattern number action <<< "$STUB_AT"
+if [[ "$name $*" == $pattern ]]; then
+    echo >> "$STUB_DIR/calls"
+    if [ "$(grep -c '' "$STUB_DIR/calls")" -eq "$number" ]; then
+        [ "$name $#" != "cp 2" ] || [ "$action" = interrupt ] || head -c 20 "$1" > "$2"
+        case "$action" in
+            fail) exit 128 ;;
+            kill) kill -s KILL 0 ;;
+            interrupt) kill -s INT 0; [ "$name" != git ] || sleep 5 ;;
+        esac
+    fi
+fi
+[ -z "$made" ] || exec echo "$made"
+exec "$name" "$@"
+EOF
+    chmod +x "$FORKS/bin/git"
+    for name in cp find mktemp; do ln -s git "$FORKS/bin/$name"; done
+    git init -q "$FORKS/tmp"
+    at=""
+    folder=core/wakeword
+    settings=()
+    sources() { (cd "$FORKS/tree" && find core/wakeword/src vendor/ppocr-sdk/src -type f -exec cksum {} + | sort); }
+    fork_run() {
+        local run=(bash)
+        case "$at" in
+            *"|interrupt" | *"|kill")
+                run=(python3 -c 'import os, sys; os.setsid(); os.execvp("bash", ["bash"] + sys.argv[1:])') ;;
+        esac
+        before=$(sources)
+        rm -rf "$FORKS/calls" "$FORKS"/tmp/*
+        out=$({ LC_ALL=en_US.UTF-8 PATH="$FORKS/bin:$PATH" STUB_DIR=$FORKS STUB_AT=$at with_forks \
+            ${settings[@]+"${settings[@]}"} "${run[@]}" "$FORKS/tree/scripts/vox" patches "$@"; } 2>&1); rc=$?
+    }
+    seen() {
+        local file name
+        printf 'exit %s' "$rc"
+        for file in "$FORKS/tree/$folder"/patches/*; do
+            name=${file##*/}
+            if [[ "$name" == *.part ]]; then
+                name=part
+            elif cmp -s "$file" "$FORKS/changed/$folder/patches/$name"; then
+                name=was
+            elif cmp -s "$file" "$FORKS/fresh/$folder/patches/$name"; then
+                name=now
+            fi
+            printf ' %s' "$name"
+        done
+        [ "$(sources)" = "$before" ] || printf ', a fork is changed'
+        [ -z "$(ls "$FORKS/tmp")" ] || printf ', a folder is left'
+    }
+    wants() {
+        local what=$1 left says
+        left=$(seen)
+        [ "$left" = "$2" ] || faults="$faults$what: $left"$'\n'
+        shift 2
+        for says in "$@"; do
+            [[ "$out" == *"$says"* ]] || faults="$faults$what: it does not say $says"$'\n'
+        done
+    }
+    # `pristine FILE` makes a file of the openWakeWord fork the one that upstream has.
+    upstream=vendor/openwakeword-android-kt/${WAKEWORD#core/}
+    pristine() { cp "$FORKS/tree/$upstream/$1" "$FORKS/tree/$WAKEWORD/$1"; }
+
+    cp -R "$FORKS/repo" "$FORKS/both"
+    rm -rf "$FORKS/both/.git"
+    mkdir -p "$FORKS/both/vendor/paddleocr-upstream"
+    git -C "$FORKS/upstream" archive v1.0.0 deploy | tar -x -C "$FORKS/both/vendor/paddleocr-upstream"
+    cp -R "$FORKS/both" "$FORKS/changed"
+    for dir in "$PPOCR" "$WAKEWORD"; do
+        for name in one two four five; do echo MORE >> "$FORKS/changed/$dir/$name"; done
+    done
+    faults=""
+    tree changed
+    fork_run regen ppocr-sdk
+    wants "regen ppocr-sdk" "exit 0 was was was was"
+    fork_run regen wakeword
+    cp -R "$FORKS/tree" "$FORKS/fresh"
+    wants "regen wakeword" "exit 0 now now now now"
+    fork_run verify
+    wants verify "exit 0 now now now now"
+    none_of "a regen takes a change of either fork into the patch that names the file, and the verify passes" \
+        "a regen does not take a change of a fork into its patch, or the verify fails" "$faults"
+
+    # What git is told by the repository, the machine, the user and the environment. Each of the settings
+    # would change what a patch looks like or what it gives. The ids in the index lines have the length that
+    # those of the stored patches have.
+    faults=""
+    ids() { sed -nE 's/^index ([0-9a-f]+)\.\..*/\1/p' "$@" | awk '{ print length }' | sort -u; }
+    [ "$(ids "$FORKS"/both/core/wakeword/patches/*)" = "$(ids core/wakeword/patches/* vendor/ppocr-sdk/patches/*)" ] \
+        || faults="the ids have another length than those of the stored patches"$'\n'
+    tree both
+    git -C "$FORKS/tree" init -q
+    git -C "$FORKS/tree" config diff.context 1
+    mkdir -p "$FORKS/home/git"
+    echo '* -diff' > "$FORKS/home/git/attributes"
+    printf '[core]\n\tautocrlf = true\n' > "$FORKS/home/user"
+    printf '[color]\n\tui = always\n' > "$FORKS/home/machine"
+    settings=(env -u GIT_CONFIG_NOSYSTEM GIT_CONFIG_SYSTEM="$FORKS/home/machine" GIT_CONFIG_GLOBAL="$FORKS/home/user"
+        XDG_CONFIG_HOME="$FORKS/home" GIT_CONFIG_KEY_0=diff.context GIT_CONFIG_VALUE_0=1
+        GIT_CONFIG_PARAMETERS="'diff.context'='1'" GIT_EXTERNAL_DIFF=true GIT_DIFF_OPTS=-u1)
+    for command in regen verify; do
+        fork_run "$command" wakeword
+        wants "$command wakeword" "exit 0 was was was was"
+    done
+    settings=()
+    none_of "a regen of an unchanged fork leaves each patch byte for byte as it was, whatever git is told elsewhere" \
+        "a regen changes the patches of an unchanged fork, or a setting of git reaches one" "$faults"
+
+    faults=""
+    tree changed
+    pristine one
+    fork_run regen wakeword
+    wants "regen wakeword" "exit 1 was now now now" "0001-one.patch is kept as it was" \
+        "our change is not in the fork" "upstream has it"
+    none_of "a patch that comes out empty is kept and named, and the others are regenerated" \
+        "a patch that comes out empty is lost, or not named, or stops the others" "$faults"
+
+    faults=""
+    tree changed
+    pristine three
+    fork_run regen wakeword
+    wants "regen wakeword" "exit 0 now 0002-two.patch now now" "0002-two.patch no longer names $WAKEWORD/three"
+    fork_run verify wakeword
+    wants "verify wakeword" "exit 0 now 0002-two.patch now now"
+    none_of "a patch loses a file that is as upstream has it, and the regen says so" \
+        "a patch keeps a file that is as upstream has it, or loses it unsaid" "$faults"
+
+    # The second patch: git cannot compare its file, it does not apply, and it cannot be written. Then its
+    # file has a line that the patch shows as one of its own header, and that of the last patch is a link
+    # that leads nowhere.
+    faults=""
+    for says in "git *diff *two|1|fail=cannot be compared" "git *apply /*|2|fail=does not apply" \
+            "cp *two*|1|fail=cannot take it"; do
+        at=${says%%=*}
+        tree changed
+        fork_run regen wakeword
+        wants "$at" "exit 1 now was now now" "0002-two.patch is not written: " "${says#*=}"
+    done
+    at=""
+    tree changed
+    echo '++ b/two' >> "$FORKS/tree/$WAKEWORD/two"
+    ln -sf nowhere "$FORKS/tree/$WAKEWORD/five"
+    fork_run regen wakeword
+    wants "a line and a link" "exit 1 now was now was" "0002-two.patch is not written: cut anew, it does not give" \
+        "0004-five.patch is not written: $WAKEWORD/five cannot be compared"
+    ! vox_patch_diff "$FORKS/absent" "$FORKS/log" log > /dev/null 2>&1 || faults="${faults}a diff of no file passes"$'\n'
+    rm -f "$FORKS/calls"
+    ! PATH="$FORKS/bin:$PATH" STUB_DIR=$FORKS STUB_AT="git *|1|fail" \
+        vox_patch_diff "$FORKS/log" "$FORKS/log" log > /dev/null 2>&1 || faults="${faults}a diff that git ends with 128 passes"
+    none_of "a patch that fails is kept and named, and the others are regenerated" \
+        "a patch that fails is lost, or not named, or stops the others" "$faults"
+
+    # The copy of upstream, and the search of the fork, which has a file that no patch names.
+    faults=""
+    tree changed
+    echo OURS > "$FORKS/tree/$WAKEWORD/seven"
+    for says in "cp -R *|1|fail=cannot be copied to a scratch folder" \
+            "find *|2|fail=cannot be compared with upstream's files"; do
+        at=${says%%=*}
+        for command in verify regen; do
+            fork_run "$command" wakeword
+            wants "$command wakeword, $at" "exit 1 was was was was" "${says#*=}"
+        done
+    done
+    none_of "a verify and a regen that cannot copy upstream, or compare with it, fail and leave no folder" \
+        "a verify or a regen goes on without a copy of upstream or a comparison, or leaves a folder" "$faults"
+
+    # An end from outside: while the second patch is written, while it is checked, and while the scratch
+    # folder is made. Nothing cleans up after a kill, and the run after it writes under another name.
+    faults=""
+    at="cp *two*|1|kill"
+    tree changed
+    fork_run regen wakeword
+    wants "regen wakeword, $at" "exit 137 now was part was was, a folder is left"
+    at=""
+    fork_run regen wakeword
+    wants "the regen after it" "exit 0 now now part now now"
+    none_of "a kill in the middle of a regen leaves each patch whole, and a part that no other run touches" \
+        "a kill in the middle of a regen leaves a patch torn, or a part that another run takes for its own" "$faults"
+    faults=""
+    what="an interrupt ends a regen or a verify at once: the fork is as it was, each patch whole, no folder left"
+    if bash -c 'trap "exit 0" "$0"; kill -s "$0" $$; exit 1' INT; then
+        tree changed
+        at="mktemp *|1|interrupt"
+        fork_run regen wakeword
+        wants "regen wakeword, $at" "exit 130 was was was was"
+        at="git *apply /*|2|interrupt"
+        fork_run regen wakeword
+        wants "regen wakeword, $at" "exit 130 now was was was"
+        fork_run verify wakeword
+        wants "verify wakeword, $at" "exit 130 now was was was"
+        tree changed
+        at="cp *two*|1|interrupt"
+        fork_run regen wakeword
+        wants "regen wakeword, $at" "exit 130 now now was was"
+        none_of "$what" "an interrupt does not end a regen or a verify, or leaves a fork, a patch or a folder behind" \
+            "$faults"
+    else
+        skip "$what" "SIGINT is ignored in this run"
+    fi
+    at=""
+
+    # Files that no patch names: one that differs, one that upstream alone has and one that the fork alone
+    # has. A run without a name for them names them. One with a name for none, or with another argument than
+    # a name, writes nothing.
+    faults=""
+    [[ "$(./scripts/vox)" == *"--new <name>"* ]] || faults="the usage text does not name --new"$'\n'
+    tree changed
+    fork_run regen wakeword --new comments
+    wants "regen wakeword --new comments, with no such file" "exit 1 was was was was" "Nothing is written as comments"
+    echo OURS | tee "$FORKS/tree/$WAKEWORD/a new one" > "$FORKS/tree/$WAKEWORD/é"
+    echo e | tee "$FORKS/tree/$upstream/é" > "$FORKS/tree/$upstream/gone"
+    for arguments in --new "--new Comments" "--new é" "--new ../comments" "--new comments more" comments; do
+        # shellcheck disable=SC2086 # the words of a command
+        fork_run regen wakeword $arguments
+        wants "regen wakeword $arguments" "exit 1 was was was was"
+    done
+    fork_run regen wakeword
+    wants "regen wakeword" "exit 1 now now now now" "$WAKEWORD/é"$'\n' "$WAKEWORD/gone"$'\n' \
+        "$WAKEWORD/a new one"$'\n' "./scripts/vox patches regen wakeword --new <name>"
+    fork_run verify wakeword
+    wants "verify wakeword" "exit 1 now now now now" "--new <name>"
+    fork_run regen wakeword --new comments
+    wants "regen wakeword --new comments" "exit 0 now now now now 0005-comments.patch"
+    out=$(cd "$FORKS/tree" && vox_patch_files core/wakeword/patches/0005-comments.patch 2>&1)
+    [ "$out" = "$WAKEWORD/a new one"$'\n'"$WAKEWORD/gone"$'\n'"$WAKEWORD/é" ] \
+        || faults="${faults}0005-comments.patch names: $out"$'\n'
+    fork_run verify wakeword
+    wants "verify wakeword after it" "exit 0 now now now now 0005-comments.patch"
+    none_of "a regen names the changed files that no patch names, and with --new records them as a new patch" \
+        "a regen does not name the changed files that no patch names, or --new does not record them" "$faults"
+
+    faults=""
+    for what in outside shared unreadable none; do
+        tree changed
+        left="was was was was 0005-more.patch"
+        more=$FORKS/tree/core/wakeword/patches/0005-more.patch
+        case "$what" in
+            none)
+                rm "$FORKS"/tree/core/wakeword/patches/*
+                left="*"
+                says="No patches found under core/wakeword/patches/." ;;
+            outside)
+                vox_patch_diff /dev/null "$FORKS/log" core/wakeword/build.gradle.kts > "$more"
+                says="0005-more.patch names core/wakeword/build.gradle.kts, outside core/wakeword/src/main/. \
+Upstream that would be vendor/openwakeword-android-kt/wakeword/build.gradle.kts." ;;
+            shared)
+                cp "$FORKS/tree/core/wakeword/patches/0001-one.patch" "$more"
+                says="0005-more.patch names $WAKEWORD/one, and so does 0001-one.patch." ;;
+            unreadable)
+                : > "$more"
+                says="0005-more.patch names no file" ;;
+        esac
+        fork_run regen wakeword
+        wants "$what" "exit 1 $left" "$says"
+    done
+    none_of "a regen writes nothing without a patch, or with one that names no file, one outside or one of another patch" \
+        "a regen goes on without a patch, or with one that names no file, one outside or one of another patch" "$faults"
+
+    # The other fork, with what a hand or another tool can leave there. Its patches have a gap in their
+    # numbers, a number that is no octal one, and two parts for one file. No patch names a file of bytes, one
+    # of text that is not UTF-8, with a space at the end of its name, and a link. Of one with a line break in
+    # its name none can be cut. The run without that one starts the script itself, from another folder. A
+    # file that is renamed in its capitals is another file, also on a disk that finds it by both names.
+    faults=""
+    folder=vendor/ppocr-sdk
+    tree changed
+    mv "$FORKS/tree/$folder/patches/0002-two.patch" "$FORKS/tree/$folder/patches/0008-two.patch"
+    cat "$FORKS/changed/$folder/patches/0001-one.patch" >> "$FORKS/tree/$folder/patches/0001-one.patch"
+    printf 'a\0b\n' > "$FORKS/tree/$PPOCR/bytes"
+    printf 'caf\351\n' > "$FORKS/tree/$PPOCR/latin "
+    ln -s one "$FORKS/tree/$PPOCR/link"
+    echo OURS > "$FORKS/tree/$PPOCR/new"$'\n'line
+    fork_run regen ppocr-sdk --new more
+    wants "regen ppocr-sdk --new more" "exit 1 now now now 0008-two.patch" "0009-more.patch is not written: "
+    rm "$FORKS/tree/$PPOCR/new"$'\n'line
+    before=$(sources)
+    out=$(cd / && with_forks bash "$FORKS/tree/scripts/regen_ppocr_sdk_patch.sh" --new more 2>&1); rc=$?
+    wants "regen_ppocr_sdk_patch.sh --new more" "exit 0 now now now 0008-two.patch 0009-more.patch"
+    out=$(cd "$FORKS/tree" && vox_patch_files "$folder/patches/0009-more.patch" 2>&1)
+    [ "$out" = "$PPOCR/bytes"$'\n'"$PPOCR/latin "$'\n'"$PPOCR/link" ] || faults="${faults}0009-more.patch names: $out"$'\n'
+    fork_run verify ppocr-sdk
+    wants "verify ppocr-sdk" "exit 0 now now now 0008-two.patch 0009-more.patch"
+    mv "$FORKS/tree/$PPOCR/six" "$FORKS/tree/$PPOCR/Six"
+    fork_run verify ppocr-sdk
+    wants "verify ppocr-sdk, six as Six" "exit 1 now now now 0008-two.patch 0009-more.patch" "$PPOCR/Six"$'\n'
+    folder=core/wakeword
+    none_of "a regen records what no patch names whatever it is, under the next number, and names what it cannot" \
+        "a regen takes a wrong number, loses a file that it cannot record, or a patch in two parts stops it" "$faults"
+
+    # The commands are those that the CI job runs.
+    faults=""
+    tree repo
+    rm -rf "$FORKS/tree/vendor/openwakeword-android-kt"
+    for command in verify regen apply; do
+        says=""
+        for name in ppocr-sdk wakeword; do
+            fork_run "$command" "$name"
+            says=$says$(sed -nE $'s/\033\\[[0-9;]*m//g; s/^ +(git .*)/\\1/p' <<< "$out")$'\n'
+        done
+        [ "$says" = "$(step .github/workflows/ci.yml "Fetch the pristine upstream sources" | grep -o 'git .*')"$'\n' ] \
+            || faults="$faults$command: $(paste -s -d ' ' - <<< "$says")"$'\n'
+    done
+    none_of "without the upstream, verify, regen and apply say how to check it out, as CI does" \
+        "without the upstream, verify, regen or apply does not say how to check it out" "$faults"
 fi
 
 log_blue "── the issue chooser's links ───────────────────────────────"
