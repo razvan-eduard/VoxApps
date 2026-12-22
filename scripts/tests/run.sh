@@ -173,6 +173,15 @@ if [[ "$(./scripts/vox)" == *$'\n  native ndk-pin '* ]]; then
 else
     bad "the usage text does not list native ndk-pin"
 fi
+refusal=$(./scripts/vox native 2>&1)
+for target in whisper-pin llama-pin; do
+    if [[ "$(./scripts/vox)" == *$'\n'"  native $target "* ]] && [[ "${refusal%%$'\n'*}" == *"| $target"* ]]; then
+        ok "the usage text and the refusal of a missing target list native $target"
+    else
+        bad "the usage text or the refusal of a missing target does not list native $target" \
+            "the refusal: ${refusal%%$'\n'*}"
+    fi
+done
 out=$(env -u GITHUB_ENV ./scripts/vox native ndk-pin 2>/dev/null); rc=$?
 if [ "$rc" -eq 0 ] && [ -n "$out" ] && grep -qxF "ndk = \"$out\"" gradle/libs.versions.toml; then
     ok "native ndk-pin prints the ndk value of gradle/libs.versions.toml: $out"
@@ -2219,8 +2228,16 @@ pin_fixture() {
 # neither. A single-file input that is renamed matches nothing under the name the pin lists, and a
 # pin with a named input missing is no pin: the script prints nothing and fails. A path with a byte
 # that is not UTF-8, which only the index can hold on some file systems, is listed like any other
-# in a UTF-8 locale.
+# in a UTF-8 locale. The vox route of a pin answers as the script does, for a pin and for none; with
+# CDPATH set, `cd` prints the folder it finds through it, and no part of that may reach the pin.
+#
+# `pin_answer COMMAND...` prints the exit code, the standard output and the standard error of COMMAND.
 scratch PINS
+pin_answer() {
+    local out rc
+    out=$("$@" 2> "$PINS/stderr"); rc=$?
+    printf 'exit %s, printed: %s, messages: %s' "$rc" "$out" "$(cat "$PINS/stderr")"
+}
 if ! pin_fixture "$PINS/repo"; then
     bad "the pin inputs could not be copied into a repository of their own"
 else
@@ -2232,6 +2249,8 @@ else
         [ "$engine" = llama ] || single=vox-commander/src/main/cpp/native-lib.cpp
         pin_script="$PINS/repo/scripts/${engine}_build_pin.sh"
         base=$(bash "$pin_script" 2>/dev/null)
+        pin_route=("$PINS/repo/scripts/vox" native "$engine-pin")
+        routed=$(pin_answer env CDPATH=. bash "${pin_route[@]}")
         (cd "$PINS/repo" && git mv "$victim" "$victim.renamed") > /dev/null 2>&1
         renamed=$(bash "$pin_script" 2>/dev/null)
         (cd "$PINS/repo" && git mv "$victim.renamed" "$victim") > /dev/null 2>&1
@@ -2255,12 +2274,21 @@ else
 
         (cd "$PINS/repo" && git mv "$single" "$single.moved") > /dev/null 2>&1
         out=$(bash "$pin_script" 2>/dev/null); rc=$?
+        refused=$(pin_answer bash "$pin_script")
+        routed_refusal=$(pin_answer bash "${pin_route[@]}")
         (cd "$PINS/repo" && git mv "$single.moved" "$single") > /dev/null 2>&1
         if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
             ok "$engine pin: a named input that matches no index entry prints no pin and fails"
         else
             bad "$engine pin: a named input that matches no index entry still yields a pin" \
                 "exit $rc, printed: $out"
+        fi
+        if [ -n "$base" ] && [ "$routed" = "exit 0, printed: $base, messages: " ] \
+            && [ "$rc" -ne 0 ] && [ -z "$out" ] && [ "$routed_refusal" = "$refused" ]; then
+            ok "native $engine-pin prints the $engine pin and nothing else, and fails as the script does without one"
+        else
+            bad "native $engine-pin does not answer as ${engine}_build_pin.sh does" \
+                "$(printf '%s; without a pin: %s' "$routed" "$routed_refusal" | tr '\n' ' ' | cut -c1-300)"
         fi
 
         (cd "$PINS/repo" && git update-index --add --cacheinfo "100644,$blob,$odd") > /dev/null 2>&1
@@ -2274,6 +2302,22 @@ else
         fi
     done
 fi
+
+# Commander's build file and the workflows take a build pin from its vox route. A line that holds
+# `build_pin` counts as a call of a pin script by its path, a comment line excepted.
+pin_path_faults() { grep -HnE 'build_pin' "$@" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*(#|//|\*)'; }
+none_of "Commander's build file and the workflows call no pin script by path" \
+    "a pin script is called by path, not through its vox route" \
+    "$(pin_path_faults vox-commander/build.gradle.kts .github/workflows/*)"
+finds pin_path_faults release-commander "a pin script called by its path" "whisper_build_pin.sh" \
+    -e 's|[.]/scripts/vox native whisper-pin|./scripts/whisper_build_pin.sh|'
+finds pin_path_faults release-commander "a pin script called through bash" "whisper_build_pin.sh" \
+    -e 's|[.]/scripts/vox native whisper-pin|bash scripts/whisper_build_pin.sh|'
+for engine in whisper llama; do
+    finds pin_path_faults vox-commander/build.gradle.kts "the $engine pin script resolved from the root directory" \
+        "${engine}_build_pin.sh" \
+        -e "s|\"scripts/vox\"(.*), \"native\", \"$engine-pin\"|\"scripts/${engine}_build_pin.sh\"\\1|"
+done
 
 log_blue "── a native build publishes nothing ────────────────────────"
 # Publishing a runtime is `./scripts/vox release publish-libs` or `publish-llama-libs`, run by hand

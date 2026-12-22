@@ -215,7 +215,7 @@ jobs:
           # and Whisper cannot be enabled. whisper.cpp does not build reproducibly across toolchains,
           # so digests hashed from this runner's compile are guaranteed wrong — the build records the
           # release's own digests, and this proves that happened.
-          PIN=$(./scripts/whisper_build_pin.sh)
+          PIN=$(./scripts/vox native whisper-pin)
           TAG="whisper-libs-${PIN:0:12}"
           APK_DIGESTS=$(unzip -p "$APK" assets/whisper-libs.sha256 | sort)
           RELEASE_DIGESTS=$(gh release view "$TAG" --json assets \

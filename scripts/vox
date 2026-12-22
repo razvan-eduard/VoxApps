@@ -51,6 +51,8 @@ Usage: ./scripts/vox <flow> [command] [args...]
   native llama                 Build llama.cpp from the pinned submodule
   native ndk-pin               Print the pinned NDK version; in a GitHub job, also
                                set NDK_VERSION to it for the steps that follow
+  native whisper-pin           Print the build pin that names the whisper-libs release
+  native llama-pin             Print the build pin that names the llama-libs release
 
   schemas validate             Validate the shipped schema JSON
   schemas parity               Is every schema entry an app ships also published?
@@ -172,7 +174,9 @@ case "$FLOW" in
                 fi
                 printf '%s\n' "$NDK_PIN"
                 ;;
-            *) die "native needs a target: opencv | whisper | llama | ndk-pin" ;;
+            whisper-pin) exec bash "$VOX_ROOT/scripts/whisper_build_pin.sh" ;;
+            llama-pin)   exec bash "$VOX_ROOT/scripts/llama_build_pin.sh" ;;
+            *) die "native needs a target: opencv | whisper | llama | ndk-pin | whisper-pin | llama-pin" ;;
         esac
         ;;
 

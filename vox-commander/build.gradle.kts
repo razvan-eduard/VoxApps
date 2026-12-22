@@ -455,7 +455,7 @@ val hashWhisperLibs = tasks.register<HashEngineLibs>("recordWhisperDigests") {
     // cache can track it instead of being invalidated by it.
     engineCommit.set(
         providers.exec {
-            commandLine("bash", rootDir.resolve("scripts/whisper_build_pin.sh").absolutePath)
+            commandLine("bash", rootDir.resolve("scripts/vox").absolutePath, "native", "whisper-pin")
         }.standardOutput.asText.map { it.trim() }
     )
     tagPrefix.set("whisper-libs")
@@ -479,7 +479,7 @@ val hashLlamaLibs = tasks.register<HashEngineLibs>("recordLlamaDigests") {
     // different addresses for the same tree.
     engineCommit.set(
         providers.exec {
-            commandLine("bash", rootDir.resolve("scripts/llama_build_pin.sh").absolutePath)
+            commandLine("bash", rootDir.resolve("scripts/vox").absolutePath, "native", "llama-pin")
         }.standardOutput.asText.map { it.trim() }
     )
     tagPrefix.set("llama-libs")
