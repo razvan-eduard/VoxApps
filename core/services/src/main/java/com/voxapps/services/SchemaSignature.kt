@@ -34,7 +34,10 @@ import android.util.Base64
  */
 object SchemaSignature {
 
-    /** SPKI, base64. The private half signs in CI (`SCHEMA_SIGNING_KEY`) and lives nowhere else. */
+    /**
+     * SPKI, base64. The private half never leaves the maintainer.
+     * Signing is local: the key is not a CI secret, and CI only verifies.
+     */
     private const val PUBLIC_KEY_B64 =
         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvyVjjmZu2RbRohHdaSJf2S7eIqSOMLd7mJXa/mmPK0tAXVdBESUAe+mGHmVP9aT18yCizw2ID7hdRc3TKBl/Qg=="
 

@@ -57,6 +57,7 @@ Usage: ./scripts/vox <flow> [command] [args...]
   schemas sign                 Sign the schemas (needs the private key)
   schemas verify               Check the manifest signature and every hash
   schemas keygen [out.pem]     Create a signing keypair (once, ever)
+                                 --replace-public-key  replace the committed public key
   schemas hash-models [engine] Download each model once and record its sha256
 
   test                         Test this machinery: the report contract, the
@@ -185,7 +186,7 @@ case "$FLOW" in
             parity)   exec python3 scripts/check_schema_parity.py ;;
             sign)     exec bash scripts/sign_schemas.sh sign ;;
             verify)   exec bash scripts/sign_schemas.sh verify ;;
-            keygen)      exec bash scripts/sign_schemas.sh keygen "${2:-}" ;;
+            keygen)      exec bash scripts/sign_schemas.sh keygen "${@:2}" ;;
             hash-models) exec bash scripts/hash_models.sh "${@:2}" ;;
             *) die "schemas needs a command: validate | parity | sign | verify | keygen | hash-models" ;;
         esac

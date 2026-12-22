@@ -14,9 +14,9 @@ import java.io.File
  *
  *  - **Rotating the key here** and forgetting the constant leaves every install verifying against a
  *    key nothing signs with any more. Schema updates simply stop arriving, with no error anywhere.
- *  - **Forking this repository** and running `vox schemas keygen` writes a new public key, signs with
- *    it, and changes nothing about what the fork's own app trusts — so the fork's signing is
- *    decorative and its schemas quietly count as unverified.
+ *  - **Forking this repository** and running `vox schemas keygen --replace-public-key` writes a new
+ *    public key, signs with it, and changes nothing about what the fork's own app trusts — so the
+ *    fork's signing is decorative and its schemas quietly count as unverified.
  *
  * Embedding the constant rather than reading the file at runtime is deliberate: the trust anchor
  * should be inside the signed APK, not loaded from anywhere. This test is what makes the duplication

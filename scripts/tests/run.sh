@@ -415,6 +415,218 @@ else
     bad "no signed manifest — the apps will refuse every schema change from this repo"
 fi
 
+# The cases below run in a repository of their own: a copy of remote-schemas/ and of the scripts, with
+# a throwaway key in a key folder under the same scratch directory. None reads the real key folder or
+# writes to this repository's manifest, signature or public key.
+#
+# `signing ARGS...` runs `vox schemas ARGS...` there, KEYS being its key folder, and leaves what it
+# printed in out and its status in rc. STUB_OPENSSL_FAIL names an openssl command that fails, and
+# STUB_MV_FAIL a file that mv fails to replace. With STUB_STAGE_TAKEN set, each directory mktemp makes
+# holds a directory named manifest.json, so no file can be written there under that name.
+# `signed_set` puts the signed schemas back as they were first signed. `sign_fails_on WHAT [SAYS]`
+# wants a `sign` that fails, prints SAYS and never "Signed", and leaves the manifest and its signature
+# byte-identical and nothing of its own beside them.
+scratch SIGNING
+SIGNING_SET="$SIGNING/repo/remote-schemas"
+KEYS="$SIGNING/keys"
+signing() {
+    out=$(env -u SCHEMA_SIGNING_KEY -u SCHEMA_SIGNING_KEY_FILE VOX_KEY_DIR="$KEYS" \
+        PATH="$SIGNING/bin:$PATH" REAL_OPENSSL="$(command -v openssl)" \
+        bash "$SIGNING/repo/scripts/vox" schemas "$@" 2>&1); rc=$?
+}
+signed_set() { rm -rf "$SIGNING_SET" && cp -R "$SIGNING/signed" "$SIGNING_SET"; }
+signing_seen() { printf 'exit %s, printed: %s' "$rc" "$(printf '%s' "$out" | tr '\n' ' ')"; }
+sign_fails_on() {
+    local fault="" file
+    signing sign
+    [ "$rc" -ne 0 ] || fault="it succeeds; "
+    [[ "$out" != *Signed* ]] || fault="${fault}it says Signed; "
+    [[ "$out" == *"${2:-}"* ]] || fault="${fault}it does not say $2; "
+    for file in manifest.json manifest.json.sig; do
+        cmp -s "$SIGNING/signed/$file" "$SIGNING_SET/$file" || fault="${fault}$file is changed; "
+    done
+    [ "$(find "$SIGNING_SET" | wc -l)" -eq "$(find "$SIGNING/signed" | wc -l)" ] \
+        || fault="${fault}it leaves files behind; "
+    if [ -z "$fault" ]; then
+        ok "sign fails on $1 and leaves the signed set as it was"
+    else
+        bad "sign does not stop at $1" "$fault$(signing_seen)"
+    fi
+}
+
+mkdir -p "$SIGNING/repo/scripts/lib" "$SIGNING/bin" "$SIGNING/unreadable" "$SIGNING/other"
+cp scripts/vox scripts/sign_schemas.sh "$SIGNING/repo/scripts/"
+cp scripts/lib/common.sh "$SIGNING/repo/scripts/lib/"
+cp -R remote-schemas "$SIGNING_SET"
+cat > "$SIGNING/bin/openssl" <<'EOF'
+#!/bin/bash
+[ "$1" != "${STUB_OPENSSL_FAIL:-}" ] || exit 1
+exec "$REAL_OPENSSL" "$@"
+EOF
+cat > "$SIGNING/bin/mktemp" <<'EOF'
+#!/bin/bash
+made=$(command -p mktemp "$@") || exit 1
+[ -z "${STUB_STAGE_TAKEN:-}" ] || [ ! -d "$made" ] || mkdir "$made/manifest.json"
+echo "$made"
+EOF
+cat > "$SIGNING/bin/mv" <<'EOF'
+#!/bin/bash
+[ "${!#}" != "${STUB_MV_FAIL:-}" ] || exit 1
+command -p mv "$@"
+EOF
+chmod +x "$SIGNING"/bin/*
+rm -f "$SIGNING_SET/signing-key.pub"
+signing keygen
+hint=$out
+[ "$rc" -ne 0 ] || signing sign
+[ "$rc" -ne 0 ] || signing verify
+if [ "$rc" -ne 0 ]; then
+    bad "a new key does not make a signed set that verifies" "$(signing_seen)"
+else
+    ok "a new key signs the schemas, and the signed set verifies"
+    cp -R "$SIGNING_SET" "$SIGNING/signed"
+
+    chmod a-w "$SIGNING_SET" "$SIGNING_SET/manifest.json"
+    if [ -w "$SIGNING_SET" ]; then
+        skip "sign fails on a manifest that cannot be written" "file modes do not bind this user"
+    else
+        sign_fails_on "a manifest that cannot be written"
+    fi
+    chmod u+w "$SIGNING_SET"
+    signed_set
+    STUB_STAGE_TAKEN=yes sign_fails_on "a failed manifest write" "the manifest could not be made"
+    signed_set
+    STUB_MV_FAIL=remote-schemas/manifest.json sign_fails_on "a manifest that cannot be replaced"
+    signed_set
+    STUB_OPENSSL_FAIL=base64 sign_fails_on "a failed base64 step"
+    signed_set
+    printf 'no key\n' > "$SIGNING/unreadable/schema-signing.pem"
+    chmod 000 "$SIGNING/unreadable/schema-signing.pem"
+    KEYS="$SIGNING/unreadable" sign_fails_on "a key that cannot be read"
+    signed_set
+    ln -s nowhere "$SIGNING/signed/commander/dangling.json"
+    signed_set
+    sign_fails_on "a schema that cannot be hashed"
+    rm -f "$SIGNING/signed/commander/dangling.json"
+    signed_set
+    openssl ecparam -name prime256v1 -genkey -noout -out "$SIGNING/other/schema-signing.pem" 2> /dev/null
+    KEYS="$SIGNING/other" sign_fails_on "a key the public key does not belong to" signing-key.pub
+    mv "$SIGNING/signed/signing-key.pub" "$SIGNING/signing-key.pub"
+    signed_set
+    sign_fails_on "a missing public key" signing-key.pub
+    mv "$SIGNING/signing-key.pub" "$SIGNING/signed/signing-key.pub"
+
+    signed_set
+    rm "$SIGNING_SET/commander/normalization.json"
+    signing verify
+    if [ "$rc" -ne 0 ] && [[ "$out" == *"commander/normalization.json"* ]]; then
+        ok "verify names a schema of the manifest whose file is gone"
+    else
+        bad "verify does not name a schema of the manifest whose file is gone" "$(signing_seen)"
+    fi
+    # The two names differ in one character, which is a dot in the name the manifest does not hold.
+    signed_set
+    echo '{}' > "$SIGNING_SET/commander/planted-1.json"
+    signing sign
+    mv "$SIGNING_SET/commander/planted-1.json" "$SIGNING_SET/commander/planted.1.json"
+    signing verify
+    if [ "$rc" -ne 0 ] && [[ "$out" == *"commander/planted.1.json is not in the manifest"* ]]; then
+        ok "verify looks a schema up by its literal path"
+    else
+        bad "verify takes a dot in a schema's path for any character" "$(signing_seen)"
+    fi
+
+    signed_set
+    signing keygen "$SIGNING/keys/second.pem"
+    if [ "$rc" -ne 0 ] && [[ "$out" == *"compiled into them"*"--replace-public-key"* ]] \
+            && [ ! -e "$SIGNING/keys/second.pem" ] \
+            && cmp -s "$SIGNING/signed/signing-key.pub" "$SIGNING_SET/signing-key.pub"; then
+        ok "keygen refuses to replace a public key, and names what that costs and the option that does"
+    else
+        bad "keygen does not refuse to replace a public key" "$(signing_seen)"
+    fi
+    signed_set
+    STUB_OPENSSL_FAIL=ecparam signing keygen --replace-public-key "$SIGNING/keys/third.pem"
+    if [ "$rc" -ne 0 ] && [[ "$out" != *"Public key:"* ]] \
+            && cmp -s "$SIGNING/signed/signing-key.pub" "$SIGNING_SET/signing-key.pub"; then
+        ok "keygen that makes no private key fails and leaves the public key as it was"
+    else
+        bad "keygen that makes no private key does not fail with the public key as it was" "$(signing_seen)"
+    fi
+    STUB_OPENSSL_FAIL=ec signing keygen --replace-public-key "$SIGNING/keys/left.pem"
+    if [ "$rc" -ne 0 ] && [ -f "$SIGNING/keys/left.pem" ] && [[ "$out" == *"$SIGNING/keys/left.pem is left"* ]]; then
+        ok "keygen that fails after the private key names the file it leaves"
+    else
+        bad "keygen that fails after the private key does not name the file it leaves" "$(signing_seen)"
+    fi
+    # Without a path keygen aims at the key that signed the set.
+    signed_set
+    cp "$SIGNING/keys/schema-signing.pem" "$SIGNING/first.pem"
+    signing keygen --replace-public-key
+    if [ "$rc" -ne 0 ] && cmp -s "$SIGNING/first.pem" "$SIGNING/keys/schema-signing.pem" \
+            && cmp -s "$SIGNING/signed/signing-key.pub" "$SIGNING_SET/signing-key.pub"; then
+        ok "keygen --replace-public-key never overwrites a private key"
+    else
+        bad "keygen --replace-public-key does not stop at a private key that exists" "$(signing_seen)"
+    fi
+    signed_set
+    fault=""
+    signing keygen --replace-public-key --planted
+    [ "$rc" -ne 0 ] && [[ "$out" == *"Unknown option: --planted"* ]] || fault="an unknown option: $(signing_seen); "
+    signing keygen --replace-public-key "$SIGNING/keys/a.pem" "$SIGNING/keys/b.pem"
+    [ "$rc" -ne 0 ] && [ ! -e "$SIGNING/keys/a.pem" ] && [ ! -e "$SIGNING/keys/b.pem" ] \
+        || fault="${fault}a second path: $(signing_seen)"
+    if [ -z "$fault" ]; then
+        ok "keygen refuses an unknown option and a second path"
+    else
+        bad "keygen does not refuse what it cannot use" "$fault"
+    fi
+    signed_set
+    KEYS="$SIGNING/none" signing sign
+    beside_public=$out
+    rm "$SIGNING_SET/signing-key.pub"
+    KEYS="$SIGNING/none" signing sign
+    if [[ "$beside_public" == *signing-key.pub* ]] && [[ "$beside_public" != *"schemas keygen"* ]] \
+            && [[ "$out" == *"schemas keygen"* ]]; then
+        ok "the error for a missing key offers keygen only where there is no public key"
+    else
+        bad "the error for a missing key offers a new key beside a public key" "$beside_public"
+    fi
+    signed_set
+    rm -f "$SIGNING/keys/second.pem"
+    signing keygen --replace-public-key "$SIGNING/keys/second.pem"
+    if [ "$rc" -eq 0 ] && ! cmp -s "$SIGNING/signed/signing-key.pub" "$SIGNING_SET/signing-key.pub" \
+            && [ "$(openssl ec -in "$SIGNING/keys/second.pem" -pubout 2> /dev/null)" = "$(cat "$SIGNING_SET/signing-key.pub")" ]; then
+        ok "keygen --replace-public-key puts the new key's public half in place"
+    else
+        bad "keygen --replace-public-key does not put the new key's public half in place" "$(signing_seen)"
+    fi
+fi
+
+# One sentence states the key policy, in the script's header, in the error for a missing key, in
+# keygen's closing hint and beside the key the apps compile in. No other tracked text names the
+# variable that can hold the key, .gitignore apart, which is not searched.
+KEY_POLICY="Signing is local: the key is not a CI secret, and CI only verifies."
+KEYS="$SIGNING/none" signing sign
+fault=""
+grep '^#' scripts/sign_schemas.sh | grep -qF "$KEY_POLICY" || fault="the header does not state it; "
+[[ "$out" == *"$KEY_POLICY"* ]] || fault="${fault}the error for a missing key does not; "
+[[ "$hint" == *"$KEY_POLICY"* ]] || fault="${fault}keygen's hint does not; "
+grep -qF "$KEY_POLICY" core/services/src/main/java/com/voxapps/services/SchemaSignature.kt \
+    || fault="${fault}SchemaSignature.kt does not; "
+others=$(git grep -nE '(^|[^A-Z_{$])SCHEMA_SIGNING_KEY([^A-Z_]|$)' -- . ':!.gitignore' ':!scripts/tests/run.sh' | cut -d: -f1,2)
+[ -z "$others" ] || fault="${fault}the variable is named at $(printf '%s' "$others" | tr '\n' ' ')"
+if [ -z "$fault" ]; then
+    ok "every text on the schema key states that signing is local"
+else
+    bad "the texts on the schema key do not state one policy" "$fault"
+fi
+if grep -qF '/tmp/' scripts/sign_schemas.sh; then
+    bad "sign_schemas.sh names a fixed temporary path" "$(grep -nF '/tmp/' scripts/sign_schemas.sh | head -1)"
+else
+    ok "sign_schemas.sh names no fixed temporary path"
+fi
+
 log_blue "── the dispatcher runs scripts with the shell they need ────"
 # Every script here sources scripts/lib/common.sh through ${BASH_SOURCE[0]} and uses `source`, both
 # of which dash lacks. macOS's /bin/sh is bash in POSIX mode and runs them anyway, so invoking one
