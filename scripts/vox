@@ -21,6 +21,7 @@ set -uo pipefail
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+CALLER_DIR=$PWD
 cd "$VOX_ROOT" || exit 1
 
 usage() {
@@ -47,6 +48,7 @@ Usage: ./scripts/vox <flow> [command] [args...]
   release fdroid               Regenerate and push F-Droid metadata
 
   native opencv                Build OpenCV from the pinned submodule
+  native opencv-stamp          Print what a build of OpenCV would be made from now
   native whisper               Build whisper.cpp from the pinned submodule
   native llama                 Build llama.cpp from the pinned submodule
   native ndk-pin               Print the pinned NDK version; in a GitHub job, also
@@ -132,6 +134,9 @@ case "$FLOW" in
                 #
                 # VOX_DLC picks the mode, the same name the workflow uses:
                 #     VOX_DLC=full ./scripts/vox release package
+                if [ -z "${RELEASE_KEYSTORE_PATH:-}" ] || [ -z "${RELEASE_KEYSTORE_PASSWORD:-}" ]; then
+                    vox_need_key_dir "set RELEASE_KEYSTORE_PATH and RELEASE_KEYSTORE_PASSWORD" || exit 1
+                fi
                 : "${RELEASE_KEYSTORE_PATH:=$VOX_KEY_DIR/voxapps-release.jks}"
                 if [ -z "${RELEASE_KEYSTORE_PASSWORD:-}" ] && [ -f "$VOX_KEY_DIR/keystore_password.txt" ]; then
                     RELEASE_KEYSTORE_PASSWORD=$(tr -d '[:space:]' < "$VOX_KEY_DIR/keystore_password.txt")
@@ -153,6 +158,7 @@ case "$FLOW" in
     native)
         case "${1:-}" in
             opencv)  exec bash scripts/build_opencv_android.sh ;;
+            opencv-stamp) exec bash scripts/build_opencv_android.sh --stamp ;;
             # bash, not sh: this sources scripts/lib/common.sh via ${BASH_SOURCE[0]}, and sh on the
             # Ubuntu runners is dash, which has neither that variable nor `source`. macOS's sh is
             # bash in POSIX mode and runs it happily, so the difference only appears in CI.
@@ -165,7 +171,7 @@ case "$FLOW" in
                 NDK_PIN=$(vox_ndk_version)
                 case "$NDK_PIN" in
                     "" | *[!0-9.]*)
-                        log_error "No ndk version in $PROJECT_ROOT/gradle/libs.versions.toml" >&2
+                        log_error "No ndk version in $PROJECT_ROOT/gradle/libs.versions.toml"
                         exit 1
                         ;;
                 esac
@@ -176,7 +182,7 @@ case "$FLOW" in
                 ;;
             whisper-pin) exec bash "$VOX_ROOT/scripts/whisper_build_pin.sh" ;;
             llama-pin)   exec bash "$VOX_ROOT/scripts/llama_build_pin.sh" ;;
-            *) die "native needs a target: opencv | whisper | llama | ndk-pin | whisper-pin | llama-pin" ;;
+            *) die "native needs a target: opencv | opencv-stamp | whisper | llama | ndk-pin | whisper-pin | llama-pin" ;;
         esac
         ;;
 
@@ -190,7 +196,11 @@ case "$FLOW" in
             parity)   exec python3 scripts/check_schema_parity.py ;;
             sign)     exec bash scripts/sign_schemas.sh sign ;;
             verify)   exec bash scripts/sign_schemas.sh verify ;;
-            keygen)      exec bash scripts/sign_schemas.sh keygen "${@:2}" ;;
+            keygen)
+                # From the caller's folder, which a relative path for the key starts at.
+                cd "$CALLER_DIR" || exit 1
+                exec bash "$VOX_ROOT/scripts/sign_schemas.sh" keygen "${@:2}"
+                ;;
             hash-models) exec bash scripts/hash_models.sh "${@:2}" ;;
             *) die "schemas needs a command: validate | parity | sign | verify | keygen | hash-models" ;;
         esac

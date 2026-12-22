@@ -174,7 +174,7 @@ else
     bad "the usage text does not list native ndk-pin"
 fi
 refusal=$(./scripts/vox native 2>&1)
-for target in whisper-pin llama-pin; do
+for target in whisper-pin llama-pin opencv-stamp; do
     if [[ "$(./scripts/vox)" == *$'\n'"  native $target "* ]] && [[ "${refusal%%$'\n'*}" == *"| $target"* ]]; then
         ok "the usage text and the refusal of a missing target list native $target"
     else
@@ -228,6 +228,58 @@ if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
 else
     bad "native ndk-pin hides that it could not append to the job environment" \
         "exit $rc, printed: $(printf '%s' "$out" | head -1)"
+fi
+
+log_blue "── what every script takes from common.sh ──────────────────"
+# This suite sources the file itself, so its functions are at hand here.
+out=$({ log_warn warned; log_error failed; } 2>/dev/null)
+err=$({ log_warn warned; log_error failed; } 2>&1 >/dev/null)
+if [ -z "$out" ] && [[ "$err" == *warned*failed* ]]; then
+    ok "log_warn and log_error write to standard error and nothing to standard output"
+else
+    bad "log_warn or log_error writes to standard output" "standard output holds: $(printf '%s' "$out" | tr '\n' ' ')"
+fi
+# Without a variable that gives a key folder there is none, wherever the file is sourced from.
+scratch HOMELESS
+faults=""
+for dir in "$VOX_ROOT" "$HOMELESS"; do
+    # shellcheck disable=SC2016 # the shell that is started expands them
+    found=$(cd "$dir" && env -u HOME -u USERPROFILE -u XDG_CONFIG_HOME -u VOX_KEY_DIR \
+        bash -c 'source "$1/scripts/lib/common.sh"; printf %s "$VOX_KEY_DIR"' _ "$VOX_ROOT" 2>&1)
+    [ -z "$found" ] || faults="$faults$found from $dir; "
+done
+if [ -z "$faults" ]; then
+    ok "with no variable that gives one, there is no key folder"
+else
+    bad "with no variable that gives one, there is still a key folder" "$faults"
+fi
+# A command that needs the key folder takes an absolute one, in the forms Windows gives as well.
+faults=""
+key_dir_taken() { (VOX_KEY_DIR="$1/.voxapps"; vox_need_key_dir "nothing") 2>/dev/null; }
+for dir in /home/me 'C:\Users\me' C:/Users/me '\\server\me'; do
+    key_dir_taken "$dir" || faults="$faults$dir is refused; "
+done
+for dir in keys ./keys ../keys C:keys '\keys'; do
+    ! key_dir_taken "$dir" || faults="$faults$dir is taken; "
+done
+if [ -z "$faults" ]; then
+    ok "a key folder is taken by its absolute path alone, on Windows too"
+else
+    bad "a relative key folder is taken, or an absolute one is not" "$faults"
+fi
+# With CDPATH set, `cd` prints the folder it finds through it. A script started by a relative path
+# answers as it does without.
+faults=""
+for run in "./scripts/vox patches verify none" "bash scripts/vox native llama-pin"; do
+    # shellcheck disable=SC2086 # the words of a command
+    out=$(CDPATH=. $run 2>&1; echo "exit $?")
+    # shellcheck disable=SC2086
+    [ "$out" = "$($run 2>&1; echo "exit $?")" ] || faults="$faults$run: $(printf '%s' "$out" | tr '\n' ' '); "
+done
+if [ -z "$faults" ]; then
+    ok "CDPATH changes nothing for a script started by a relative path"
+else
+    bad "a script started by a relative path does not find its root with CDPATH set" "$faults"
 fi
 
 log_blue "── vendored invariant ──────────────────────────────────────"
@@ -431,7 +483,8 @@ fi
 # `signing ARGS...` runs `vox schemas ARGS...` there, KEYS being its key folder, and leaves what it
 # printed in out and its status in rc. STUB_OPENSSL_FAIL names an openssl command that fails, and
 # STUB_MV_FAIL a file that mv fails to replace. With STUB_STAGE_TAKEN set, each directory mktemp makes
-# holds a directory named manifest.json, so no file can be written there under that name.
+# holds a directory named manifest.json, so no file can be written there under that name. The umask that
+# openssl makes a private key under goes to the file made-under.
 # `signed_set` puts the signed schemas back as they were first signed. `sign_fails_on WHAT [SAYS]`
 # wants a `sign` that fails, prints SAYS and never "Signed", and leaves the manifest and its signature
 # byte-identical and nothing of its own beside them.
@@ -470,6 +523,7 @@ cp -R remote-schemas "$SIGNING_SET"
 cat > "$SIGNING/bin/openssl" <<'EOF'
 #!/bin/bash
 [ "$1" != "${STUB_OPENSSL_FAIL:-}" ] || exit 1
+[ "$1" != ecparam ] || umask > "$(dirname "$0")/../made-under"
 exec "$REAL_OPENSSL" "$@"
 EOF
 cat > "$SIGNING/bin/mktemp" <<'EOF'
@@ -609,6 +663,104 @@ else
         ok "keygen --replace-public-key puts the new key's public half in place"
     else
         bad "keygen --replace-public-key does not put the new key's public half in place" "$(signing_seen)"
+    fi
+
+    # `key_from FOLDER PATH` runs keygen from that folder, with that path for the new key.
+    key_from() {
+        cd "$1" || exit 1
+        signing keygen --replace-public-key "$2"
+        cd "$VOX_ROOT" || exit 1
+    }
+    # A relative path starts at the caller's folder, whose mode stays as it is.
+    signed_set
+    mkdir -m 755 "$SIGNING/caller" "$SIGNING/open"
+    mask=$(umask)
+    umask 022
+    key_from "$SIGNING/caller" mine.pem
+    umask "$mask"
+    if [ "$rc" -eq 0 ] && [ -f "$SIGNING/caller/mine.pem" ] && [ ! -e "$SIGNING/repo/mine.pem" ] \
+            && [ -n "$(find "$SIGNING/caller" -prune -perm 755)" ]; then
+        ok "keygen starts a relative path at the caller's folder, whose mode stays as it is"
+    else
+        bad "keygen does not start a relative path at the caller's folder, or changes the folder's mode" \
+            "$(signing_seen)"
+    fi
+    # The umask counts, since an openssl can make the file with every mode bit the umask leaves.
+    if [ "$(cat "$SIGNING/made-under")" = 0077 ]; then
+        ok "keygen makes the private key under a umask that closes it to others"
+    else
+        bad "keygen makes the private key open to others for a moment" "umask $(cat "$SIGNING/made-under")"
+    fi
+    fault=""
+    key_from "$SIGNING/caller" new/mine.pem
+    [ "$rc" -eq 0 ] && [ -n "$(find "$SIGNING/caller/new" -prune -perm 700)" ] || fault="a new folder: $(signing_seen); "
+    KEYS="$SIGNING/open" signing keygen --replace-public-key
+    [ "$rc" -eq 0 ] && [ -n "$(find "$SIGNING/open" -prune -perm 700)" ] || fault="${fault}the key folder: $(signing_seen)"
+    if [ -z "$fault" ]; then
+        ok "keygen closes the folder it makes for a key, and a key folder that was open"
+    else
+        bad "keygen leaves the folder of a private key open to others" "$fault"
+    fi
+    # The repository as the caller's folder, by its path, through a link to it, to a folder in it and to a
+    # file in it, back out of a folder that is there and of one that is not, and in the other letter case
+    # where the file system takes both. After a link `..` is the folder above the one it leads to.
+    signed_set
+    ln -s "$SIGNING/repo" "$SIGNING/link"
+    ln -s "$SIGNING/repo/scripts" "$SIGNING/caller/sub"
+    ln -s "$SIGNING/repo/in.pem" "$SIGNING/caller/dangling.pem"
+    spelled=("repo/scripts in.pem" "repo/scripts ../new/in.pem" "caller $SIGNING/repo/in.pem"
+        "caller $SIGNING/link/in.pem" "caller $SIGNING/caller/sub/in.pem" "caller $SIGNING/caller/sub/../in.pem"
+        "caller/sub ../in.pem" "caller $SIGNING/caller/dangling.pem" "caller $SIGNING/caller/../repo/in.pem"
+        "caller $SIGNING/none/../repo/in.pem")
+    [ ! "$SIGNING/REPO" -ef "$SIGNING/repo" ] || spelled+=("caller $SIGNING/REPO/in.pem")
+    fault=""
+    for path in "${spelled[@]}"; do
+        key_from "$SIGNING/${path%% *}" "${path#* }"
+        [ "$rc" -ne 0 ] && [ -z "$(find "$SIGNING/repo" -name in.pem)" ] || fault="$fault${path#* } from ${path%% *}; "
+        rm -rf "$SIGNING/repo/new" "$SIGNING/none"
+        find "$SIGNING/repo" -name in.pem -exec rm -f {} +
+    done
+    if [ -z "$fault" ] && cmp -s "$SIGNING/signed/signing-key.pub" "$SIGNING_SET/signing-key.pub"; then
+        ok "keygen refuses a path in the repository, however it is spelled (${#spelled[@]} ways)"
+    else
+        bad "keygen makes a private key in the repository" "$fault"
+    fi
+    ln -s "$SIGNING/other" "$SIGNING/repo/out"
+    key_from "$SIGNING/caller" "$SIGNING/repo/out/../beside.pem"
+    if [ "$rc" -eq 0 ] && [ -f "$SIGNING/beside.pem" ]; then
+        ok "keygen takes a path that a link in the repository leads out of it"
+    else
+        bad "keygen refuses a path that a link in the repository leads out of it" "$(signing_seen)"
+    fi
+    # Each command that needs the key folder stops where nothing gives one, and at a relative one, though
+    # the repository holds a key under it. Verifying needs none.
+    #
+    # `keyless VARIABLE COMMAND...` runs the command with VARIABLE as the one that gives the folder.
+    keyless() {
+        local given=$1
+        shift
+        out=$(cd "$SIGNING/caller" && env -u HOME -u USERPROFILE -u XDG_CONFIG_HOME -u VOX_KEY_DIR \
+            -u SCHEMA_SIGNING_KEY -u SCHEMA_SIGNING_KEY_FILE -u RELEASE_KEYSTORE_PATH \
+            -u RELEASE_KEYSTORE_PASSWORD ${given:+"$given"} \
+            bash "$SIGNING/repo/scripts/vox" "$@" 2>&1); rc=$?
+    }
+    signed_set
+    cp -R "$SIGNING/keys" "$SIGNING/repo/keys"
+    fault=""
+    for given in "" VOX_KEY_DIR=keys; do
+        for command in "schemas sign" "schemas keygen --replace-public-key" "release package"; do
+            # shellcheck disable=SC2086 # the words of a command
+            keyless "$given" $command
+            [ "$rc" -ne 0 ] && [[ "$out" == *VOX_KEY_DIR*XDG_CONFIG_HOME*HOME*USERPROFILE* ]] \
+                || fault="$fault$command with ${given:-no folder}: exit $rc, printed: ${out%%$'\n'*}; "
+        done
+    done
+    keyless "" schemas verify
+    [ "$rc" -eq 0 ] || fault="${fault}schemas verify: exit $rc, printed: ${out%%$'\n'*}"
+    if [ -z "$fault" ]; then
+        ok "a command that needs the key folder stops without one and at a relative one, and names the variables"
+    else
+        bad "a command goes on without a key folder it can use, or does not say what gives one" "$fault"
     fi
 fi
 
@@ -1099,6 +1251,12 @@ for folder, libs in (("build/dlc-libs", ("libonnxruntime.so", "libsherpa-onnx-jn
         with open(os.path.join(app, folder, lib), "wb") as out:
             out.write(elf("libabsent.so"))
 zipfile.ZipFile(os.path.join(root, "release", "VoxCommander-v0.apk"), "w").close()
+
+os.mkdir(os.path.join(root, "opencv"))
+for lib, needed in (("core", ("libc.so",)), ("imgproc", ("libopencv_core.so",)),
+                    ("java5", ("libopencv_core.so", "libopencv_imgproc.so")), ("odd", ("libabsent.so",))):
+    with open(os.path.join(root, "opencv", f"libopencv_{lib}.so"), "wb") as out:
+        out.write(elf(*needed))
 PYEOF
 pairing() {
     env -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT HOME="$PAIRING" \
@@ -1121,6 +1279,14 @@ if [ "$rc" -eq 0 ] && [[ "$out" == *✓* ]]; then
 else
     bad "pairing fails with every needed library there" \
         "exit $rc: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+fi
+
+mkdir "$PAIRING/empty"
+out=$(pairing "$PAIRING/empty"); rc=$?
+if [ "$rc" -eq 2 ] && [[ "$out" == *"no library in $PAIRING/empty"* ]] && [[ "$out" != *✓* ]]; then
+    ok "pairing refuses a folder that holds no library"
+else
+    bad "pairing passes over a folder that holds no library" "exit $rc: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
 fi
 
 # What Commander's release gives the check: the step of the workflow runs in a tree that holds, where
@@ -1383,6 +1549,42 @@ inline_pin_faults() {
     done
 }
 
+# Gradle runs its daemon on the Java version that gradle/gradle-daemon-jvm.properties names, whatever
+# JDK a workflow sets up: where the two differ, the build runs on a JDK that no step chose.
+java_faults() {
+    local wf daemon
+    daemon=$(sed -n 's/^toolchainVersion=//p' gradle/gradle-daemon-jvm.properties)
+    for wf in "$@"; do
+        uncommented "$wf" | awk -v name="$wf" -v daemon="$daemon" '
+            function step_end() {
+                if (sets && java != daemon) print name " sets up Java " java ", the daemon runs on " daemon
+                sets = 0; java = "of no stated version"
+            }
+            /^ *- / { step_end() }
+            /uses: actions\/setup-java@/ { sets = 1 }
+            /^ *java-version:/ { java = $2; gsub(/["\047]/, "", java) }
+            END { step_end() }'
+    done
+}
+
+# A build of OpenCV stamps its output last. Gradle makes the two folders of the cache before that build
+# starts, so they are there after one that failed as well, and a save has to ask for the stamp.
+save_faults() {
+    local wf
+    for wf in "$@"; do
+        uncommented "$wf" | awk -v name="$(basename "$wf" .yml)" '
+            function step_end() {
+                if (saves && opencv && !asks) print name " saves OpenCV without asking for the stamp of a whole build"
+                saves = opencv = asks = 0
+            }
+            /^ *- / { step_end() }
+            /uses: actions\/cache(\/save)?@/ { saves = 1 }
+            /vendor\/ppocr-sdk\/opencv *$/ { opencv = 1 }
+            /^ *if:.* && hashFiles\(\047vendor\/ppocr-sdk\/opencv\/\.built-commit\047\) != \047\047 *$/ { asks = 1 }
+            END { step_end() }'
+    done
+}
+
 # git keeps a submodule's settings and its git directory under its name, and a workflow or a script
 # inits it by its path: the two are one string, so that the config reads the same as the tree. The
 # submodules of the tree are its gitlinks, and the file lists each of them and nothing else.
@@ -1427,6 +1629,11 @@ none_of "${#LICENCE_WORKFLOWS[@]} workflows pass the licence input under the nam
 every_workflow=(.github/workflows/*.y*ml)
 none_of "none of the ${#every_workflow[@]} workflows parses the NDK pin inline" "a workflow parses the NDK pin inline" \
     "$(inline_pin_faults "${every_workflow[@]}")"
+none_of "every setup-java step sets up the Java that the Gradle daemon runs on" \
+    "a setup-java step sets up another Java than the Gradle daemon runs on" \
+    "$(java_faults "${every_workflow[@]}" .github/actions/*/action.y*ml)"
+none_of "a workflow saves the OpenCV cache only with the stamp of a whole build in it" \
+    "a workflow saves the OpenCV cache after a build that failed" "$(save_faults "${every_workflow[@]}")"
 none_of "NDK_WORKFLOWS lists the workflows that install an NDK and no other" \
     "NDK_WORKFLOWS differs from the workflows that install an NDK" \
     "$(LC_ALL=C comm -3 <(printf '%s\n' "${NDK_WORKFLOWS[@]}" | LC_ALL=C sort) \
@@ -1544,6 +1751,10 @@ finds ndk_faults sync-whisper "a second step that accepts the SDK licences" "in 
     -e 's/run: chmod .*/run: yes | sdkmanager --sdk_root=sdk --licenses/'
 finds ndk_faults sync-ppocr-sdk "a licence acceptance in a step of its own" "away from the route call" \
     -e 's/run: chmod .*/run: yes | sdkmanager --licenses/' -e '/^ +yes [|] sdkmanager --licenses/d'
+finds java_faults sync-vosk "another Java than the daemon's" "sets up Java 0, " -e "s/java-version: .*/java-version: '0'/"
+finds java_faults ci "a setup-java step with no version" "sets up Java of no stated version" -e '/java-version:/d'
+finds save_faults ci "a save of the cache that does not ask for the stamp" "without asking for the stamp" \
+    -e 's/ && hashFiles.*//'
 finds gitmodules_faults .gitmodules "a submodule named by another path" \
     "the submodule at vendor/opencv is named elsewhere/opencv" \
     -e 's|submodule "vendor/opencv"|submodule "elsewhere/opencv"|'
@@ -3848,6 +4059,210 @@ for engine in llama whisper; do
             "exit $rc, output: $(head -2 "$NATIVE/out" 2>/dev/null | tr '\n' ' ')"
     fi
 done
+
+log_blue "── OpenCV is built again when its output does not hold ─────"
+# The OpenCV build script in a repository of its own that pins one commit of a submodule. Its home holds
+# an SDK, which no variable names, and the artifacts of two onnxruntime versions; a third lies in another
+# Gradle home. cmake and ninja are stubs. cmake makes a file named configured and, as OpenCV's own CMake
+# files do, fails without an SDK in its environment. ninja makes a file named built and what a build
+# leaves: a Java source, the JNI library and the two module libraries that one needs, each a stand-in of
+# the pairing cases. STUB_LOST names a module it does not leave, and with STUB_JNI=odd the JNI library
+# needs one that nothing provides.
+#
+# `opencv_run` runs `vox native opencv` there, `opencv_run -stamp` the route of the stamp, both with the
+# variable that OPENCV_ENV sets, and leaves the output in out, the status in rc, and yes or no in built.
+scratch OPENCV
+opencv_run() {
+    rm -f "$OPENCV/built" "$OPENCV/configured"
+    out=$(env -u VOX_NDK -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT -u ANDROID_HOME -u ANDROID_SDK_ROOT \
+        -u GRADLE_USER_HOME HOME="$OPENCV/home" PATH="$OPENCV/bin:$PATH" STANDINS="$PAIRING/opencv" \
+        ${OPENCV_ENV:+"$OPENCV_ENV"} bash "$OPENCV/scripts/vox" native "opencv${1:-}" 2>&1); rc=$?
+    built=no
+    [ ! -e "$OPENCV/built" ] || built=yes
+}
+opencv_seen() { printf 'exit %s, built: %s, output ends: %s' "$rc" "$built" "$(tail -2 <<< "$out" | tr '\n' ' ')"; }
+opencv_pin() { sed -i.old "s/^$1 = .*/$1 = \"$2\"/" "$OPENCV/gradle/libs.versions.toml"; }
+opencv_commit() { git -C "$OPENCV/vendor/opencv" -c commit.gpgsign=false commit -q --allow-empty -m "$1"; }
+app_onnxruntime() { cat "$app/libonnxruntime.so" 2>/dev/null || echo none; }
+opencv_fixture() {
+    local version home cached=caches/modules-2/files-2.1/com.microsoft.onnxruntime/onnxruntime-android
+    mkdir -p "$OPENCV/bin" "$OPENCV/gradle" "$OPENCV/scripts/lib" || return 1
+    cp scripts/vox scripts/build_opencv_android.sh scripts/check_native_pairing.py "$OPENCV/scripts/" || return 1
+    cp scripts/lib/common.sh "$OPENCV/scripts/lib/" || return 1
+    printf '%s = "1.0"\n' ndk onnxruntime > "$OPENCV/gradle/libs.versions.toml"
+    for version in 1.0 2.0 3.0; do
+        home="$OPENCV/home/.gradle"
+        [ "$version" != 3.0 ] || home="$OPENCV/gradle-home"
+        mkdir -p "$OPENCV/home/Android/Sdk/ndk/$version/toolchains/llvm/prebuilt/linux-host" \
+            "$home/$cached/$version" || return 1
+        python3 -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as aar: aar.writestr("jni/arm64-v8a/libonnxruntime.so", sys.argv[2])' \
+            "$home/$cached/$version/onnxruntime-android-$version.aar" "$version" || return 1
+    done
+    cat > "$OPENCV/bin/cmake" <<'EOF'
+#!/bin/bash
+: > "$(dirname "$0")/../configured"
+[ -d "${ANDROID_HOME:-}" ]
+EOF
+    cat > "$OPENCV/bin/ninja" <<'EOF'
+#!/bin/bash
+[ $# -eq 0 ] || exit 0
+mkdir -p jni/arm64-v8a lib/arm64-v8a modules/java_bindings_generator/gen/java/org/opencv
+cp "$STANDINS/libopencv_${STUB_JNI:-java5}.so" jni/arm64-v8a/libopencv_java5.so
+cp "$STANDINS/libopencv_core.so" "$STANDINS/libopencv_imgproc.so" lib/arm64-v8a/
+[ -z "${STUB_LOST:-}" ] || rm "lib/arm64-v8a/libopencv_$STUB_LOST.so"
+echo 'class Mat {}' > modules/java_bindings_generator/gen/java/org/opencv/Mat.java
+: > "$(dirname "$0")/../built"
+EOF
+    chmod +x "$OPENCV/bin/cmake" "$OPENCV/bin/ninja"
+    fixture_repo "$OPENCV/vendor/opencv" README || return 1
+    git init -q "$OPENCV" && native_gitlink "$OPENCV" vendor/opencv "$OPENCV/vendor/opencv" \
+        && git -C "$OPENCV" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm pin
+}
+module="$OPENCV/vendor/ppocr-sdk/opencv"
+app="$OPENCV/vox-vision/src/main/jniLibs/arm64-v8a"
+if ! opencv_fixture > /dev/null 2>&1 || ! opencv_run || [ "$built" = no ]; then
+    bad "the stubbed OpenCV build does not run to its end" "$(opencv_seen)"
+else
+    # Each change, whether it makes one build, and the onnxruntime the app then holds. The run after it
+    # builds nothing.
+    faults=""
+    for step in "none no 1.0" "commit yes 1.0" "ndk yes 1.0" "script yes 1.0" "onnxruntime no 2.0" \
+            "old-stamp yes 2.0" "module-library yes 2.0" "app-library yes 2.0" "app-onnxruntime no 2.0" \
+            "java yes 2.0"; do
+        read -r change want version <<< "$step"
+        case "$change" in
+            commit) opencv_commit two ;;
+            ndk | onnxruntime) opencv_pin "$change" 2.0 ;;
+            script) echo '# another script' >> "$OPENCV/scripts/build_opencv_android.sh" ;;
+            old-stamp) git -C "$OPENCV/vendor/opencv" rev-parse HEAD > "$module/.built-commit"; rm "$module/.built-files" ;;
+            module-library) rm "$module/libs/arm64-v8a/libopencv_core.so" ;;
+            app-library) rm "$app/libopencv_core.so" ;;
+            app-onnxruntime) rm "$app/libonnxruntime.so" ;;
+            java) rm "$module/java/org/opencv/Mat.java" ;;
+        esac
+        opencv_run
+        [ "$rc $built $(app_onnxruntime)" = "0 $want $version" ] \
+            || faults="$faults$change: exit $rc, built: $built, onnxruntime $(app_onnxruntime); "
+        opencv_run
+        [ "$rc$built" = 0no ] || faults="$faults$change, the run after it: exit $rc, built: $built; "
+    done
+    none_of "OpenCV is built again for another commit, NDK or script, for a stamp without them and for a file that is gone, and not for another onnxruntime" \
+        "OpenCV is not built again for what changes it alone, or the app holds another onnxruntime than the pinned one" "$faults"
+
+    # VOX_NDK is the NDK of a build in place of the pinned one, and so in its stamp.
+    seen=""
+    for OPENCV_ENV in "VOX_NDK=$OPENCV/home/Android/Sdk/ndk/1.0" "VOX_NDK=$OPENCV/home/Android/Sdk/ndk/1.0" ""; do
+        opencv_run
+        seen="$seen$rc$built "
+    done
+    if [ "$seen" = "0yes 0no 0yes " ]; then
+        ok "OpenCV is built again for a VOX_NDK, and again without it"
+    else
+        bad "OpenCV output of one NDK is taken for that of another" "$seen"
+    fi
+
+    # The third version's artifact is in no Gradle home until GRADLE_USER_HOME names the one that has it.
+    opencv_pin onnxruntime 3.0
+    opencv_run
+    seen="$rc$built $(app_onnxruntime)"
+    [[ "$out" == *"onnxruntime-android 3.0 in $OPENCV/home/.gradle/caches"* ]] || seen="$seen, unnamed"
+    OPENCV_ENV="GRADLE_USER_HOME=$OPENCV/gradle-home" opencv_run
+    seen="$seen, $rc$built $(app_onnxruntime)"
+    if [ "$seen" = "0no none, 0no 3.0" ]; then
+        ok "an onnxruntime artifact that is not found is named, and no other version is left in its place"
+    else
+        bad "a missing onnxruntime artifact stops the run, or leaves the library of another version" "$seen"
+    fi
+
+    opencv_run -stamp
+    if [ "$rc" -eq 0 ] && [ "$built" = no ] && [ "$out" = "$(cat "$module/.built-commit")" ]; then
+        ok "native opencv-stamp prints the stamp that the build left, and builds nothing"
+    else
+        bad "native opencv-stamp does not print the stamp that the build left" "$(opencv_seen)"
+    fi
+
+    # The JNI library is there and one of the two it needs is not.
+    opencv_commit three
+    STUB_LOST=imgproc opencv_run
+    lost="$(opencv_seen)"
+    if [ "$rc" -ne 0 ] && [ "$built" = yes ] && [[ "$out" == *"libopencv_java5.so needs libopencv_imgproc.so"* ]] \
+            && opencv_run && [ "$rc$built" = 0yes ]; then
+        ok "an OpenCV build that lacks a library its JNI library needs fails, and the next run builds again"
+    else
+        bad "an OpenCV build that lacks a library its JNI library needs passes" "$lost; the next run: $(opencv_seen)"
+    fi
+    # This build fails with every file of the last one still there, but not all of them its own.
+    opencv_commit four
+    STUB_JNI=odd opencv_run
+    seen="$rc$built"
+    git -C "$OPENCV/vendor/opencv" reset -q --hard HEAD~1
+    opencv_run
+    if [ "$seen $rc$built" = "1yes 0yes" ]; then
+        ok "OpenCV is built again when the change that a build failed on is taken back"
+    else
+        bad "the output of a failed OpenCV build is taken for that of the build before it" "$seen, then $(opencv_seen)"
+    fi
+
+    # No SDK is found from here on, by a function in place of the lookup: one of the paths it reads is
+    # fixed. Whole output needs none, and a build stops before it configures anything.
+    echo 'vox_android_sdk() { return 1; }' >> "$OPENCV/scripts/lib/common.sh"
+    opencv_run
+    seen="$rc$built"
+    opencv_run -stamp
+    seen="$seen $rc"
+    rm "$module/.built-commit"
+    for OPENCV_ENV in "" "VOX_NDK=$OPENCV/home/Android/Sdk/ndk/1.0"; do
+        opencv_run
+        [[ "$out" == *"no Android SDK found"* ]] || seen="$seen, no message"
+        [ ! -e "$OPENCV/configured" ] || seen="$seen, configured"
+        seen="$seen $rc$built"
+    done
+    OPENCV_ENV=""
+    cp scripts/lib/common.sh "$OPENCV/scripts/lib/"
+    if [ "$seen" = "0no 0 1no 1no" ]; then
+        ok "without an SDK, whole OpenCV output is used and a build stops with a message before it configures"
+    else
+        bad "without an SDK, whole OpenCV output is refused or a build goes on" "$seen"
+    fi
+
+    # Without the submodule's sources, whole output is used as it is, with the pinned onnxruntime, and
+    # there is no build for any other. The stamp then has the commit that the repository records.
+    opencv_run
+    mv "$OPENCV/vendor/opencv/.git" "$OPENCV/away"
+    opencv_pin onnxruntime 1.0
+    opencv_run
+    seen="$rc$built $(app_onnxruntime)"
+    opencv_run -stamp
+    [ "${out%%$'\n'*}" = "opencv $(git -C "$OPENCV" rev-parse HEAD:vendor/opencv)" ] || seen="$seen, printed $out"
+    rm "$app/libopencv_core.so"
+    opencv_run
+    seen="$seen, $rc$built"
+    if [ "$seen" = "0no 1.0, 1no" ]; then
+        ok "without the submodule's sources, OpenCV output is used while it is whole"
+    else
+        bad "without the submodule's sources, whole OpenCV output is refused or a part of it is used" \
+            "with whole output and with a part: $seen"
+    fi
+
+    # A stamp has one line for each part, and says so where the repository records no commit. Without a
+    # version in the catalogue the script stops, and names it.
+    git -C "$OPENCV" update-index --force-remove vendor/opencv
+    git -C "$OPENCV" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm "no pin"
+    opencv_run -stamp
+    seen="$rc $(cut -d ' ' -f 1 <<< "$out" | tr '\n' ' ')${out%%$'\n'*}"
+    sed -i.old '/^onnxruntime = /d' "$OPENCV/gradle/libs.versions.toml"
+    opencv_run
+    [ "$rc" -ne 0 ] && [[ "$out" == *"no onnxruntime version"* ]] || seen="$seen, onnxruntime: exit $rc"
+    sed -i.old '/^ndk = /d' "$OPENCV/gradle/libs.versions.toml"
+    opencv_run -stamp
+    [ "$rc" -ne 0 ] && [[ "$out" == *"no ndk version"* ]] || seen="$seen, ndk: exit $rc"
+    if [ "$seen" = "0 opencv script ndk opencv unknown" ]; then
+        ok "native opencv-stamp prints three lines without a recorded commit, and stops without an NDK version"
+    else
+        bad "native opencv-stamp prints a stamp that names no commit or no NDK" "$seen"
+    fi
+fi
 
 log_blue "── the whisper upgrade offer follows its version check ─────"
 # One sandbox made as those of the section above, whose first build inits the submodule. Its pin gets

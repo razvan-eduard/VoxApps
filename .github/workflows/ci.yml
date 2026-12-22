@@ -146,8 +146,11 @@ jobs:
       # Split restore/save so the build is kept even when a later step fails. The combined action
       # saves in a post step that a failed job skips — which meant the first red run threw away the
       # OpenCV build it had just spent minutes on, and the next run paid for it again.
+      #
+      # A build stamps its output last. Without the stamp there is no whole build to keep, and the two
+      # folders can still be there: Gradle makes them before the build starts.
       - name: Save built OpenCV
-        if: always() && steps.opencv_cache.outputs.cache-hit != 'true'
+        if: always() && steps.opencv_cache.outputs.cache-hit != 'true' && hashFiles('vendor/ppocr-sdk/opencv/.built-commit') != ''
         uses: actions/cache/save@v6
         with:
           path: |

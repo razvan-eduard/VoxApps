@@ -129,7 +129,17 @@ androidComponents {
     }
 }
 
+// src/main/jniLibs is written by the OpenCV build of the PP-OCR module, so each task that reads it runs
+// after that one: those of the Android plugin through preBuild, and collectDlcLibs, which has no other
+// dependency.
+val buildOpenCv = ":vendor:ppocr-sdk:autoCompileOpenCv"
+
+tasks.named("preBuild") {
+    dependsOn(buildOpenCv)
+}
+
 tasks.named<StageDlcLibs>("collectDlcLibs") {
+    dependsOn(buildOpenCv)
     // The nine libraries are source-set files written by scripts/build_opencv_android.sh, not
     // resolved dependency artifacts.
     jniDirs.from(layout.projectDirectory.dir("src/main/jniLibs/arm64-v8a"))

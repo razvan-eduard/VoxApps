@@ -3,6 +3,8 @@
 
     ./scripts/vox check pairing <apk> [<apk> ...]
 
+A folder can stand in the place of an APK, for the libraries in it.
+
 Every shared library records the libraries it needs (DT_NEEDED) and, for each, the symbol *versions*
 it was compiled against (.gnu.version_r). The library on the other side records the versions it
 exports (.gnu.version_d). An APK is only coherent if, for each needed library that the APK itself
@@ -183,6 +185,11 @@ def platform_symbols(min_api=29):
     return set()
 
 
+def _libraries_under(folder):
+    """The path of every library in the folder, at any depth."""
+    return sorted(glob.glob(os.path.join(folder, "**", "*.so"), recursive=True))
+
+
 def check(apk_path, platform=None, extra_dirs=()):
     """extra_dirs holds libraries that are not in the APK but will be present at run time.
 
@@ -192,12 +199,17 @@ def check(apk_path, platform=None, extra_dirs=()):
     can be stale against an APK built later.
     """
     blobs = {}
-    with zipfile.ZipFile(apk_path) as apk:
-        entries = [n for n in apk.namelist() if n.startswith("lib/") and n.endswith(".so")]
+    if os.path.isdir(apk_path):
+        entries = _libraries_under(apk_path)
         for name in entries:
-            blobs[name] = apk.read(name)
+            blobs[name] = open(name, "rb").read()
+    else:
+        with zipfile.ZipFile(apk_path) as apk:
+            entries = [n for n in apk.namelist() if n.startswith("lib/") and n.endswith(".so")]
+            for name in entries:
+                blobs[name] = apk.read(name)
     for d in extra_dirs:
-        for name in sorted(glob.glob(os.path.join(d, "**", "*.so"), recursive=True)):
+        for name in _libraries_under(d):
             blobs.setdefault(name, open(name, "rb").read())
 
     packaged, symbols = {}, {}
@@ -261,9 +273,12 @@ if __name__ == "__main__":
         i = args.index("--with-libs")
         extra_dirs.append(args[i + 1])
         del args[i:i + 2]
-    apks = [a for a in args if os.path.isfile(a)]
-    if not apks:
-        print("usage: check_native_pairing.py <apk> [<apk> ...] [--with-libs <dir>]", file=sys.stderr)
+    apks = [a for a in args if os.path.exists(a)]
+    empty = [a for a in apks if os.path.isdir(a) and not _libraries_under(a)]
+    if empty:
+        print(f"no library in {', '.join(empty)}", file=sys.stderr)
+    if empty or not apks:
+        print("usage: check_native_pairing.py <apk or folder> [...] [--with-libs <dir>]", file=sys.stderr)
         sys.exit(2)
     plat = platform_symbols()
     sys.exit(1 if sum(check(a, plat, extra_dirs) for a in apks) else 0)

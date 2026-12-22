@@ -24,11 +24,14 @@ set -uo pipefail
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+CALLER_DIR=$PWD
 cd "$VOX_ROOT" || exit 1
 
 # Where key material lives on a developer machine: outside the repository, so `git clean -xfd`
-# cannot delete it and no ignore rule is load-bearing. Same directory as the release keystore.
-DEFAULT_KEY="$VOX_KEY_DIR/schema-signing.pem"
+# cannot delete it and no ignore rule is load-bearing. Same directory as the release keystore. Empty
+# where there is no key folder that vox_need_key_dir takes.
+DEFAULT_KEY=""
+! vox_is_absolute "$VOX_KEY_DIR" || DEFAULT_KEY="$VOX_KEY_DIR/schema-signing.pem"
 KEY_POLICY="Signing is local: the key is not a CI secret, and CI only verifies."
 
 SCHEMA_DIR="remote-schemas"
@@ -94,6 +97,27 @@ check_signature() {
     fi
 }
 
+# in_repository <path>
+#
+# Whether a file made at the absolute path would lie in the repository. The folders above it are
+# compared with the root by what they are, not by name, so a symlink and another letter case on a file
+# system that ignores case both count. `cd -P` takes a `..` after a symlink as the file system does,
+# to the folder above the one the link leads to. Folders that do not exist yet are left out, and a `..`
+# after one of them counts as inside: where it leads is known only once that folder is made.
+in_repository() {
+    local dir
+    dir=$(dirname "$1")
+    while [ ! -d "$dir" ]; do
+        [ "$(basename "$dir")" != .. ] || return 0
+        dir=$(dirname "$dir")
+    done
+    dir=$(cd -P "$dir" && pwd) || return 0
+    while [ ! "$dir" -ef "$VOX_ROOT" ]; do
+        [ "$dir" != / ] || return 1
+        dir=$(dirname "$dir")
+    done
+}
+
 case "$MODE" in
     sign)
         KEY_FILE="${SCHEMA_SIGNING_KEY_FILE:-}"
@@ -108,7 +132,9 @@ case "$MODE" in
         if [ -z "$KEY_FILE" ] || [ ! -f "$KEY_FILE" ]; then
             log_error "❌ No signing key."
             log_error "   $KEY_POLICY"
-            log_error "   Locally: put it at $DEFAULT_KEY, or set SCHEMA_SIGNING_KEY_FILE"
+            if vox_need_key_dir "set SCHEMA_SIGNING_KEY_FILE to the key"; then
+                log_error "   Locally: put it at $DEFAULT_KEY, or set SCHEMA_SIGNING_KEY_FILE"
+            fi
             if [ -f "$PUBLIC_KEY" ]; then
                 log_error "   It has to be the private half of $PUBLIC_KEY."
             else
@@ -209,9 +235,17 @@ case "$MODE" in
                     OUT="$arg" ;;
             esac
         done
-        OUT="${OUT:-$DEFAULT_KEY}"
-        if [ -f "$OUT" ]; then
+        if [ -z "$OUT" ]; then
+            vox_need_key_dir "give the path of the new key" || exit 1
+            OUT="$DEFAULT_KEY"
+        fi
+        vox_is_absolute "$OUT" || OUT="$CALLER_DIR/$OUT"
+        if [ -e "$OUT" ] || [ -L "$OUT" ]; then
             log_error "❌ $OUT already exists — refusing to overwrite a signing key."
+            exit 1
+        fi
+        if in_repository "$OUT"; then
+            log_error "❌ $OUT is not known to lie outside the repository, where a private key has to stay."
             exit 1
         fi
         if [ -f "$PUBLIC_KEY" ] && ! $REPLACE_PUBLIC_KEY; then
@@ -220,10 +254,16 @@ case "$MODE" in
             log_error "   To replace it: ./scripts/vox schemas keygen --replace-public-key [out.pem]"
             exit 1
         fi
-        mkdir -p "$(dirname "$OUT")" && chmod 700 "$(dirname "$OUT")" 2>/dev/null
+        # A folder made for the key is closed to others, and the key folder is each time. Any other
+        # folder keeps its mode, since it can hold more than the key. The key itself is made under a
+        # umask that closes it from its first moment on.
+        OUT_DIR=$(dirname "$OUT")
+        if [ "$OUT" = "$DEFAULT_KEY" ] || [ ! -d "$OUT_DIR" ]; then
+            mkdir -p "$OUT_DIR" && chmod 700 "$OUT_DIR" 2>/dev/null
+        fi
         # ECDSA P-256: java.security verifies SHA256withECDSA on every Android version this app
         # supports, unlike Ed25519 which needs API 33+.
-        if ! { openssl ecparam -name prime256v1 -genkey -noout -out "$OUT" \
+        if ! { (umask 077 && openssl ecparam -name prime256v1 -genkey -noout -out "$OUT") \
                 && chmod 600 "$OUT" \
                 && openssl ec -in "$OUT" -pubout -out "$PUBLIC_KEY"; }; then
             log_error "❌ The key pair could not be made."

@@ -15,10 +15,16 @@ YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
+# Warnings and errors go to standard error, so that a caller who captures the standard output of a
+# script gets its answer alone.
 log_info()  { printf "${GREEN}%s${NC}\n" "$1"; }
-log_warn()  { printf "${YELLOW}%s${NC}\n" "$1"; }
-log_error() { printf "${RED}%s${NC}\n" "$1"; }
+log_warn()  { printf "${YELLOW}%s${NC}\n" "$1" >&2; }
+log_error() { printf "${RED}%s${NC}\n" "$1" >&2; }
 log_blue()  { printf "${BLUE}%s${NC}\n" "$1"; }
+
+# With CDPATH set, `cd` prints the folder it finds for a relative path, and a root taken from
+# `$(cd ... && pwd)` then holds two lines. Each script sources this file ahead of its own first `cd`.
+unset CDPATH
 
 # Resolves from this file's own location, so it is correct whether the caller is scripts/vox,
 # a script in scripts/, a Gradle Exec task with its own working directory, or a CI step.
@@ -32,6 +38,11 @@ PROJECT_ROOT="${PROJECT_ROOT:-$VOX_ROOT}"
 # Linux and on Windows (Git Bash / WSL) as well as macOS, and "the home directory" is not the same
 # question on each. XDG first because that is the Linux convention, then $HOME, then Windows'
 # %USERPROFILE% for a shell that did not set HOME. VOX_KEY_DIR overrides the lot.
+#
+# Where none of them gives a folder there is none, and VOX_KEY_DIR is empty. A script calls
+# vox_need_key_dir before it names a file in the folder: after an empty VOX_KEY_DIR the name would be
+# a path at the root of the file system, and after a relative one a path under whatever folder the
+# script is in.
 if [ -n "${VOX_KEY_DIR:-}" ]; then
     :
 elif [ -n "${XDG_CONFIG_HOME:-}" ] && [ -d "${XDG_CONFIG_HOME}/voxapps" ]; then
@@ -41,8 +52,35 @@ elif [ -n "${HOME:-}" ]; then
 elif [ -n "${USERPROFILE:-}" ]; then
     VOX_KEY_DIR="${USERPROFILE}/.voxapps"
 else
-    VOX_KEY_DIR=".voxapps"
+    VOX_KEY_DIR=""
 fi
+
+# vox_is_absolute <path>
+#
+# Whether a path names the same file from every folder. On Windows it starts with a drive, as C:\ or
+# C:/, or with the \\ of a network share.
+vox_is_absolute() {
+    case "$1" in
+        /* | [A-Za-z]:[/\\]* | \\\\*) return 0 ;;
+    esac
+    return 1
+}
+
+# vox_need_key_dir <alternative>
+#
+# Fails when there is no key folder, or a relative one. It then names the variables that can give one,
+# and says the alternative: what the caller takes in place of the folder.
+vox_need_key_dir() {
+    if vox_is_absolute "$VOX_KEY_DIR"; then
+        return 0
+    elif [ -z "$VOX_KEY_DIR" ]; then
+        log_error "❌ No key folder: none of VOX_KEY_DIR, XDG_CONFIG_HOME, HOME and USERPROFILE gives one."
+    else
+        log_error "❌ The key folder is a relative path, $VOX_KEY_DIR: it comes from VOX_KEY_DIR, XDG_CONFIG_HOME, HOME or USERPROFILE."
+    fi
+    log_error "   Set VOX_KEY_DIR to its absolute path, or $1."
+    return 1
+}
 
 # --- Where the Android toolchain lives ---------------------------------------------------------
 #
