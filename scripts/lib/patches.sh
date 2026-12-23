@@ -157,7 +157,7 @@ vox_patch_diff() {
 
 # --- Regenerating -----------------------------------------------------------------------------
 
-# vox_fork_regen <fork> [--new <name>]
+# vox_fork_regen <fork> [--new <name>] [--section <file>]
 #
 # Cuts each patch of the fork anew from the fork as it stands, for the files that the patch names: a list
 # of them elsewhere would be a second place to keep. A patch that fails is named and stays as it was, the
@@ -167,17 +167,26 @@ vox_patch_diff() {
 # these files get a patch of their own, patches/<next number>-<name>.patch. Without it the run names them
 # and fails at the end: after a re-vendor such a file can also be left over from the version of before.
 #
+# A patch whose files are all as upstream has them cannot be cut anew, since nothing is left of it. With
+# --section this is no failure: <file> gets the part of a pull request's body that names these patches and
+# says what to do, and is empty when there are none.
+#
 # Nothing is written when an argument is unknown, when <name> has a character other than a-z, 0-9 and "-",
 # when --new finds no such file, or when a patch is not in order: git reads no file out of it, or it names
 # one outside the compared subdirectory, or one that another patch names, so that both would get the whole
 # difference of it.
 vox_fork_regen() {
-    local module=$1 new="" fork dir submodule subtree subdir patch number file named="" faults found
-    local patch_files=() edits=() files=() last=0 failed=0
+    local module=$1 new="" section="" fork dir submodule subtree subdir patch number file named="" faults found
+    local patch_files=() edits=() files=() spent=() last=0 failed=0
     fork=$(vox_fork "$module") || return 1
     IFS=: read -r dir submodule subtree subdir <<< "$fork"
     shift
     while [ $# -gt 0 ]; do
+        if [ "$1" = --section ] && [ -n "${2:-}" ]; then
+            section=$2
+            shift 2
+            continue
+        fi
         if [ "$1" != --new ]; then
             log_error "❌ Unknown argument: $1"
             return 1
@@ -234,13 +243,34 @@ vox_fork_regen() {
         return 1
     fi
 
+    if [ -n "$section" ] && ! : > "$section"; then
+        log_error "❌ $section cannot be written."
+        return 1
+    fi
+
     for patch in ${patch_files[@]+"${patch_files[@]}"}; do
         files=()
         while IFS= read -r file; do
             files+=("$file")
         done < <(awk -F '\t' -v patch="${patch##*/}" '$2 == patch { print $1 }' <<< "$named")
-        vox_patch_regen "$patch" "$module" "${files[@]}" || failed=1
+        vox_patch_regen "$patch" "$module" "${files[@]}"
+        case $? in
+            0) ;;
+            3) spent+=("$patch") ;;
+            *) failed=1 ;;
+        esac
     done
+    if [ "${#spent[@]}" -gt 0 ] && [ -z "$section" ]; then
+        failed=1
+    elif [ "${#spent[@]}" -gt 0 ]; then
+        {
+            echo "**⚠️ These patches could not be cut anew**: what they change is as upstream has it now, so nothing is left of them."
+            echo
+            printf -- "- \`%s\`\n" "${spent[@]}"
+            echo
+            echo "Before merging, delete each of these patch files, run \`./scripts/vox patches regen $module\`, then \`./scripts/vox patches verify $module\`."
+        } > "$section" || failed=1
+    fi
     if [ -n "$new" ]; then
         patch=$dir/patches/$(printf '%04d' "$((last + 1))")-$new.patch
         vox_patch_regen "$patch" "$module" "${edits[@]}" || failed=1
@@ -257,7 +287,7 @@ vox_fork_regen() {
 #
 # Cuts the patch for these files, which no other patch names, and writes it if it holds: applied to
 # upstream's files in the scratch tree, it has to give the files of the fork. A file that is as upstream
-# has it leaves the patch, and is named. When all of them are, the old one stays.
+# has it leaves the patch, and is named. When all of them are, the old one stays and 3 is returned.
 vox_patch_regen() {
     local patch=$1 module=$2 name=${1##*/} cut=$VOX_SCRATCH/cut part=$VOX_SCRATCH/part
     local fork dir submodule subtree file pristine ours same=()
@@ -284,7 +314,7 @@ vox_patch_regen() {
     if [ ! -s "$cut" ]; then
         log_error "❌ $name is kept as it was: what it changes is now as upstream has it."
         log_error "   Either our change is not in the fork, or upstream has it too and the patch can go."
-        return 1
+        return 3
     fi
 
     if ! vox_scratch_apply "$cut"; then
@@ -452,7 +482,7 @@ vox_patch_has_bases() {
 # index tells the two apart: a file with markers in it is unmerged there.
 #
 # --3way applies to the index as well, and refuses a file whose copy in the working tree differs from
-# the one there. After a re-vendor, which stages nothing, every file of a patch does. So this patch's
+# the one there, as after a re-vendor that stages nothing every file of a patch does. So this patch's
 # own files are staged first, those and no others, and after failed they stay staged, as the working
 # tree has them. One that upstream has dropped is staged as gone, or git would put back the copy that
 # the index holds and patch that. One that an earlier patch left unmerged must not be staged, which

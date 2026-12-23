@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Re-propose a target that was previously declined'
+        description: 'Re-propose a version that already had a PR (any state). Replaces its branch and closes an open PR.'
         type: boolean
         default: false
 
@@ -70,6 +70,8 @@ jobs:
     needs: [versions, dedup]
     if: needs.dedup.outputs.proceed == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.title.outputs.title }}
     steps:
       - name: Checkout (without submodules — the ones the build needs are fetched explicitly below)
         uses: actions/checkout@v7
@@ -114,23 +116,41 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Compile (proves it still builds against our CMake/OpenCL setup)
-        run: ./gradlew :vox-commander:assembleDebug --no-daemon
-
-      - name: Run unit tests
-        run: ./gradlew :vox-commander:testDebugUnitTest --no-daemon
+      # A build that fails does not end the job: the PR is opened, and its title and body say so.
+      - name: Compile + run unit tests (proves it still builds against our CMake/OpenCL setup)
+        id: build
+        run: |
+          ./scripts/vox sync build "$RUNNER_TEMP/build" \
+              :vox-commander:assembleDebug :vox-commander:testDebugUnitTest \
+              --no-daemon >> "$GITHUB_OUTPUT"
 
       - name: Write the PR body
         run: |
-          cat > "$RUNNER_TEMP/pr-body.md" <<'EOF'
-          Upstream [ggerganov/whisper.cpp](https://github.com/ggerganov/whisper.cpp) tagged `${{ needs.versions.outputs.latest_tag }}` (we're pinned at `${{ needs.versions.outputs.current_tag || needs.versions.outputs.current_sha }}`).
+          {
+            echo "Upstream [ggerganov/whisper.cpp](https://github.com/ggerganov/whisper.cpp) tagged \`${{ needs.versions.outputs.latest_tag }}\` (we're pinned at \`${{ needs.versions.outputs.current_tag || needs.versions.outputs.current_sha }}\`)."
+            echo ""
+            if [ "${{ steps.build.outputs.status }}" == "pass" ]; then
+              echo "This PR bumps the submodule pin and confirms the new version **compiles** (CMake/OpenCL build succeeded) and unit tests pass. It does **not** publish anything."
+            else
+              echo "**⚠️ This PR bumps the submodule pin, but the build failed** — repair it on this branch first. The PR does **not** publish anything."
+              echo ""
+              cat "$RUNNER_TEMP/build/section.md"
+            fi
+            echo ""
+            echo "Before merging, please:"
+            echo "1. Check a transcription on \`emulator-5554\` with the debug APK — a successful compile says nothing about STT accuracy."
+            echo "2. Only after merging, run \`./scripts/vox release publish-libs\` yourself to publish the new \`.so\` libs as the production DLC release (this workflow deliberately never does that automatically)."
+          } > "$RUNNER_TEMP/pr-body.md"
 
-          This PR bumps the submodule pin and confirms the new version **compiles** (CMake/OpenCL build succeeded) and unit tests pass. It does **not** publish anything.
-
-          Before merging, please:
-          1. Install the debug build on a device and sanity-check actual transcription quality/latency — a successful compile says nothing about STT accuracy.
-          2. Only after merging, run `./scripts/vox release publish-libs` yourself to publish the new `.so` libs as the production DLC release (this workflow deliberately never does that automatically).
-          EOF
+      - name: Choose the PR title
+        id: title
+        run: |
+          if [ "${{ steps.build.outputs.status }}" == "pass" ]; then
+            TITLE="chore: whisper.cpp upstream ${{ needs.versions.outputs.latest_tag }} available"
+          else
+            TITLE="chore: whisper.cpp upstream ${{ needs.versions.outputs.latest_tag }} — build failed"
+          fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
       - name: Write the change for the tail
         uses: ./.github/actions/write-sync-change
@@ -152,7 +172,8 @@ jobs:
     with:
       propose: true
       branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
       commit-message: "chore: bump whisper.cpp submodule to ${{ needs.versions.outputs.latest_tag }}"
-      title: "chore: whisper.cpp upstream ${{ needs.versions.outputs.latest_tag }} available"
+      title: ${{ needs.build.outputs.title }}
     secrets:
       SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}

@@ -12,7 +12,7 @@ name: Sync PaddleOCR ppocr-sdk Fork
 #
 # When upstream's default branch moves, this workflow: bumps the pristine vendor/paddleocr-upstream
 # submodule (re-fetched sparse + shallow at the new commit), re-vendors ALL of
-# vendor/ppocr-sdk/src/main/java/com/paddle from it, and tries to `git apply` the stored patch.
+# vendor/ppocr-sdk/src/main from it, and tries to `git apply` the stored patch.
 #   - If it applies cleanly AND the module still compiles -> opens a PR that's already ready to
 #     review/approve (the common case — nothing for a human to hand-merge).
 #   - If the patch conflicts (upstream changed the exact patched lines) -> opens a PR with the
@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Re-propose a target that was previously declined'
+        description: 'Re-propose a version that already had a PR (any state). Replaces its branch and closes an open PR.'
         type: boolean
         default: false
 
@@ -114,15 +114,10 @@ jobs:
           git checkout "$LATEST_SHA"
           cd "$GITHUB_WORKSPACE"
 
-          # Full re-vendor: mirror every upstream source file into vendor/ppocr-sdk/src/main/java.
-          # For most files this is a pure refresh; the 4 patched files are overwritten with the
-          # pristine upstream version here and patched in the next step. build.gradle.kts,
-          # AndroidManifest.xml, proguard-rules.pro, and the dropped androidTest/ dir are VoxApps
-          # build-config adaptations, not part of the upstream re-vendor — left untouched.
-          rm -rf vendor/ppocr-sdk/src/main/java/com/paddle
-          mkdir -p vendor/ppocr-sdk/src/main/java/com/paddle
-          cp -r vendor/paddleocr-upstream/deploy/ppocr-android/ppocr-sdk/src/main/java/com/paddle/* \
-                vendor/ppocr-sdk/src/main/java/com/paddle/
+          # Full re-vendor: vendor/ppocr-sdk/src/main becomes upstream's, without our patches. The next
+          # step merges them in. What lies outside of that folder, build.gradle.kts first of all, is a
+          # VoxApps adaptation and no part of the re-vendor.
+          ./scripts/vox patches revendor ppocr-sdk --section "$RUNNER_TEMP/file-set.md"
 
       # Every patch of the fork's patches/ folder, in name order, is merged three-way: a change of
       # upstream's near one of ours leaves both in place, and a collision leaves conflict markers, which
@@ -140,28 +135,12 @@ jobs:
             *) exit "$RC" ;;
           esac
 
-      # A re-vendor is a wholesale copy of someone else's source tree, and the review it gets is a
-      # human reading a diff of dozens of third-party files. Files upstream has *added* are what
-      # that reading is least likely to catch and what an injection would use, so they are called
-      # out by name rather than left to be noticed.
-      - name: Guard — did upstream add or remove files?
-        id: guard
-        run: |
-          ADDED=$(git status --porcelain vendor/ppocr-sdk/src/main/java/com/paddle \
-                  | awk '/^\?\?/ {print "  + " $2}')
-          REMOVED=$(git status --porcelain vendor/ppocr-sdk/src/main/java/com/paddle \
-                  | awk '/^ ?D/ {print "  - " $2}')
-          {
-            echo "added<<EOF"; echo "$ADDED"; echo "EOF"
-            echo "removed<<EOF"; echo "$REMOVED"; echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-          if [ -n "$ADDED" ] || [ -n "$REMOVED" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "Upstream changed the file set:"; echo "$ADDED"; echo "$REMOVED"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "File set unchanged — same files as the pinned version."
-          fi
+      # `vox patches verify` applies each patch as it is stored, and one that was merged beside a change of
+      # upstream's no longer applies so. A patch of which nothing is left, since upstream has the same change,
+      # stays and goes into taken-over.md, for the PR. Any other failure ends the sync here.
+      - name: Regenerate the patches
+        if: steps.apply.outputs.status == 'clean'
+        run: ./scripts/vox patches regen ppocr-sdk --section "$RUNNER_TEMP/taken-over.md"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -196,13 +175,9 @@ jobs:
         if: steps.apply.outputs.status == 'clean'
         id: build
         run: |
-          if ./gradlew :vendor:ppocr-sdk:compileDebugKotlin :vox-vision:compileDebugKotlin \
-                       --no-daemon > /tmp/build.log 2>&1; then
-            echo "status=pass" >> "$GITHUB_OUTPUT"
-          else
-            echo "status=fail" >> "$GITHUB_OUTPUT"
-            tail -c 20000 /tmp/build.log
-          fi
+          ./scripts/vox sync build "$RUNNER_TEMP/build" \
+              :vendor:ppocr-sdk:compileDebugKotlin :vox-vision:compileDebugKotlin \
+              --no-daemon >> "$GITHUB_OUTPUT"
 
       - name: Prepare PR body
         run: |
@@ -218,21 +193,23 @@ jobs:
             echo ""
             echo "This is the newest upstream commit at least ${{ env.STALENESS_FLOOR_DAYS }} days old, not the tip — PaddleOCR has no release tags for this path, so the wait stands in for upstream deciding a commit is ready."
             echo ""
-            if [ "${{ steps.guard.outputs.changed }}" == "true" ]; then
-              echo "**📂 Upstream changed the file set.** Added files are the part of a re-vendor a diff review is least likely to catch — read these before the rest:"
-              echo '```'
-              echo "${{ steps.guard.outputs.added }}"
-              echo "${{ steps.guard.outputs.removed }}"
-              echo '```'
-              echo ""
-            fi
+            cat "$RUNNER_TEMP/file-set.md"
+            echo ""
             if [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "pass" ]; then
-              echo "**✅ All local patches applied automatically. Compiles.** All sources are re-vendored and every patch under vendor/ppocr-sdk/patches/ is already re-applied — nothing left to hand-merge. Please review the diff and approve."
+              APPLIED="**✅ All local patches applied automatically. Compiles.** The sources are re-vendored and every patch under vendor/ppocr-sdk/patches/ is already re-applied"
+              if [ -s "$RUNNER_TEMP/taken-over.md" ]; then
+                echo "$APPLIED."
+                echo ""
+                cat "$RUNNER_TEMP/taken-over.md"
+              else
+                echo "$APPLIED — nothing left to hand-merge. Please review the diff and approve."
+              fi
             elif [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "fail" ]; then
-              echo "**⚠️ Patch applied textually, but the build failed** — something else in this release broke compatibility. Log tail:"
-              echo '```'
-              tail -c 8000 /tmp/build.log 2>/dev/null || echo "(log unavailable)"
-              echo '```'
+              echo "**⚠️ Patches applied textually, but the build failed.**"
+              echo ""
+              cat "$RUNNER_TEMP/build/section.md"
+              echo ""
+              cat "$RUNNER_TEMP/taken-over.md"
             else
               cat "$RUNNER_TEMP/patch-rejects/section.md"
             fi
@@ -257,7 +234,7 @@ jobs:
       - name: Write the change for the tail
         uses: ./.github/actions/write-sync-change
         with:
-          paths: vendor/paddleocr-upstream vendor/ppocr-sdk/src/main/java
+          paths: vendor/paddleocr-upstream vendor/ppocr-sdk/src/main vendor/ppocr-sdk/patches
 
       - name: Upload the change
         uses: actions/upload-artifact@v7
@@ -274,6 +251,7 @@ jobs:
     with:
       propose: true
       branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
       commit-message: "chore: sync PaddleOCR ppocr-sdk fork to ${{ needs.versions.outputs.latest_sha }}"
       title: ${{ needs.build.outputs.title }}
     secrets:

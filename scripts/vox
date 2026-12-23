@@ -40,9 +40,19 @@ Usage: ./scripts/vox <flow> [command] [args...]
   patches regen <module>       Regenerate a fork's patches from its current source
                                  --new <name>  also record the changes in files that no
                                                patch names, as one new patch
+                                 --section <file>  name there, for a PR's body, the patches
+                                                   that have nothing left in them, and pass
+  patches revendor <module>    Put upstream's source, as its submodule has it checked out,
+                               in the place of a fork's, without our patches
+                                 --section <file>  also write there, for a PR's body, which
+                                                   files upstream has added or removed
   patches apply <module>       Apply a fork's patches to its re-vendored source, with a report
                                  modules: ppocr-sdk wakeword
                                  --rejects <dir>  also write there what did not apply
+
+  sync build <dir> <args...>   Run gradlew with the arguments and print status=pass or
+                               status=fail; <dir> gets the log and, after a failure, the
+                               part of a PR's body that quotes its end
 
   release package              Build Commander's APK as published (stripped + signed)
   release sbom <app>           CycloneDX SBOM, including the vendored native sources
@@ -126,8 +136,16 @@ case "$FLOW" in
                     *) die "patches regen needs a module: ppocr-sdk | wakeword" ;;
                 esac
                 ;;
+            revendor) exec bash scripts/revendor_fork.sh "$@" ;;
             apply) exec bash scripts/apply_vendored_patches.sh "$@" ;;
-            *) die "patches needs a command: verify | regen | apply" ;;
+            *) die "patches needs a command: verify | regen | revendor | apply" ;;
+        esac
+        ;;
+
+    sync)
+        case "${1:-}" in
+            build) exec bash scripts/run_sync_build.sh "${@:2}" ;;
+            *) die "sync needs a command: build" ;;
         esac
         ;;
 

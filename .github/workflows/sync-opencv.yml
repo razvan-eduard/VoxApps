@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Re-propose a target that was previously declined'
+        description: 'Re-propose a version that already had a PR (any state). Replaces its branch and closes an open PR.'
         type: boolean
         default: false
 
@@ -125,13 +125,9 @@ jobs:
       - name: Compile
         id: build
         run: |
-          if ./gradlew :vendor:ppocr-sdk:compileDebugKotlin :vox-vision:compileDebugKotlin \
-                       --no-daemon > /tmp/build.log 2>&1; then
-            echo "status=pass" >> "$GITHUB_OUTPUT"
-          else
-            echo "status=fail" >> "$GITHUB_OUTPUT"
-            tail -c 20000 /tmp/build.log
-          fi
+          ./scripts/vox sync build "$RUNNER_TEMP/build" \
+              :vendor:ppocr-sdk:compileDebugKotlin :vox-vision:compileDebugKotlin \
+              --no-daemon >> "$GITHUB_OUTPUT"
 
       - name: Prepare PR body
         run: |
@@ -145,10 +141,9 @@ jobs:
             if [ "$BUILD_STATUS" == "pass" ]; then
               echo "**✅ Bumped and confirmed it still builds** — \`vendor/ppocr-sdk\` (which builds OpenCV from source via \`autoCompileOpenCv\`) and \`vox-vision\` both compile cleanly against this version. No patch involved (OpenCV is vendored unmodified). Please review and approve."
             else
-              echo "**⚠️ Bumped, but the build failed** — this OpenCV release likely changed something \`vendor/ppocr-sdk\`'s build script or the generated Java bindings depend on (e.g. CMake option renames, a module we build going away). Log tail:"
-              echo '```'
-              tail -c 8000 /tmp/build.log 2>/dev/null || echo "(log unavailable)"
-              echo '```'
+              echo "**⚠️ Bumped, but the build failed** — this OpenCV release likely changed something \`vendor/ppocr-sdk\`'s build script or the generated Java bindings depend on (e.g. CMake option renames, a module we build going away)."
+              echo ""
+              cat "$RUNNER_TEMP/build/section.md"
               echo ""
               echo "Check \`scripts/build_opencv_android.sh\` for CMake flags that may need updating for this release before merging."
             fi
@@ -185,6 +180,7 @@ jobs:
     with:
       propose: true
       branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
       commit-message: "chore: bump vendor/opencv submodule to ${{ needs.versions.outputs.latest_tag }}"
       title: ${{ needs.build.outputs.title }}
     secrets:

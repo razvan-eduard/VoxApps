@@ -2,14 +2,15 @@
 set -uo pipefail
 
 # Regenerates every patch under vendor/ppocr-sdk/patches/ from the CURRENT state of
-# vendor/ppocr-sdk/ vs. the CURRENTLY pinned vendor/paddleocr-upstream submodule (sparse-checked-out
-# to deploy/ppocr-android/ppocr-sdk). Run this any time you intentionally change one of the patches
-# (not for upstream syncs — that's what scripts/check_ppocr_sdk_version.sh handles).
+# vendor/ppocr-sdk/ vs. the CURRENTLY checked-out vendor/paddleocr-upstream submodule (sparse-checked-out
+# to deploy/ppocr-android/ppocr-sdk). Run this any time you intentionally change one of the patches.
+# sync-ppocr-sdk.yml runs it as well, once every patch has merged into a new version of upstream's.
 #
-# Usage: regen_ppocr_sdk_patch.sh [--new <name>]
+# Usage: regen_ppocr_sdk_patch.sh [--new <name>] [--section <file>]
 #
-# --new records what is changed in the files that no patch names yet, as one patch more. How a run goes,
-# with it and without, is said at vox_fork_regen in scripts/lib/patches.sh.
+# --new records what is changed in the files that no patch names yet, as one patch more. --section is for
+# the sync: <file> says in its pull request which patches have nothing left in them. How a run goes, with
+# them and without, is said at vox_fork_regen in scripts/lib/patches.sh.
 # Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"

@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Re-propose a target that was previously declined'
+        description: 'Re-propose a version that already had a PR (any state). Replaces its branch and closes an open PR.'
         type: boolean
         default: false
 
@@ -104,13 +104,9 @@ jobs:
           git checkout "$LATEST_TAG"
           cd "$GITHUB_WORKSPACE"
 
-          # Full re-vendor: mirror every upstream source file into core/wakeword. For files other
-          # than AudioRecorder.kt this is a pure refresh; AudioRecorder.kt is overwritten with the
-          # pristine upstream version here and patched in the next step.
-          rm -rf core/wakeword/src/main/kotlin/com/rementia
-          mkdir -p core/wakeword/src/main/kotlin/com/rementia
-          cp -r vendor/openwakeword-android-kt/wakeword/src/main/kotlin/com/rementia/* \
-                core/wakeword/src/main/kotlin/com/rementia/
+          # Full re-vendor: core/wakeword/src/main becomes upstream's, without our patches. The next step
+          # merges them in.
+          ./scripts/vox patches revendor wakeword --section "$RUNNER_TEMP/file-set.md"
 
       # Every patch of the fork's patches/ folder, in name order, is merged three-way: a change of
       # upstream's near one of ours leaves both in place, and a collision leaves conflict markers, which
@@ -127,6 +123,13 @@ jobs:
             3) echo "status=conflict" >> "$GITHUB_OUTPUT" ;;
             *) exit "$RC" ;;
           esac
+
+      # `vox patches verify` applies each patch as it is stored, and one that was merged beside a change of
+      # upstream's no longer applies so. A patch of which nothing is left, since upstream has the same change,
+      # stays and goes into taken-over.md, for the PR. Any other failure ends the sync here.
+      - name: Regenerate the patches
+        if: steps.apply.outputs.status == 'clean'
+        run: ./scripts/vox patches regen wakeword --section "$RUNNER_TEMP/taken-over.md"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -151,16 +154,12 @@ jobs:
         if: steps.apply.outputs.status == 'clean'
         id: build
         run: |
-          if ./gradlew :core:wakeword:compileDebugKotlin \
-                       :vox-commander:compileDebugKotlin \
-                       :vox-commander:testDebugUnitTest \
-                       -PvoxSkipNativePrep \
-                       --no-daemon > /tmp/build.log 2>&1; then
-            echo "status=pass" >> "$GITHUB_OUTPUT"
-          else
-            echo "status=fail" >> "$GITHUB_OUTPUT"
-            tail -c 20000 /tmp/build.log
-          fi
+          ./scripts/vox sync build "$RUNNER_TEMP/build" \
+              :core:wakeword:compileDebugKotlin \
+              :vox-commander:compileDebugKotlin \
+              :vox-commander:testDebugUnitTest \
+              -PvoxSkipNativePrep \
+              --no-daemon >> "$GITHUB_OUTPUT"
 
       - name: Prepare PR body
         run: |
@@ -170,13 +169,23 @@ jobs:
           {
             echo "Upstream [Re-MENTIA/openwakeword-android-kt](https://github.com/Re-MENTIA/openwakeword-android-kt) released \`${{ needs.versions.outputs.latest_tag }}\` (we were pinned at \`${{ needs.versions.outputs.current_tag || needs.versions.outputs.current_sha }}\`)."
             echo ""
+            cat "$RUNNER_TEMP/file-set.md"
+            echo ""
             if [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "pass" ]; then
-              echo "**✅ All local patches applied automatically. Compiles and unit tests pass.** All sources are re-vendored and every patch under core/wakeword/patches/ is already re-applied — nothing left to hand-merge. Please review the diff and approve."
+              APPLIED="**✅ All local patches applied automatically. Compiles and unit tests pass.** The sources are re-vendored and every patch under core/wakeword/patches/ is already re-applied"
+              if [ -s "$RUNNER_TEMP/taken-over.md" ]; then
+                echo "$APPLIED."
+                echo ""
+                cat "$RUNNER_TEMP/taken-over.md"
+              else
+                echo "$APPLIED — nothing left to hand-merge. Please review the diff and approve."
+              fi
             elif [ "$APPLY_STATUS" == "clean" ] && [ "$BUILD_STATUS" == "fail" ]; then
-              echo "**⚠️ Patches applied textually, but the build/tests failed** — something else in this release broke compatibility. Log tail:"
-              echo '```'
-              tail -c 8000 /tmp/build.log 2>/dev/null || echo "(log unavailable)"
-              echo '```'
+              echo "**⚠️ Patches applied textually, but the build/tests failed.**"
+              echo ""
+              cat "$RUNNER_TEMP/build/section.md"
+              echo ""
+              cat "$RUNNER_TEMP/taken-over.md"
             else
               cat "$RUNNER_TEMP/patch-rejects/section.md"
             fi
@@ -199,7 +208,7 @@ jobs:
       - name: Write the change for the tail
         uses: ./.github/actions/write-sync-change
         with:
-          paths: vendor/openwakeword-android-kt core/wakeword/src/main/kotlin
+          paths: vendor/openwakeword-android-kt core/wakeword/src/main core/wakeword/patches
 
       - name: Upload the change
         uses: actions/upload-artifact@v7
@@ -216,6 +225,7 @@ jobs:
     with:
       propose: true
       branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
       commit-message: "chore: sync OpenWakeWord fork to ${{ needs.versions.outputs.latest_tag }}"
       title: ${{ needs.build.outputs.title }}
     secrets:

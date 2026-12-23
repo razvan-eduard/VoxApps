@@ -27,7 +27,7 @@ on:
         type: string
         required: true
       force:
-        description: Proceed even if the branch has had a PR. A scheduled run has no value for its own input, so the caller passes `inputs.force == true`.
+        description: Proceed even if the branch has had a PR, and put the change in the place of that branch and its PR. A scheduled run has no value for its own input, so the caller passes `inputs.force == true`.
         type: boolean
         default: false
       commit-message:
@@ -57,7 +57,8 @@ jobs:
       # with `force` proposes a declined version again.
       #
       # `select(.)` filters the null jq emits for an empty list, which would otherwise render as a
-      # non-empty string and read as an existing PR.
+      # non-empty string and read as an existing PR. A lookup that fails says nothing about a PR, and ends
+      # the job.
       - name: Check whether this target was already proposed
         if: ${{ !inputs.propose }}
         id: dedup
@@ -67,7 +68,7 @@ jobs:
           BRANCH: ${{ inputs.branch }}
           FORCE: ${{ inputs.force }}
         run: |
-          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
+          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"')
           if [ -n "$EXISTING" ] && [ "$FORCE" = "true" ]; then
             echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
             echo "proceed=true" >> "$GITHUB_OUTPUT"
@@ -130,25 +131,55 @@ jobs:
       # The push takes the credentials the checkout left, those of the workflow's own token. A branch with
       # no PR would block the push of the next run. So without SYNC_PR_TOKEN the step stops ahead of the
       # push, and when the PR cannot be opened it deletes the branch again, as long as that stands at the
-      # commit pushed here. A push that is rejected ends the step, and the branch on origin stays.
+      # commit pushed here.
+      #
+      # A forced run first deletes the branch of an earlier proposal, as long as that stands at the commit
+      # origin has just named. One that is gone by then is as good as deleted. GitHub closes an open PR with
+      # its branch, so the push and the PR below are the same whatever became of the earlier one. An update
+      # of the branch in place would keep an open PR, and the push, with the workflow's own token, would
+      # start none of the checks that its new commit needs.
+      #
+      # A step that cannot go on says what origin has by then, and asks for a forced run. Another run can be
+      # stuck on what is left: a branch in the way rejects its push, and its dedup takes the PR that was
+      # closed with an earlier branch for a declined version.
       - name: Push the branch and open the PR
         if: steps.commit.outputs.committed == 'true'
         env:
           GH_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
           BRANCH: ${{ inputs.branch }}
           TITLE: ${{ inputs.title }}
+          FORCE: ${{ inputs.force }}
         run: |
+          give_up() {
+            LEFT=$(git ls-remote origin "refs/heads/$BRANCH") || LEFT=unknown
+            case "$LEFT" in
+              unknown) LEFT="Origin does not say what it has as $BRANCH now." ;;
+              "") LEFT="Origin has no branch $BRANCH now, and so no open PR of it." ;;
+              *) LEFT="On origin $BRANCH stands at ${LEFT%%[[:space:]]*} now." ;;
+            esac
+            echo "::error::$1 $LEFT To propose this version, run the sync again with force."
+            exit 1
+          }
           if [ -z "$GH_TOKEN" ]; then
             echo "::error::The repository secret SYNC_PR_TOKEN is not set, so no PR can be opened. Nothing was pushed."
             exit 1
           fi
-          git push origin "$BRANCH"
+          if [ "$FORCE" = "true" ]; then
+            EARLIER=$(git ls-remote origin "refs/heads/$BRANCH")
+            if [ -n "$EARLIER" ]; then
+              echo "Replacing the branch of an earlier proposal: $EARLIER"
+              if ! git push --force-with-lease="$BRANCH:${EARLIER%%[[:space:]]*}" --delete origin "$BRANCH" \
+                  && [ -n "$(git ls-remote origin "refs/heads/$BRANCH")" ]; then
+                give_up "The branch of the earlier proposal could not be deleted."
+              fi
+            fi
+          fi
+          git push origin "$BRANCH" || give_up "The branch could not be pushed."
           if ! gh pr create \
             --title "$TITLE" \
             --body-file "$RUNNER_TEMP/sync-change/body.md" \
             --base main \
             --head "$BRANCH"; then
-            echo "::error::The PR could not be opened, so its branch is deleted again."
-            git push --force-with-lease="$BRANCH:$(git rev-parse HEAD)" --delete origin "$BRANCH"
-            exit 1
+            git push --force-with-lease="$BRANCH:$(git rev-parse HEAD)" --delete origin "$BRANCH" || true
+            give_up "The PR could not be opened."
           fi

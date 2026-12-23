@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Re-propose even if a PR for this version already exists (any state).'
+        description: 'Re-propose a version that already had a PR (any state). Replaces its branch and closes an open PR.'
         type: boolean
         default: false
 
@@ -75,6 +75,8 @@ jobs:
     needs: [versions, dedup]
     if: needs.dedup.outputs.proceed == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.title.outputs.title }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -105,19 +107,38 @@ jobs:
       # is verifying (that vox-commander still compiles/passes tests against the new Vosk version).
       # autoCompileWhisper in particular needs NDK/CMake/Vulkan setup this workflow doesn't install
       # (unlike release-commander.yml) — same exclusion sync-openwakeword.yml already uses.
+      #
+      # A build that fails does not end the job: the PR is opened, and its title and body say so.
       - name: Compile + run unit tests
+        id: build
         run: |
-          ./gradlew :vox-commander:compileDebugKotlin :vox-commander:testDebugUnitTest \
-                    -PvoxSkipNativePrep \
-                    --no-daemon
+          ./scripts/vox sync build "$RUNNER_TEMP/build" \
+              :vox-commander:compileDebugKotlin :vox-commander:testDebugUnitTest \
+              -PvoxSkipNativePrep --no-daemon >> "$GITHUB_OUTPUT"
 
       - name: Write the PR body
         run: |
-          cat > "$RUNNER_TEMP/pr-body.md" <<'EOF'
-          New Vosk Android version detected on Maven Central (dependabot does not reliably track this coordinate — see scripts/check_vosk_version.sh).
+          {
+            echo "New Vosk Android version detected on Maven Central (dependabot does not reliably track this coordinate — see scripts/check_vosk_version.sh)."
+            echo ""
+            if [ "${{ steps.build.outputs.status }}" == "pass" ]; then
+              echo "Compiles and unit tests pass. That is a weaker claim than it looks: no unit test loads a native model, so this says Vosk's API surface still resolves — not that wake-word model loading or recognition accuracy are unaffected. Worth a quick wake-word check before merging."
+            else
+              echo "**⚠️ The build failed** — repair it on this branch first. No unit test loads a native model, so it is worth a quick wake-word check after that, before merging."
+              echo ""
+              cat "$RUNNER_TEMP/build/section.md"
+            fi
+          } > "$RUNNER_TEMP/pr-body.md"
 
-          Compiles and unit tests pass. That is a weaker claim than it looks: no unit test loads a native model, so this says Vosk's API surface still resolves — not that wake-word model loading or recognition accuracy are unaffected. Worth a quick wake-word check before merging.
-          EOF
+      - name: Choose the PR title
+        id: title
+        run: |
+          if [ "${{ steps.build.outputs.status }}" == "pass" ]; then
+            TITLE="chore: bump Vosk ${{ needs.versions.outputs.current }} -> ${{ needs.versions.outputs.latest }}"
+          else
+            TITLE="chore: bump Vosk ${{ needs.versions.outputs.current }} -> ${{ needs.versions.outputs.latest }} — build failed"
+          fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
       - name: Write the change for the tail
         uses: ./.github/actions/write-sync-change
@@ -139,8 +160,9 @@ jobs:
     with:
       propose: true
       branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
       commit-message: "chore: bump Vosk to ${{ needs.versions.outputs.latest }}"
-      title: "chore: bump Vosk ${{ needs.versions.outputs.current }} -> ${{ needs.versions.outputs.latest }}"
+      title: ${{ needs.build.outputs.title }}
     secrets:
       SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
 

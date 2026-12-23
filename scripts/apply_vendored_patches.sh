@@ -29,37 +29,14 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/patches.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/patches.sh"
+# shellcheck source=scripts/lib/pr_body.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/pr_body.sh"
 cd "$VOX_ROOT" || exit 1
 
-# GitHub refuses a body of more than 65,536 characters. What section.md quotes takes half of that at
-# most, an equal share for each patch, and leaves the other half to the names and the rest of the body.
+# What section.md quotes takes half of a body at most, an equal share for each patch.
 QUOTED_BYTES=32768
 
 stop() { log_error "❌ $1"; exit 1; }
-
-# quote <file> <bytes>
-#
-# The file as a Markdown code block. The fence is longer than any run of backticks in the text, so no
-# line of it ends the block. The text is cut before the first line that does not fit in <bytes>, the two
-# fences that it needs counted, and a note says so.
-quote() {
-    LC_ALL=C awk -v room="$2" '
-        BEGIN { fence = "```" }
-        !cut {
-            longer = fence
-            for (rest = $0; match(rest, /`+/); rest = substr(rest, RSTART + RLENGTH))
-                while (length(longer) <= RLENGTH) longer = longer "`"
-            size += length($0) + 1
-            cut = size + 2 * length(longer) > room
-        }
-        !cut { kept[++count] = $0; fence = longer }
-        END {
-            print fence
-            for (i = 1; i <= count; i++) print kept[i]
-            print fence
-            if (cut) printf "\nCut after %d of %d lines. The log of the run has them all.\n", count, NR
-        }' "$1"
-}
 
 MODULE=""
 REJECTS=""
@@ -132,7 +109,7 @@ if [ -n "$REJECTS" ]; then
         echo "**⚠️ Manual merge needed** — ${#REJECTED[@]} of the ${#PATCHES[@]} patches under \`$DIR/patches/\` did not apply cleanly. Everything else is merged."
         for NAME in "${REJECTED[@]}"; do
             cat "$SCRATCH/$NAME.md" || exit 1
-            quote "$REJECTS/$NAME.rej" $((QUOTED_BYTES / ${#REJECTED[@]})) || exit 1
+            vox_quote "$REJECTS/$NAME.rej" $((QUOTED_BYTES / ${#REJECTED[@]})) || exit 1
         done
         echo
         echo "After resolving, regenerate the patches with \`./scripts/vox patches regen $MODULE\`."
