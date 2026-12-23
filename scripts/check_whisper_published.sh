@@ -1,23 +1,27 @@
 #!/bin/bash
 set -uo pipefail
 
-# Does the published Whisper runtime match the commit this source pins?
+# Does the published Whisper runtime match the build this source pins?
 #
 #     ./scripts/vox check whisper-published
 #     ./scripts/vox check whisper-published --report    # key=value, for a workflow
 #
-# The Whisper libraries are not in the APK. AGP excludes them from every release build, and the app
-# downloads them from the `whisper-libs` release at first launch. Exclusion is part of the build and
-# always happens; publishing is scripts/publish_whisper_libs.sh, run by a person after checking on a
-# device that transcription still sounds right — deliberately, because CI can prove "it compiles"
-# and never "it still transcribes".
+# The Whisper libraries are in no release APK. AGP excludes them, and the app downloads them from
+# the `whisper-libs-<pin12>` release when the user enables Whisper, and again, on an unmetered
+# connection, when the engine loads and finds no usable set of that pin, as after an update that
+# moved it. Exclusion is part of the build and always happens; publishing is
+# scripts/publish_whisper_libs.sh, run by a person after checking on a device that transcription
+# still sounds right — deliberately, because CI can prove "it compiles" and never "it still
+# transcribes".
 #
-# The cost of that gate is a window where the pin has moved and the release has not, in which the APK
-# is built against one whisper.cpp and every install runs another. Nothing in the build can see it:
-# the release build compiles the libraries, packaging excludes them, and they are discarded.
+# The cost of that gate is a window where the pin has moved and the release has not, in which each
+# of these downloads asks for a release that does not exist and leaves the install without Whisper.
+# Nothing in the build stops for it: the release build compiles the libraries, records their digests
+# when it finds no release for the pin, and packaging excludes them.
 #
-# The release is named for the whisper.cpp commit, so this asks whether the runtime this build will
-# ask for exists at all. One API call, so it can gate a release.
+# The release is named for the build pin (scripts/whisper_build_pin.sh: submodule + JNI wrapper +
+# CMake config + OpenCL shim), so this asks whether the runtime this build will ask for exists at
+# all. It reads GitHub's API and downloads nothing, so it can gate a release.
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -39,7 +43,7 @@ if [ -z "$PINNED" ]; then
     exit 1
 fi
 
-# The tag names the commit, so this asks whether the runtime this build expects exists at all —
+# The tag names the build, so this asks whether the runtime this build expects exists at all —
 # not whether some shared tag happens to hold the right bytes today.
 TAG="whisper-libs-${PINNED:0:12}"
 
@@ -55,9 +59,8 @@ for lib in "${LIBS[@]}"; do
     printf '%s\n' "$ASSETS" | grep -qx "$lib" || MISSING+=("$lib")
 done
 
-# ggml is linked statically into libwhisper.so; separate libggml*.so assets are leftovers from an
-# earlier library layout, kept for installs that still ask for them. Named so nobody mistakes
-# their presence for the current design.
+# ggml is linked statically into libwhisper.so, so a libggml*.so asset is no part of the runtime.
+# The report and the message below name such assets, and the verdict does not depend on them.
 STALE=$(printf '%s\n' "$ASSETS" | grep '^libggml' | paste -sd, - || true)
 
 if $REPORT; then
@@ -85,7 +88,7 @@ if [ ${#MISSING[@]} -eq 0 ]; then
     exit 0
 fi
 
-log_error "❌ No published Whisper runtime for the commit this source pins."
+log_error "❌ No published Whisper runtime for the build this source pins."
 log_error "   pinned : ${PINNED:0:12}"
 log_error "   tag    : $TAG"
 log_error "   missing: ${MISSING[*]}"

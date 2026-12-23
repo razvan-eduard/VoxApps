@@ -109,8 +109,8 @@ class WhisperLib {
 
                 // Load order matters: dependencies must be loaded before dependents. libwhisper.so
                 // links ggml statically and names libomp.so as its only non-platform DT_NEEDED, so
-                // this is the whole set. An older install may still hold libggml*.so files here from
-                // a previous list; they are left alone rather than loaded, since nothing binds them.
+                // this is the whole set. Any other library in libDir is left alone rather than
+                // loaded, since nothing binds to it.
                 val libs = WhisperEngineManager.WHISPER_LIBS
                 for (lib in libs) {
                     val path = java.io.File(libDir, lib)

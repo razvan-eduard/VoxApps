@@ -2,7 +2,7 @@
 set -e
 
 # --- COLOR DEFINITIONS ---
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/build_pin.sh
@@ -18,8 +18,9 @@ JNI_DIR="$PROJECT_ROOT/vox-commander/src/main/jniLibs/arm64-v8a"
 # the same script.
 #
 # Scoped to the build rather than to the app version because many app versions share one whisper
-# build. Published releases are permanent — a tag's assets are never deleted or replaced — so every
-# address an installed APK carries keeps resolving.
+# build. This script deletes no release, so the one an installed APK asks for stays. It does replace
+# an asset whose digest differs from the local library, and an APK that recorded the replaced digest
+# refuses the new bytes.
 WHISPER_PIN=$("$PROJECT_ROOT/scripts/whisper_build_pin.sh")
 TAG="whisper-libs-${WHISPER_PIN:0:12}"
 
@@ -56,9 +57,8 @@ verify_remote() {
 
 # --- LIBS TO UPLOAD (in load order) ---
 #
-# The build links ggml statically into libwhisper.so, so these two are the whole engine. The release
-# also holds libggml*.so assets uploaded by an earlier form of this list; they are left in place for
-# installs that still ask for them, and are not refreshed.
+# The build links ggml statically into libwhisper.so, so these two are the whole engine. An asset
+# under any other name, such as a libggml*.so, is neither uploaded nor removed.
 LIBS=("libomp.so" "libwhisper.so")
 
 # --- PIN INPUTS AS COMMITTED ---

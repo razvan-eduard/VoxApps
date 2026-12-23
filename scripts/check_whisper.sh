@@ -2,7 +2,7 @@
 set -e
 
 # --- COLOR DEFINITIONS ---
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/native_rollback.sh
@@ -31,7 +31,7 @@ done
 
 # --- OPENCL BUILD INPUTS (repo-pinned, no host packages) ---
 # Same contract as check_llama.sh: the headers come from a pinned submodule and the import
-# library is the static dlopen shim, built once per build tree and never shipped.
+# library is the static dlopen shim, built once per build tree and linked into libwhisper.so.
 OPENCL_HEADERS_DIR="$PROJECT_ROOT/vendor/OpenCL-Headers"
 OPENCL_SHIM_DIR="$PROJECT_ROOT/vox-commander/src/main/cpp/opencl-shim"
 OPENCL_STAGE_DIR="$WHISPER_DIR/$BUILD_DIR-opencl-stub"
@@ -39,10 +39,8 @@ OPENCL_STAGE_DIR="$WHISPER_DIR/$BUILD_DIR-opencl-stub"
 # --- 1. PRE-CHECK & SOURCE SNAPSHOT ---
 if [ ! -f "$WHISPER_DIR/CMakeLists.txt" ]; then
     log_blue "🔄 Missing Whisper sources. Initializing submodule..."
-    # -C "$PROJECT_ROOT": the pathspec is relative to the repo root, and Gradle runs this script
-    # from the module directory — so an unqualified call looked for vox-commander/vox-commander/…
-    # and died on "pathspec did not match any file(s)". It never showed until a machine without the
-    # submodule ran it, because everywhere else already had the sources.
+    # -C "$PROJECT_ROOT": the pathspec is relative to the repo root, and a direct run of this script
+    # starts in the caller's folder.
     git -C "$PROJECT_ROOT" submodule update --init "vox-commander/src/main/cpp/whisper.cpp"
 fi
 

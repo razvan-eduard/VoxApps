@@ -226,8 +226,7 @@ androidComponents {
         // Debug gets them too whenever the libraries are on disk to hash — without the assets a
         // sideloaded debug APK falls back to the floating `whisper-libs` tag and unverified
         // downloads. Gated on presence because a checkout without the compiled libraries (CI's
-        // -PvoxSkipNativePrep builds) must still assemble; those APKs record nothing, exactly as
-        // before.
+        // -PvoxSkipNativePrep builds) must still assemble; its debug APK then records nothing.
         val whisperLibsOnDisk = whisperLibs.all {
             File(projectDir, "src/main/jniLibs/arm64-v8a/$it").exists()
         }

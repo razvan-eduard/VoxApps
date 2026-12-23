@@ -2,7 +2,7 @@
 set -e
 
 # --- COLOR DEFINITIONS ---
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/build_pin.sh
@@ -12,12 +12,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/build_pin.sh"
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JNI_DIR="$PROJECT_ROOT/vox-commander/src/main/jniLibs/arm64-v8a"
 
-# Named for the build fingerprint (scripts/llama_build_pin.sh: submodule + JNI bridge + CMake
-# config), so the address the app asks for identifies a build rather than a shelf. Published
-# releases are permanent: a tag's assets are never deleted or replaced, so every address an
-# installed APK carries keeps resolving — which is also why the pin must cover the bridge: a
-# bridge change with an unmoved tag would leave this script nothing valid to publish to.
-# The upstream commit is still resolved separately for the human-facing release notes.
+# Named for the build pin (scripts/llama_build_pin.sh: submodule + JNI bridge + CMake config +
+# OpenCL shim), so the address the app asks for identifies a build rather than a shelf. This script
+# deletes no release, so the one an installed APK asks for stays. It does replace an asset whose
+# digest differs from the local library, and an APK that recorded the replaced digest refuses the
+# new bytes — which is why the pin must cover the bridge: a bridge change with an unmoved tag would
+# replace the library that the installed APKs of that tag expect.
+# The upstream commit is resolved separately, for the human-facing release notes.
 LLAMA_COMMIT=$(git -C "$PROJECT_ROOT" rev-parse "HEAD:vox-commander/src/main/cpp/llama.cpp")
 LLAMA_PIN=$("$PROJECT_ROOT/scripts/llama_build_pin.sh")
 TAG="llama-libs-${LLAMA_PIN:0:12}"

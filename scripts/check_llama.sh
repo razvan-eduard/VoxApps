@@ -2,11 +2,12 @@
 set -e
 
 # Builds libllama.so (llama.cpp + JNI wrapper, hybrid CPU+OpenCL, static ggml) and deploys it
-# beside the other jniLibs. Same shape as check_whisper.sh. The GPU inputs are repo-pinned
-# submodules, not host packages: the Khronos headers compile in, and the import library ggml links
-# against is a static dlopen shim built once per build tree — nothing OpenCL lands in the
-# final library's DT_NEEDED, and the device's own vendor libOpenCL.so is resolved at first
-# use (declared via uses-native-library), or reported absent as zero platforms. How much runs on the GPU is decided per model load
+# beside the other jniLibs. Same shape as check_whisper.sh. The GPU inputs come from this
+# repository, not from host packages: the Khronos headers, a submodule, compile in, and the import
+# library ggml links against is the static dlopen shim in vox-commander/src/main/cpp/opencl-shim,
+# built once per build tree — nothing OpenCL lands in the final library's DT_NEEDED, and the
+# device's own vendor libOpenCL.so is resolved at first use (declared via uses-native-library), or
+# reported absent as zero platforms. How much runs on the GPU is decided per model load
 # (n_gpu_layers through the JNI), not here.
 
 # shellcheck source=scripts/lib/common.sh
@@ -38,8 +39,8 @@ done
 # --- 1. PRE-CHECK & SOURCE SNAPSHOT ---
 if [ ! -f "$LLAMA_DIR/CMakeLists.txt" ]; then
     log_blue "🔄 Missing llama.cpp sources. Initializing submodule..."
-    # -C "$PROJECT_ROOT": the pathspec is relative to the repo root and Gradle runs this script
-    # from the module directory (same trap check_whisper.sh documents).
+    # -C "$PROJECT_ROOT": the pathspec is relative to the repo root, and a direct run of this script
+    # starts in the caller's folder.
     git -C "$PROJECT_ROOT" submodule update --init "vox-commander/src/main/cpp/llama.cpp"
 fi
 
@@ -119,9 +120,10 @@ mkdir -p "$WRAPPER_DIR/$BUILD_DIR"
 cd "$WRAPPER_DIR/$BUILD_DIR" || exit 1
 
 # --- 3a. OPENCL IMPORT STUB (once per build tree) ---
-# find_package(OpenCL) inside ggml wants a library file to exist at configure time, so the ICD
-# loader is cross-compiled first into its own tree. It is an import library only: never deployed,
-# never hashed, never shipped — the device's vendor driver is what actually answers at runtime.
+# ggml's OpenCL backend links against this library, so it is cross-compiled first, into its own
+# tree. It is a static archive: its code goes into libllama.so, and the archive itself is not
+# deployed. Its source is an input of the build pin (scripts/lib/build_pin.sh). The device's vendor
+# driver is what actually answers at runtime.
 OPENCL_STUB_LIB="$OPENCL_STAGE_DIR/libOpenCL.a"
 if [ ! -f "$OPENCL_STUB_LIB" ]; then
     log_info "⚙️ Building the OpenCL dlopen shim (static import library, arm64)..."
@@ -169,9 +171,9 @@ if [ -f "$LIB_LLAMA" ] && nm -D "$LIB_LLAMA" | grep -q "Java_com_voxapps_llamacp
     log_info "✅ Integrity check passed. Deploying..."
     mkdir -p "$PROJECT_JNI_DIR"
     cp "$LIB_LLAMA" "$PROJECT_JNI_DIR/"
-    # Stripped at deploy time: this library ships as a release asset, so it never passes through
-    # AGP's strip task — unstripped it is ~60 MB of debug symbols around ~8 MB of code. The dynamic
-    # (Java_*) symbols survive; the unstripped original stays in the build directory for
+    # Stripped at deploy time: publish_llama_libs.sh uploads this file as it is, so the release
+    # asset never passes through AGP's strip task, and unstripped it is mostly debug symbols. The
+    # dynamic (Java_*) symbols survive; the unstripped original stays in the build directory for
     # symbolication.
     "$STRIP_TOOL" --strip-unneeded "$PROJECT_JNI_DIR/libllama.so"
     log_info "🎉 build successful and deployed ($(du -h "$PROJECT_JNI_DIR/libllama.so" | cut -f1) stripped)."
