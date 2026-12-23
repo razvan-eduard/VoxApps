@@ -29,7 +29,7 @@ cd "$PROJECT_ROOT" || exit 1
 CHECKS=(
     "vosk:check_vosk_version.sh:Maven Central coordinate"
     "newpipe-extractor:check_newpipe_extractor_version.sh:JitPack coordinate"
-    "openwakeword:check_openwakeword_version.sh:submodule tag (fork + 3 patches)"
+    "openwakeword:check_openwakeword_version.sh:submodule tag (fork + patches)"
     "opencv:check_opencv_version.sh:submodule tag (built from source)"
     "ppocr-sdk:check_ppocr_sdk_version.sh:submodule commit (fork + 4 patches)"
     "whisper:check_whisper_version.sh:submodule tag (built from source)"

@@ -20,7 +20,7 @@ class ParallelWakeWordEngine(
     private val models: List<WakeWordModel>,
     private val detectionMode: DetectionMode = DetectionMode.SINGLE_BEST,
     private val detectionCooldownMs: Long = 2000L,
-    private val maxWorkers: Int = 8,  // Increased for better parallelism
+    private val maxWorkers: Int = 8,  // VoxCommander patch (comment): max models scored at once
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 ) {
     companion object {
@@ -172,7 +172,7 @@ class ParallelWakeWordEngine(
      */
     private fun extractFeatures(melSpec: Array<FloatArray>): Array<Array<FloatArray>> {
         val windowSize = 76
-        val stepSize = 4  // Reduced from 8 for finer granularity
+        val stepSize = 4  // VoxCommander patch (comment): mel frames per step, fewer is finer
         val numFeatures = 16
         
         // Need enough frames for sliding windows

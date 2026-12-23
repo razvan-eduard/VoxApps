@@ -73,7 +73,7 @@ fun PendingCapturesSheet(
                 )
             }
 
-            // Two different things, and calling both "waiting" was the mistake: one is still being
+            // Two different things, so only the first is listed as waiting: one is still being
             // re-sent, the other spent its whole budget and will never be tried again on its own.
             val (givenUp, waiting) = entries.partition { it.attemptCount >= VoxLlmRequestQueue.DEFAULT_MAX_ATTEMPTS }
 

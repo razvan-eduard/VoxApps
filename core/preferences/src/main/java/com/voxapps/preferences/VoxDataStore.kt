@@ -12,15 +12,13 @@ import kotlinx.coroutines.SupervisorJob
 /**
  * The one place a preferences [DataStore] is created, for every app in the repo.
  *
- * Each app previously carried its own `DataStoreProvider` — six files differing only in package
- * name, the name of a private `Context` extension property, and the store name string. The usual
- * `by preferencesDataStore(name = ...)` delegate can't be shared, because the delegate *is* the
- * per-store singleton: it has to be declared once per store, at file scope, with the name fixed at
- * compile time. Taking the name as a parameter means holding the instances here instead.
+ * The usual `by preferencesDataStore(name = ...)` delegate can't be shared, because the delegate
+ * *is* the per-store singleton: it has to be declared once per store, at file scope, with the name
+ * fixed at compile time. Taking the name as a parameter means holding the instances here instead.
  *
  * DataStore enforces that a given file is backed by at most one instance per process and throws if
  * that is violated, so the caching below is not an optimisation — it is the invariant the delegate
- * form used to provide structurally. [stores] is guarded because [get] is reachable from whichever
+ * form provides structurally. [stores] is guarded because [get] is reachable from whichever
  * thread first touches settings (an app's `init`, a widget's update, a headless IPC receiver), and
  * two racing callers must not each build one.
  */

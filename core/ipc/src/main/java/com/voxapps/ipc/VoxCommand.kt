@@ -20,15 +20,17 @@ data class VoxCommand(
     /** [VoxIpc.OP_EXPORT]: whether to include real secrets (API keys) that are stripped by
      *  default — an explicit opt-in from Hub's export screen, off unless the user ticks it. */
     val includeSecrets: Boolean = false,
-    /** [VoxIpc.OP_EXPORT]: whether to bundle receipt-photo files (Expenses only, today) alongside
-     *  the JSON payload, returned via [VoxResult.attachmentUri] — an explicit opt-in from Hub's
-     *  export screen, off unless the user ticks it. Satellites without photos simply ignore this. */
+    /** [VoxIpc.OP_EXPORT]: whether to bundle the files of the records (Expenses' receipts and
+     *  attachments, the attachments of Notes and Calendar) alongside the JSON payload, returned via
+     *  [VoxResult.attachmentUri] and [VoxResult.secondaryAttachmentUri] — an explicit opt-in from
+     *  Hub's export screen, off unless the user ticks it. Apps without such files simply ignore
+     *  this. */
     val includePhotos: Boolean = false,
     /** Optional day-window bounds (epoch millis, inclusive) for [VoxIpc.OP_READ] — when both are
      *  present, a satellite that supports day-scoped reads (see [VoxDataTransferClient.requestDayRead])
-     *  returns only records in this window instead of its full snapshot. Additive: satellites that
-     *  don't check these fields are unaffected, and every existing caller that never sets them keeps
-     *  getting the original full-snapshot behavior. */
+     *  returns only records in this window instead of its full snapshot. Additive: a satellite that
+     *  doesn't check these fields answers with its full snapshot, and so does every satellite when
+     *  the caller doesn't set both. */
     val dateFrom: Long? = null,
     val dateTo: Long? = null,
     /** [VoxIpc.OP_SYNC_EXPORT]: only return entries with `updatedAt > since` (and tombstones with
@@ -48,7 +50,7 @@ data class VoxCommand(
     /** [VoxIpc.OP_SYNC_EXPORT]: continuation cursor from the previous page's reply (see
      *  `SyncDeltaKeys.NEXT_CURSOR`) — opaque to everyone but the satellite that minted it. Null
      *  asks for the first page. Page size rides in [limit]; with no [limit] the whole delta comes
-     *  back in one page, the pre-pagination behavior. */
+     *  back in one page. */
     val cursor: String? = null,
     /** [VoxIpc.OP_SYNC_MERGE]: identity of the device this delta came from, stamped onto rows the
      *  merge INSERTS so the receiving app can show and filter record provenance. Updates never
@@ -63,9 +65,8 @@ data class VoxCommand(
     /** [VoxIpc.OP_MEDIA_CONTROL]: one of "status"/"play"/"pause"/"next"/"prev". */
     val mediaAction: String? = null,
     /** [VoxIpc.OP_IMPORT]: one of [VoxIpc.IMPORT_MODE_FULL_OVERRIDE]/[VoxIpc.IMPORT_MODE_MERGE]/
-     *  [VoxIpc.IMPORT_MODE_ADDITIVE]. Null defaults to "merge" on the receiving end — the
-     *  long-standing behavior before this field existed, so an older Hub build omitting it changes
-     *  nothing for a satellite that already understands the field. */
+     *  [VoxIpc.IMPORT_MODE_ADDITIVE]. Null defaults to "merge" on the receiving end, so a sender
+     *  that leaves the field out gets that mode. */
     val importMode: String? = null
 ) {
     fun toJson(): String {

@@ -8,7 +8,8 @@ package com.voxapps.ipc
  * Directions:
  *  - Commander → satellite: [ACTION_COMMAND] broadcast carrying a [VoxCommand] JSON in [EXTRA_PAYLOAD].
  *  - satellite → Commander (read result): ordered-broadcast `resultData` carrying a [VoxResult] JSON.
- *  - any app → Commander TTS: [ACTION_SPEAK] broadcast carrying text in [EXTRA_QUERY].
+ *  - any first-party app → Commander TTS: [ACTION_SPEAK] broadcast carrying text in [EXTRA_QUERY],
+ *    guarded by [SPEAK_PERMISSION].
  *  - satellite → Commander (generic LLM hook): [ACTION_LLM_PROCESS] broadcast carrying a [VoxLlmRequest]
  *    JSON in [EXTRA_LLM_PAYLOAD], guarded by [PERMISSION_LLM_PROCESS]. Fully asynchronous — Commander
  *    replies later, it does not respond within this broadcast.
@@ -23,17 +24,17 @@ package com.voxapps.ipc
  *    *calling* app's state, not Vision's.
  *  - Vision → satellite (OCR result): [ACTION_OCR_RESULT] explicit-intent broadcast (targeted at the
  *    request's `sourcePackage`) carrying a [VoxOcrResult] JSON in [EXTRA_OCR_PAYLOAD], guarded by
- *    [PERMISSION_OCR_RESULT]. Vision only ever returns raw OCR text — classifying it (note vs.
- *    receipt, etc.) is the caller's job via its own follow-up generic-LLM-hook request.
+ *    [PERMISSION_OCR_RESULT]. Vision returns the recognized text and the photos, unclassified —
+ *    telling a note from a receipt, etc. is the caller's job, on the device or via its own
+ *    follow-up generic-LLM-hook request.
  *  - Commander → satellite (schema fetch): [OP_GET_SCHEMA] over the same [ACTION_COMMAND]/
  *    [PERMISSION_COMMAND] request-response channel as ping/export/import — the satellite replies with
  *    a [VoxSatelliteSchema] JSON in [VoxResult.text]. Proactively fetched from Commander's Integrations
  *    screen and cached; not called per voice command (see [VoxDataTransferClient.requestSchema]).
  *  - satellite → Commander (schema changed, push): [ACTION_SCHEMA_CHANGED] explicit-intent broadcast,
  *    fire-and-forget, carrying a fresh [VoxSatelliteSchema] JSON in [EXTRA_SCHEMA_PAYLOAD], guarded by
- *    [PERMISSION_SCHEMA_CHANGED]. The only satellite-initiated broadcast in this contract — fired the
- *    instant a satellite's own dynamic context (categories, etc.) changes, so Commander's cache never
- *    needs a TTL or a poll to stay correct.
+ *    [PERMISSION_SCHEMA_CHANGED]. Fired the instant a satellite's own dynamic context (categories,
+ *    etc.) changes, so that Commander's cache needs no TTL and no poll.
  *  - any first-party app → Commander (capability query): [ACTION_CAPABILITY_QUERY] ordered broadcast,
  *    request-response like [VoxAppsDiscovery.ping], guarded by [PERMISSION_CAPABILITY_QUERY]. Global
  *    Commander engine state (e.g. "is the configured engine multimodal"), not per-satellite data — kept
@@ -45,7 +46,7 @@ package com.voxapps.ipc
  * folds them into every app that depends on `:core:ipc`, so every Vox app automatically both offers
  * and holds all of them, with zero per-app manifest edits ever. `protectionLevel="signature"` ties the
  * actual grant to "signed with the same developer key", so one shared name per contract type enforces
- * the identical trust boundary N per-satellite names used to.
+ * the same trust boundary as one name per satellite.
  */
 object VoxIpc {
     // --- Actions ---
@@ -92,9 +93,9 @@ object VoxIpc {
      */
     const val EXTRA_EXPENSE_ID = "com.voxapps.extra.EXPENSE_ID"
 
-    /** Notes' equivalent of [EXTRA_EXPENSE_ID] — same deep-link-to-editor purpose, one per satellite
-     *  since each already had its own locally-scoped constant of this exact string value before this
-     *  one existed (see `NotesActivity.EXTRA_EDIT_NOTE_ID`, kept as an alias for source compat). */
+    /** Notes' equivalent of [EXTRA_EXPENSE_ID] — same deep-link-to-editor purpose, sent by Notes'
+     *  own widget and by Vox Calendar's day summary. `NotesActivity.EXTRA_EDIT_NOTE_ID` is an alias
+     *  of this constant, so the two cannot differ. */
     const val EXTRA_EDIT_NOTE_ID = "com.voxapps.notes.EXTRA_EDIT_NOTE_ID"
 
     // --- Command ops ---
@@ -219,10 +220,10 @@ object VoxIpc {
      */
     const val META_OCR_TASK = "com.voxapps.vox.ocr.task"
 
-    // --- Custom permissions (guard the exported receivers). SPEAK/TRIGGER_VOICE stay Commander-owned
-    // (a different family — TRIGGER_VOICE is deliberately `normal`, for non-Vox external callers like
-    // MacroDroid/Tasker). The four below are shared, declared once in this module's own manifest —
-    // see the class doc comment above.
+    // --- Custom permissions (guard the exported receivers). SPEAK/TRIGGER_VOICE are Commander's
+    // own (a different family — TRIGGER_VOICE is deliberately `normal`, for non-Vox external callers
+    // like MacroDroid/Tasker). The PERMISSION_* ones are shared, declared once in this module's own
+    // manifest — see the class doc comment above.
     const val SPEAK_PERMISSION = "com.voxapps.commander.permission.SPEAK"
 
     const val PERMISSION_COMMAND = "com.voxapps.vox.permission.COMMAND"
@@ -237,9 +238,9 @@ object VoxIpc {
      * (explicit-intent `startActivity`, carrying a [VoxOcrRequest] JSON in [EXTRA_OCR_PAYLOAD]).
      * Camera capture needs a live foreground window; a satellite doing this from its own foreground UI
      * (e.g. a button tap) hits no background-activity-launch restriction, since that check is evaluated
-     * against the *calling* app's state, not Vision's — this is simpler and instant compared to an
-     * earlier broadcast-receiver design, which had no visible window of its own and required a
-     * notification-tap workaround to get around the restriction.
+     * against the *calling* app's state, not Vision's. A broadcast to Vision cannot take its place:
+     * a receiver has no visible window of its own, so the restriction stops it from opening the
+     * camera.
      */
     const val VISION_PACKAGE = "com.voxapps.vision"
     const val VISION_ACTIVITY_CLASS = "com.voxapps.vision.VisionActivity"

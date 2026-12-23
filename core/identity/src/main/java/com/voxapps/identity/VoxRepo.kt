@@ -1,17 +1,15 @@
 package com.voxapps.identity
 
 /**
- * The repository this build belongs to — written once, for everything that needs to name it.
+ * The repository this build belongs to — written once, for all code of the apps that has to name it.
  *
- * It was written in four places instead, and they disagreed: the native libraries and the schemas
- * pointed at VoxApps while the Whisper engine still pointed at VoxCommander, the name the project
- * had before it was renamed. That kept working only because GitHub redirects a renamed repository,
- * which is not a thing to depend on — the redirect lapses the moment somebody claims the old name,
- * and then one download breaks while every other one carries on, which is the hardest kind of
- * failure to reason about.
+ * A second copy of the address can name the repository differently and work all the same, because
+ * GitHub redirects a renamed repository. That is not a thing to depend on — the redirect lapses the
+ * moment somebody claims the other name, and then one download breaks while every other one
+ * carries on, which is the hardest kind of failure to reason about.
  *
- * Renaming the repository, or forking the family somewhere else, should be this file and nothing
- * else.
+ * Renaming the repository, or forking the family somewhere else, changes this file and the JSON
+ * assets that the apps ship: the download URLs and user agents in those are written out in full.
  */
 object VoxRepo {
 
@@ -26,8 +24,9 @@ object VoxRepo {
     const val RELEASE_DOWNLOAD_BASE = "$URL/releases/download/"
 
     /**
-     * The name this repository had before. Both still resolve, and an install that saved the old
-     * one is following the same repository — so it is recognised, never used to build a new URL.
+     * The other address of this repository, which GitHub redirects to [URL]. An install that has it
+     * saved as its schema source is following the same repository — so it is recognised, never used
+     * to build a new URL.
      */
     const val LEGACY_URL = "https://github.com/$OWNER/VoxCommander"
 

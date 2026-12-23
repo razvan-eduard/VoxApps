@@ -3,16 +3,19 @@ package com.voxapps.ipc
 import org.json.JSONObject
 
 /**
- * The satellite's reply to a read command, returned as the ordered-broadcast `resultData`. [text]
- * is either the notes payload (when [ok]) or a user-facing message Commander can speak (when locked).
+ * The reply to a [VoxCommand] or to a capability query ([VoxIpc.ACTION_CAPABILITY_QUERY]), returned
+ * as the ordered-broadcast `resultData`. VoxConnect answers the commands of its client in the same
+ * shape. When [ok], [text] is what was asked for or, for a command that only does something, a
+ * short report of it. When not, it is the app's locked message, which Commander can speak, or the
+ * reason why the request failed.
  * [attachmentUri] optionally carries a content:// URI to a file the caller has been granted read
  * access to (see [VoxIpc.HUB_PACKAGE]'s doc comment) — used by [VoxIpc.OP_EXPORT] to hand back a
- * zip of Expenses' receipt photos alongside the JSON text, without inlining binary bytes into this
- * string-only IPC channel.
- * [secondaryAttachmentUri] is a second, independent zip URI for the same purpose — added for
- * Expenses' manually-added attachments (see :core:attachments), which bundle separately from the
- * pre-existing [attachmentUri]-carried receipts zip rather than folding into it. Additive/optional
- * like [attachmentUri]; only Expenses' export ever populates it today, but any domain could.
+ * zip of files alongside the JSON text, without inlining binary bytes into this string-only IPC
+ * channel. For Expenses it is the receipts zip, for Notes and Calendar the attachments zip.
+ * [secondaryAttachmentUri] is a second, independent zip URI for the same purpose, for Expenses'
+ * attachments (see :core:attachments), which bundle separately from the receipts zip in
+ * [attachmentUri] rather than folding into it. Optional like [attachmentUri]; only Expenses' export
+ * populates it.
  */
 data class VoxResult(
     val ok: Boolean,
