@@ -10,14 +10,13 @@ set -uo pipefail
 #     ./scripts/vox release package     build the APK that actually ships
 #
 # The pattern is the familiar one — mach, xtask, manage.py, a Makefile: a single documented entry
-# point, with the individual scripts as implementation detail. It exists because finding the right
-# script meant knowing that checking upstreams was check_upstream.sh, verifying patches was
-# verify_vendored_patches.sh and regenerating them was regen_ppocr_sdk_patch.sh: three conventions
-# for three neighbouring jobs.
+# point, with the individual scripts as implementation detail. A caller names a flow and a command
+# and need not know which script answers: checking upstreams is check_upstream.sh, verifying patches
+# is verify_vendored_patches.sh and regenerating them is the regen_*_patch.sh of the fork.
 #
-# IMPORTANT: this dispatcher routes and documents. It does not initialise anything. Every script it
-# calls must still work when run directly — that is what keeps a child debuggable in isolation and
-# stops an invisible "only works via vox" contract forming.
+# IMPORTANT: this dispatcher routes and documents. It does not initialise anything a script needs.
+# Every script it calls must still work when run directly — that is what keeps a child debuggable in
+# isolation and stops an invisible "only works via vox" contract forming.
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -61,7 +60,7 @@ Usage: ./scripts/vox <flow> [command] [args...]
   release publish-dlc-libs <commander|vision>
                                Upload the staged DLC .so files that the app's release lacks
   release readme               Regenerate the README release table
-  release fdroid               Regenerate and push F-Droid metadata
+  release fdroid               Regenerate the F-Droid metadata under metadata/
   release state <tag>          Print the state of a release: published, draft or none
 
   native opencv                Build OpenCV from the pinned submodule
@@ -105,9 +104,9 @@ case "$FLOW" in
             shift
             exec python3 scripts/check_native_pairing.py "$@"
         fi
-        # `whisper-published` asks a third question: not what upstream has, nor whether an APK's
-        # libraries agree, but whether the runtime the app downloads was built from the commit this
-        # source pins. Those can differ because publishing that runtime is a manual step.
+        # `llama-published` and `whisper-published` ask a third question: not what upstream has, nor
+        # whether an APK's libraries agree, but whether the runtime the app downloads was built from
+        # what this source pins. Those can differ because publishing a runtime is a manual step.
         if [ "${1:-}" = "llama-published" ]; then
             shift
             exec bash scripts/check_llama_published.sh "$@"

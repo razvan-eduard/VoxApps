@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Check that nothing an app ships is missing from what the repository publishes.
+"""Check that no list of plain values an app ships has an entry that the published copy lacks.
 
-The two copies are alternatives, not layers: an install that has fetched successfully runs the
-published file and never consults the one in the APK, and an install with repository updates turned
-off runs only the one in the APK. That is the design — one source in force, and a visible setting
-choosing which.
+The two copies are alternatives, not layers: an install runs the copy it has fetched while that one
+can be read and used, and the one in the APK otherwise. With repository updates turned off it runs
+only the one in the APK. That is the design — one source in force, and a visible setting choosing
+which.
 
-What the design assumes, and nothing enforced until this script, is that the published copy is never
-*behind* the shipped one. Add a term to the asset alone and it reaches only installs that have never
-fetched, which in practice is nobody: the term looks added, every test passes, and the capture it was
-meant to fix carries on failing on every real device. That failure is silent and survives a release.
+What the design assumes, and this script enforces, is that the published copy is never *behind* the
+shipped one. A term added to an app's assets alone reaches no install: each build of the app writes
+them anew from remote-schemas/ (copyShippedSchemas in its build file), so the term is neither in the
+APK nor in the copy an install fetches. It looks added until that build, which drops it silently.
 
 So the rule is one-directional. Publishing more than you ship is how a term is added without a
 release and stays allowed; shipping more than you publish is the mistake.
+
+Only lists of plain values are compared: a field with a single value can be missing from the
+published copy, or differ there, and pass.
 
     python3 scripts/check_schema_parity.py
 

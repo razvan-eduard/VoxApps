@@ -4,11 +4,12 @@ set -uo pipefail
 # Signs the shipped schemas, so an app can tell "this is what the maintainer published" apart from
 # "this is what the server sent me".
 #
-# Why this exists: every launch fetches remote-schemas/<app>/*.json and adopts what it gets, with no
-# authenticity check — the SHA-256 already in RemoteSchema compares the download against the *last
-# download*, which answers "did this change?", not "is this genuine?". Those schemas define engine
-# endpoints and the NLU prompt, so whoever can serve that path can change where every install sends
-# speech, at the next launch, without an app update.
+# Why this exists: at launch, when repository updates are on, Commander and Expenses fetch their
+# schemas from remote-schemas/<app>/, and adopt a file of the default repository only under a valid
+# signature. The SHA-256 in RemoteSchema compares the download against the *last download*, which
+# answers "did this change?", not "is this genuine?". Those schemas define engine endpoints and the
+# NLU prompt, so without the signature whoever can serve that path could change where every install
+# sends speech, at the next launch, without an app update.
 #
 # The shape is a signed manifest rather than a signature per file: one signature covers every
 # filename and hash together, so removing or adding a file is as detectable as editing one.

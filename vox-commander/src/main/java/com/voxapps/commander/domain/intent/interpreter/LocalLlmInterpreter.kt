@@ -209,10 +209,9 @@ class LocalLlmInterpreter(
      * Loads [selection]'s model, replacing whatever is loaded.
      *
      * Takes the selection as a parameter rather than reading `activeIntentModelId`/`aiProcessor`
-     * itself. That read is why a configured intent fallback produced nothing: this class is one
-     * process-wide instance, so the fallback stage reached the same interpreter and it loaded the
-     * *primary's* model — re-running, on the model that had just failed, the inference that had
-     * just failed.
+     * itself. This class is one process-wide instance, so an intent fallback on this engine reaches
+     * the same interpreter as the primary, and a read here would load the *primary's* model —
+     * re-running, on the model that has just failed, the inference that has just failed.
      */
     private suspend fun setupLlm(selection: EngineSelection) {
         val modelId = selection.modelId ?: return

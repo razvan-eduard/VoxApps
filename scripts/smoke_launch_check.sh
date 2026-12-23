@@ -1,18 +1,19 @@
 #!/bin/bash
 set -uo pipefail
 
-# Installs an APK on whatever device adb sees and asks the one question no APK inspection can:
-# does it survive a cold launch?
+# Installs an APK on the device adb sees and asks the one question no APK inspection can: does it
+# survive a cold launch?
 #
 #     ./scripts/vox check smoke <apk> <application-id>
 #
 # An R8 rule that strips a JNI bridge, a wrong signature, a first-launch crash — each produces an
 # APK that builds green and dies in the first seconds of real use. A live process a short while
-# after launch, with an empty crash buffer, is the floor below which nothing should publish.
+# after launch, with no crash of the app in the crash buffer, is the floor below which nothing
+# should publish.
 #
-# Runs against the first adb device; in CI that is the emulator the workflow booted. An x86_64
-# Android 11 emulator executes this repo's arm64-v8a libraries through the system image's ARM
-# binary translation — proof of link-and-launch, not a substitute for real hardware.
+# No adb call below passes a serial (-s). In CI the one device is the emulator the workflow booted:
+# its x86_64 system image executes this repo's arm64-v8a libraries through ARM binary translation —
+# proof of link-and-launch, not a substitute for real hardware.
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"

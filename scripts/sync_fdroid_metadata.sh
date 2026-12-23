@@ -1,9 +1,11 @@
 #!/bin/bash
 set -e
 
-# Syncs GitHub release bodies (changelogs) and fastlane assets to F-Droid metadata structure.
+# Syncs a changelog from each app's git log, and its fastlane assets, to F-Droid metadata structure.
+# Each run makes metadata/ anew in the working tree; the workflow deploy-fdroid.yml pushes it.
 # Format: metadata/<applicationId>/en-US/changelogs/<versionCode>.txt
-# Assets: metadata/<applicationId>/en-US/icon.png, summary.txt, description.txt, phoneScreenshots/*.png
+# Assets: metadata/<applicationId>/en-US/icon.png, summary.txt, description.txt, and each screenshot
+# (png, jpg or jpeg) in phoneScreenshots/ and again in images/phoneScreenshots/
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -22,7 +24,7 @@ METADATA_DIR="metadata"
 rm -rf "$METADATA_DIR"
 mkdir -p "$METADATA_DIR"
 
-# Check if gh is authenticated (still used for checks, though git log is primary now)
+# A warning and no more: the changelogs come from git log, and nothing below calls gh.
 if ! gh auth status >/dev/null 2>&1; then
     if [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then
         echo "Warning: gh CLI is not authenticated. Some remote checks might fail."
@@ -55,20 +57,18 @@ for entry in "${APPS[@]}"; do
             echo "  Warning: Could not find versionCode for $DIR at $LATEST_TAG, skipping changelog."
         else
             # Generate changelog using git log, scoped to this app's own directory only —
-            # a shared core/* touch still shows up here whenever it happens to land in the
-            # same commit as a change to this app's own files (build.gradle.kts, manifest,
-            # source), but a pure core-only commit no longer leaks into every app's changelog
-            # just because every app depends on that module.
+            # a shared core/* touch shows up here whenever it happens to land in the same
+            # commit as a change to this app's own files (build.gradle.kts, manifest, source),
+            # but a pure core-only commit stays out of every app's changelog, that of an app
+            # which depends on the module included.
             #
-            # Kept: feat, fix, perf and refactor. Refactor was excluded as noise, on the reasoning
-            # that nobody releases an app for one — but in this repo a refactor is routinely what
-            # changes the app: a settings screen rebuilt on a shared component, a model list that
-            # starts listing something it never showed. A release made only of those reported
-            # "Maintenance update and performance improvements", which tells the user nothing and
-            # is not even true.
+            # Kept: feat, fix, perf and refactor. In this repo a refactor is routinely what
+            # changes the app: a settings screen rebuilt on a shared component looks different
+            # to its user. Without refactor here, a release made only of those would report
+            # "Maintenance update and performance improvements", which tells the user nothing
+            # and is not even true.
             #
-            # Still dropped: docs, chore, ci, deps, test, style, build — changes to the project
-            # rather than to the thing installed on someone's phone.
+            # Dropped: every other type, docs, chore, ci, deps, test, style and build among them.
             KEEP_TYPES='^- (feat|fix|perf|refactor)(\(|!?:)'
             if [ -n "$PREV_TAG" ]; then
                 echo "  Generating changelog from $PREV_TAG to $LATEST_TAG..."

@@ -1,20 +1,18 @@
 #!/bin/bash
 set -euo pipefail
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # Regenerates the "Build Status" table in README.md (between the LATEST_RELEASES:START/END
 # markers) from the repo's actual GitHub Releases — never hand-edit tag numbers or APK sizes there,
-# they go stale the moment any app's version is bumped (the APK size in particular used to be a
-# hand-maintained snapshot in a separate table and drifted badly, e.g. Vox Vision sitting at a
-# stale ~54 MB in README prose for several releases after R8 minification actually brought it down
-# to ~4 MB — fetching the real published asset size here removes that whole class of staleness).
+# they go stale the moment any app's version is bumped. The APK size is that of the published asset,
+# so it is the size of the file a reader downloads.
 # Run manually (`./scripts/update_release_readme_links.sh`) or via
-# `.github/workflows/update-readme-releases.yml`, which runs this on every `release: published`
-# event so the table can't drift from what's actually published. Requires `gh` (authenticated) and
-# `jq`.
+# `.github/workflows/update-readme-releases.yml`, which runs this when the release workflow of an app
+# succeeds, and on dispatch. A release made any other way enters the table only with the next run.
+# Requires `gh` (authenticated) and `jq`.
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 README_FILE="$PROJECT_ROOT/README.md"
@@ -43,12 +41,11 @@ hub:Vox Hub:VoxHub
 
 log_blue "🔍 Fetching releases from $REPO..."
 # --slurp (+ a separate jq, since gh rejects --slurp together with --jq) rather than --paginate
-# --jq: with --jq, gh applies the filter to EACH PAGE, so once this repo passed 100 releases the
-# command started emitting one array per page instead of a single array. Everything downstream then
-# ran twice — and for any prefix whose match lived on the other page, `... | last` yielded null,
-# which `.assets[]` promptly failed on with "Cannot iterate over null". --slurp returns an array of
-# per-page arrays, hence `.[][]` to flatten. `.assets // []` is belt-and-braces for a release caught
-# mid-(re)creation.
+# --jq: with --jq, gh applies the filter to EACH PAGE and emits one array per page, not a single
+# array. Everything downstream would then run once per page — and for any prefix whose match is on
+# another page, `... | last` yields null, which `.assets[]` fails on with "Cannot iterate over null".
+# --slurp returns an array of per-page arrays, hence `.[][]` to flatten. `.assets // []` is
+# belt-and-braces for a release caught mid-(re)creation.
 ALL_RELEASES_JSON=$(gh api "repos/$REPO/releases" --paginate --slurp \
     | jq '[.[][] | select(.draft==false) | {tag: .tag_name, published_at: .published_at, prerelease: .prerelease, assets: [(.assets // [])[] | {name: .name, size: .size, created_at: .created_at}]}]')
 
@@ -89,7 +86,7 @@ while IFS=':' read -r prefix display asset_prefix; do
     fi
 
     # Real published asset size, straight from the GitHub Release — not a hand-maintained snapshot
-    # that can silently drift out of date (see the header comment above for why that mattered).
+    # that can silently drift out of date.
     SIZE_BYTES=$(echo "$LATEST" | jq -r --arg name "$ASSET_NAME" '.assets[] | select(.name == $name) | .size')
     if [ -n "$SIZE_BYTES" ] && [ "$SIZE_BYTES" != "null" ]; then
         SIZE_LABEL="$(awk -v b="$SIZE_BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')"

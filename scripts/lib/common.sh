@@ -1,13 +1,14 @@
 #!/bin/bash
-# Sourced by scripts/vox and by every script under scripts/. Holds what 14 of them were each
-# carrying their own copy of: colours, log functions, and the project root.
+# Sourced by scripts/vox and by the shell scripts in scripts/ and scripts/tests/, each ahead of any
+# file of scripts/lib/ it sources. Holds what more than one of them needs, such as the colours, the
+# log functions and the project root.
 #
-# It is deliberately tiny and dependency-free. These scripts run inside Gradle at build time, so
-# anything slow or networked here would be paid on every compile.
+# It is deliberately tiny and dependency-free. Gradle runs the build pins and the native builds, so
+# anything slow or networked here would be paid by a build.
 #
 # Sourcing this does NOT make a script dependent on being launched by `vox` — every script under
 # scripts/ must still run correctly when invoked directly. The dispatcher routes and documents; it
-# never initialises anything a child needs.
+# never initialises anything a script needs.
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -85,12 +86,13 @@ vox_need_key_dir() {
 # --- Where the Android toolchain lives ---------------------------------------------------------
 #
 # Resolved rather than assumed. These scripts run on a developer's machine as much as on a runner —
-# vox-commander's preBuild calls check_whisper.sh on every build — and the SDK sits somewhere
-# different on each platform. Hardcoding one of them means the other two cannot build the app, and
-# means a workflow has to fake the expected layout with symlinks before the script will run.
+# vox-commander's preBuild calls check_whisper.sh, unless -PvoxSkipNativePrep leaves it out — and the
+# SDK sits somewhere different on each platform. Hardcoding one of them means the other two cannot
+# build the app, and means a workflow has to fake the expected layout with symlinks before the script
+# will run.
 #
 # Order: what the environment says, then each platform's default. ANDROID_HOME and ANDROID_SDK_ROOT
-# are what Gradle, the SDK manager and android-actions/setup-android all set.
+# are what the Android Gradle plugin reads and android-actions/setup-android sets.
 
 vox_android_sdk() {
     local candidate
@@ -104,28 +106,32 @@ vox_android_sdk() {
     return 1
 }
 
-# The newest installed NDK, or the one the environment names. `find -L`: on a runner the SDK path
-# can be a tree of symlinks, and an unfollowed find matches nothing.
 # The one NDK this repo compiles with, from gradle/libs.versions.toml — the same file the OpenCV
-# script already reads onnxruntime's version out of.
+# script reads onnxruntime's version out of. This gives its version alone; vox_android_ndk finds it
+# on the machine.
 vox_ndk_version() {
     grep -m1 '^ndk = ' "$PROJECT_ROOT/gradle/libs.versions.toml" 2>/dev/null | sed 's/^[^"]*"\([^"]*\)".*/\1/'
 }
 
-# Where that NDK lives.
+# Where that NDK lives: the folder VOX_NDK names, when it is set, else the one ANDROID_NDK_HOME or
+# ANDROID_NDK_ROOT names when that is the pinned version, else the pinned version under the SDK.
 #
-# This used to take whichever NDK sorted newest on the machine, which is why the same commit built
-# different binaries on a laptop and on a runner. Taking the newest is the one thing it must not do:
-# a native library that changes without the source changing makes every comparison meaningless, and
-# a crash that appears only on one machine has nowhere to be traced to.
+# Never the newest NDK on the machine in place of the pinned one: the same commit would then build
+# different binaries on a laptop and on a runner. A native library that changes without the source
+# changing makes every comparison meaningless, and a crash that appears only on one machine has
+# nowhere to be traced to.
 #
 # The pin outranks ANDROID_NDK_HOME, which is the opposite of what looks polite. That variable is
 # not usually a decision: CI images export it pointing at whichever NDK they happen to preinstall,
-# and honouring it there is precisely how a release compiled OpenCV with 27.3 while every test ran
-# against 27.1. A deliberate override says so out loud, with VOX_NDK.
+# and honouring it there would build a release with another compiler than the tests ran against. A
+# deliberate override says so out loud, with VOX_NDK.
 #
 # Anything else is refused by name rather than substituted, because a build that quietly used a
 # different compiler is the failure this exists to prevent.
+#
+# That holds while the catalogue names a version. Without one there is no pin to hold an NDK to, and
+# the first of these that is there is taken: ANDROID_NDK_HOME, ANDROID_NDK_ROOT, the newest NDK under
+# the SDK, the SDK's ndk-bundle.
 vox_android_ndk() {
     local sdk want candidate
     if [ -n "${VOX_NDK:-}" ]; then
@@ -162,6 +168,8 @@ vox_android_ndk() {
         return 1
     fi
     if [ -d "$sdk/ndk" ]; then
+        # -L: on a runner the SDK path can be a tree of symlinks, and an unfollowed find matches
+        # nothing.
         candidate=$(find -L "$sdk/ndk" -maxdepth 1 -mindepth 1 -type d -exec basename {} \; 2>/dev/null \
                  | sort -V | tail -1)
         [ -n "$candidate" ] && { printf '%s' "$sdk/ndk/$candidate"; return 0; }

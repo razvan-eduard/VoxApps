@@ -1,11 +1,11 @@
 #!/bin/bash
 # Tests for the automation itself.
 #
-# The Kotlin has hundreds of tests; the shell and workflows that gate every release had none — and
-# the three regressions introduced while building this machinery were each found by dispatching a
-# real bot and reading the failure, i.e. by using production as the test environment.
+# The Kotlin tests cover the apps. What gates every release is shell and workflows, and a fault there
+# that no case here catches is found by dispatching a real bot and reading the failure, i.e. by using
+# production as the test environment.
 #
-# What is asserted here is the set of contracts that, when broken, break a bot silently:
+# Among what is asserted here are the contracts that, when broken, break a bot silently:
 #   - every check answers in machine-readable form, and only that, on stdout
 #   - every check always states has_update as true, false or unknown, including when the network or a
 #     submodule is missing
@@ -133,7 +133,7 @@ for name in "${CHECKS[@]}"; do
     out=$(./scripts/vox check "$name" --report 2>/dev/null)
 
     # stdout carries key=value and nothing else. A banner or a stray echo here goes straight into
-    # $GITHUB_OUTPUT and fails the step with "Invalid format" — which is exactly what happened.
+    # $GITHUB_OUTPUT and fails the step with "Invalid format".
     strays=$(printf '%s\n' "$out" | grep -vcE '^[a-z_]+=' || true)
     if [ "$strays" -eq 0 ] && [ -n "$out" ]; then
         ok "$name: stdout is key=value only"
@@ -307,8 +307,8 @@ else
     bad "verify does not refuse a module that is no fork by its name" "exit $rc, printed: $(tr '\n' ' ' <<< "$out")"
 fi
 
-# The check must FAIL on an unrecorded edit — a verifier that only ever passes proves nothing. This
-# is the failure that shipped three adaptations nobody had captured as patches.
+# The check must FAIL on an unrecorded edit — a verifier that only ever passes proves nothing, and an
+# edit that no patch holds is lost at the next re-vendor, which starts from upstream's own source.
 CANARY="core/wakeword/src/main/kotlin/com/rementia/openwakeword/lib/ml/MelSpectrogram.kt"
 if [ -f "$CANARY" ]; then
     backup "$CANARY"
@@ -334,8 +334,8 @@ else
         "run: ./scripts/vox schemas parity"
 fi
 
-# The published copy replaces the shipped one on any install that has fetched, so a term added to
-# the asset alone reaches nobody. A guard that cannot see that is worse than none.
+# A build writes an app's assets over from remote-schemas/ (copyShippedSchemas), so a term in the
+# assets alone is in no APK. A guard that cannot see that is worse than none.
 PARITY_VICTIM="vox-expenses/src/main/assets/schemas/field_vocabularies.json"
 if [ -f "$PARITY_VICTIM" ]; then
     backup "$PARITY_VICTIM"
@@ -807,10 +807,10 @@ else
 fi
 
 log_blue "── the dispatcher runs scripts with the shell they need ────"
-# Every script here sources scripts/lib/common.sh through ${BASH_SOURCE[0]} and uses `source`, both
-# of which dash lacks. macOS's /bin/sh is bash in POSIX mode and runs them anyway, so invoking one
-# with `sh` works on a laptop and fails only on an Ubuntu runner — and only in the jobs that reach
-# it, which is why a release found this and CI did not.
+# Every shell script in scripts/ sources scripts/lib/common.sh through ${BASH_SOURCE[0]} and uses
+# `source`, both of which dash lacks. macOS's /bin/sh is bash in POSIX mode and runs them anyway, so
+# invoking one with `sh` works on a laptop and fails only on an Ubuntu runner — and only in the jobs
+# that reach it, so a green CI run does not rule it out.
 SH_INVOCATIONS=$(grep -nE '^\s*[a-z-]+\)\s*exec sh ' "$VOX_ROOT/scripts/vox" || true)
 if [ -z "$SH_INVOCATIONS" ]; then
     ok "every dispatched script is run with bash"
@@ -819,9 +819,9 @@ else
 fi
 
 log_blue "── patches survive upstream drift ──────────────────────────"
-# The precondition for a three-way apply: without index lines git cannot find the merge base, and
-# silently falls back to the all-or-nothing apply this replaced. A regen written with plain `diff -u`
-# would pass every other check here and quietly take that away.
+# The precondition for a three-way apply: git finds the merge base of a file by the patch's index
+# line. `vox patches verify` takes a stored patch that has none, as plain `diff -u` writes it, but
+# `vox patches apply` stops at one in a sync and applies none of the patches.
 NO_INDEX=""
 for patch in core/wakeword/patches/*.patch vendor/ppocr-sdk/patches/*.patch; do
     [ -f "$patch" ] || continue
@@ -836,7 +836,7 @@ else
 fi
 
 # And that it does what it is for: an upstream release touching a line *near* an adaptation must
-# merge, where the old behaviour dropped the adaptation entirely.
+# merge with the adaptation kept, where a plain `git apply` refuses the patch.
 # shellcheck source=scripts/lib/patches.sh
 source "$VOX_ROOT/scripts/lib/patches.sh"
 DRIFT=$(mktemp -d)
@@ -1026,10 +1026,10 @@ fi
 log_blue "── the published schemas repository ────────────────────────"
 # schemas-repo/ is the template; razvan-eduard/VoxApps-schemas is what people fork. The mirror there
 # syncs remote-schemas and validate_schemas.py — never its own workflow — so a change made here to
-# .github/workflows/ never reaches it, and the two drift with nothing to say so. The live copy named
-# the repository by its former name for two days that way, which resolves only through GitHub's
-# rename redirect: claim that name and the fork-ready repository starts mirroring somebody else's
-# schemas.
+# .github/workflows/ never reaches it, and the two drift with nothing but this case to say so. A live
+# copy that has drifted can name this repository by a name it has given up, which resolves only
+# through GitHub's rename redirect: claim that name and the fork-ready repository starts mirroring
+# somebody else's schemas.
 #
 # Network-tolerant like the checks above: no gh, no auth, no network — no verdict, not a failure.
 MIRROR_TEMPLATE="schemas-repo/.github/workflows/mirror.yml"
@@ -1158,9 +1158,9 @@ else
     bad "whisper-published --report gave no verdict" "$(printf '%s' "$out" | head -2)"
 fi
 
-# The tag the app asks for and the tag the publish script writes are both derived from the whisper
-# build pin. If they were derived differently the app would 404 on a release that exists, so both
-# are checked against the pin rather than against each other.
+# The gate and the app each derive a tag from the whisper build pin. If they derived it differently
+# the gate would pass on one release while the app asked for another and got a 404. Here the tag the
+# gate reports is checked against the pin; the app's own tag and the publish script's are not.
 pin=$(./scripts/whisper_build_pin.sh 2>/dev/null | cut -c1-12)
 reported=$(printf '%s\n' "$out" | grep '^tag=' | cut -d= -f2)
 if [ -n "$pin" ] && [ "$reported" = "whisper-libs-$pin" ]; then
@@ -1198,8 +1198,8 @@ fi
 log_blue "── the published llama runtime ─────────────────────────────"
 #
 # Same shape as the Whisper gate above, in `full` alone: that mode excludes libllama.so from the
-# release build and the app downloads it from a per-commit release published by hand, so the pin can
-# move without the runtime moving with it.
+# release build and the app downloads it from a release named for the build pin and published by
+# hand, so the pin can move without the runtime moving with it.
 if grep -q "check llama-published" "$RELEASES/release-commander.yml"; then
     ok "the release gates on the published llama runtime matching the pin"
 else
@@ -4371,9 +4371,10 @@ none_of "a release that calls nothing passes no check of the releases" \
 log_blue "── writer and reader agree on the library lists ────────────"
 # Each list exists in more than one place: what the build excludes, what the app loads, what the
 # publish script uploads, what the release gate looks for. Nothing but these assertions ties the
-# copies together — the 0.20 incident was exactly a writer and its readers disagreeing.
+# copies together, and a name missing from one of them can leave an install without that library.
 # The end marker is a line that is only `)` or `),` — a `)` inside a comment must not close the
-# range early, and the quoted-name grep keeps commented-out entries and prose out of the list.
+# range early. The grep takes every quoted library name in the range, one in a comment too, and keeps
+# prose out of the list.
 # so_seq prints the names in the order the file lists them; so_list sorts them, for the copies
 # where only membership counts.
 so_seq() {
@@ -4675,11 +4676,11 @@ fi
 
 log_blue "── every downloadable model declares its hash ──────────────"
 # The runtime check refuses a mismatch only where the schema declares a sha256; an entry without
-# one downloads unverified, with nothing but a log line saying so. The field is what extends the
+# one downloads unverified, with at most a log line saying so. The field is what extends the
 # schema signature from "this URL is the maintainer's" to "these bytes are what must arrive there"
 # — so a new model landing without it silently reopens the gap for exactly that model. Asserted
-# over every registry with downloadable entries, with a floor on the count so an emptied or
-# unparseable registry cannot read as fully covered.
+# over every registry with downloadable entries, with their exact count, so an emptied or unparseable
+# registry cannot read as fully covered. A model added or removed needs the new count here.
 MODEL_HASH_REPORT=$(python3 - <<'PY'
 import json
 missing, total = [], 0
@@ -4754,8 +4755,8 @@ log_blue "── both engines are hybrid CPU+OpenCL builds ───────
 # The GPU backend is forced flags in the pinned CMakeLists files (the shell scripts are outside
 # the build fingerprints, so a flag living only there would move the bytes without moving the
 # tag). OpenCL, never Vulkan: the Adreno Vulkan driver aborts creating compute pipelines at
-# backend registration — before any toggle or probe can intervene — which is why the Vulkan
-# backend was reverted. Vulkan reappearing in either build config is that crash shipping again.
+# backend registration, before any toggle or probe can intervene, so a build config that turns
+# Vulkan on ships that crash.
 for cmake in vox-commander/src/main/cpp/llama-build/CMakeLists.txt vox-commander/src/main/cpp/CMakeLists.txt; do
     if grep -qE '^set\(GGML_OPENCL ON CACHE' "$cmake" \
         && grep -qE '^set\(GGML_OPENCL_USE_ADRENO_KERNELS ON CACHE' "$cmake" \
@@ -4767,10 +4768,10 @@ for cmake in vox-commander/src/main/cpp/llama-build/CMakeLists.txt vox-commander
 done
 
 log_blue "── the WHISPER_VULKAN pseudo-engine stays retired ──────────"
-# GPU is a per-engine boolean now, never a fake processor key. The only survivors are the one-shot
-# migration that rewrites the retired stored value and the backup-import remap — both name it as a
-# string literal on purpose. Any reappearance in engine wiring or the UI is the anti-pattern
-# growing back.
+# GPU is a per-engine boolean, never a fake processor key. WHISPER_VULKAN stands in the one-shot
+# migration that rewrites the stored value and in the remap of a backup import, as a string literal
+# on purpose, so a quoted name passes here, as one on a line that starts with * or // does. Any
+# other, such as a constant in engine wiring or the UI, would make GPU a processor key.
 stray=$(grep -rn 'WHISPER_VULKAN' vox-commander/src/main --include='*.kt' \
     | grep -v 'migrateWhisperVulkanRetirement' \
     | grep -v 'normalizeEngineKey' \

@@ -3,9 +3,9 @@ set -uo pipefail
 
 # Fills in the `sha256` beside a model's URL in a schema, by downloading it once and hashing it.
 #
-# The field is what binds a signed schema's URL to the bytes that should arrive there. Writing 96 of
-# them by hand is the reason a feature like this never gets adopted, so this does it — one model, a
-# whole engine, or everything.
+# The field is what binds a signed schema's URL to the bytes that should arrive there. Filling it in
+# by hand means fetching each model and copying its digest, so this does it — one entry of a flat
+# map, a whole engine, or everything.
 #
 #     ./scripts/vox schemas hash-models                    # everything missing a hash
 #     ./scripts/vox schemas hash-models stt_whisper        # one engine
