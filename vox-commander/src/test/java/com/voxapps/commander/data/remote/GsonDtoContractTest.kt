@@ -12,11 +12,11 @@ import kotlin.reflect.full.primaryConstructor
  * constructor parameter has a default, Kotlin emits a no-arg constructor and Gson uses it, so an
  * absent field takes its default. A single parameter without one and there is no such constructor —
  * Gson then allocates the object without running any constructor at all, and *every* absent field
- * arrives null, including the ones typed as non-null and the ones with perfectly good defaults.
+ * arrives null, or false or 0 where it is a primitive, including the ones typed as non-null and the
+ * ones with perfectly good defaults.
  *
  * The failure is silent, distant, and nothing like its cause: the app crashes iterating a "non-null"
- * list, in a class whose declaration reads as if it could not be empty. It has happened twice here —
- * an import missing `searchProviderApiKeys`, and a search category omitting `providers`.
+ * list, in a class whose declaration reads as if it could not be null.
  *
  * These classes are what R8 is told to keep, which is the same list for the same reason: they are
  * the ones built from JSON. Read from the rules file rather than restated, so a class added there

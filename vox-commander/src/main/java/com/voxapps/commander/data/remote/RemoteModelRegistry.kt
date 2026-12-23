@@ -35,18 +35,17 @@ data class RemoteModelSchema(
 data class RemoteEngineConfig(
     val engine_label: String? = null,
     val type: List<String> = emptyList(),
-    /** Defaulted like everything else here, and this is the parameter that made the rest of them
-     *  worthless: without a default on *every* parameter Kotlin emits no no-arg constructor, so
-     *  Gson allocates the object without running one and each absent field arrives null — which is
-     *  why [withSafeCollections] had to exist at all. Engines that say nothing about languages are
-     *  the common case, not an error. */
+    /** Defaulted like everything else here: without a default on *every* parameter Kotlin emits no
+     *  no-arg constructor, so Gson allocates the object without running one, and each absent field
+     *  arrives null, or false or 0 where it is a primitive. An engine that leaves this one out is
+     *  not an error: it counts as not multilingual. */
     val is_multilingual: Boolean = false,
     val extension: String = "",
     val is_default_wake_word: Boolean = false,
     val capabilities: List<String> = emptyList(),
-    /** See [EngineRuntime]. Nullable because Gson writes `null` straight through a non-null Kotlin
-     *  type: an engine missing the field would then throw at an unrelated call site instead of
-     *  being reported by validateSchema() at load. */
+    /** See [EngineRuntime]. Null when the engine declares none, which validateSchema() reports at
+     *  load. The type has to allow it: Gson writes an explicit `null` straight through a non-null
+     *  Kotlin type, and `copy` would throw on that before the report. */
     val runtime: String? = null,
     /** See [EntryPoint]. Nullable for the same reason, and because virtual engines have no file. */
     val entry: EntryPoint? = null,
@@ -114,14 +113,12 @@ data class EntryPoint(
 /**
  * What an engine actually is, declared rather than inferred.
  *
- * Replaces classification by elimination — `isLocalEngine(p) = p !in CLOUD_PROCESSORS` against a
- * hardcoded list, which is how adding a second on-device LLM key silently broke the fallback guard:
- * the code assumed one such key and nothing flagged that the assumption had expired.
+ * Not decided by elimination against a list of cloud keys: that would call every key missing from
+ * the list local, and nothing would flag an engine it misjudges.
  *
  * Deliberately a dedicated field and not a capability. Capabilities are additive, so absence means
- * "no" and a missing one is indistinguishable from a deliberate one — which is the defect being
- * removed here. Exactly one runtime per engine, validated on load, makes a missing or misspelled
- * value *detectable*.
+ * "no" and a missing one is indistinguishable from a deliberate one. Exactly one runtime per engine,
+ * validated on load, makes a missing or misspelled value *detectable*.
  */
 enum class EngineRuntime(val key: String) {
     /** Downloadable artefact on disk; the engine loads it through [EntryPoint]. */
@@ -164,12 +161,13 @@ data class RemoteModelItem(
      *
      * Declared *here*, in the schema, rather than checked against something the app knows: these
      * files are meant to be fully dynamic — a provider points wherever they like, and that is the
-     * feature. Because the schema itself is signed, a hash written beside the URL inherits that
-     * signature's authority, so "point anywhere" and "the bytes are what the provider intended"
-     * stop being in tension.
+     * feature. A hash written beside the URL carries the authority of the schema that holds both. A
+     * copy from the default repository is adopted only under a valid signature, so there "point
+     * anywhere" and "the bytes are what the provider intended" are not in tension. A fork's copy is
+     * adopted without one, and its hashes vouch for no more than the fork does.
      *
-     * Absent means unverified, and stays supported: a third-party schema has no obligation to
-     * carry hashes, and a download that worked yesterday must keep working today.
+     * Absent means unverified, and is supported: a third-party schema has no obligation to carry
+     * hashes.
      */
     val sha256: String? = null
 ) : AppModel {
@@ -208,8 +206,9 @@ object RemoteModelRegistry {
     internal val ARCHIVE_EXTENSIONS = listOf(".zip", ".tar.bz2")
     
     // The Wrapper Object (The SSOT in memory)
-    /** Written only on Dispatchers.IO (fetchJson's withContext), read pervasively from Compose on
-     *  Main — every engine/model lookup in Settings goes through it. */
+    /** Written by [applyMerged], on Main when the schemas load and on Dispatchers.IO when a refresh
+     *  adopts a copy; read pervasively from Compose on Main — every engine/model lookup in Settings
+     *  goes through it. */
     @Volatile private var cachedSchema: RemoteModelSchema? = null
 
     // Reactive signal that the registry has updated
@@ -220,8 +219,7 @@ object RemoteModelRegistry {
     private val _modelMap = MutableStateFlow<Map<String, List<AppModel>>>(emptyMap())
     val modelMap: StateFlow<Map<String, List<AppModel>>> = _modelMap.asStateFlow()
 
-    /** Assigned once in init() on Main (Application.onCreate), read from Dispatchers.IO by every
-     *  fetchJson path — unsafe publication otherwise, same shape as Logger.appContext. */
+    /** Set by [init]. Each [RemoteSchema] keeps a context of its own, so nothing here reads it. */
     @Volatile private var appContext: Context? = null
 
     // Reactive load status for splash screen
@@ -287,26 +285,26 @@ object RemoteModelRegistry {
             else LoadStatus.LOADED_FROM_CACHE
     }
 
-    /**
-     * Replaces the collections Gson may have left null with empty ones.
-     *
-     * Every parameter of [RemoteEngineConfig] now has a default, so Gson builds it through the
-     * constructor and an *absent* field takes that default. This still earns its place for the
-     * other half of the problem: a field written as an explicit `null` is null whichever way the
-     * object was made, and a schema served from a repository can say anything at all. Normalising
-     * once, where the schema is installed, means no reader has to defend itself.
-     */
-    /** The same normalisation [applySchema] performs, so a test can assert against a schema in the
+    /** The same normalisation [applyMerged] performs, so a test can assert against a schema in the
      *  shape the app actually runs rather than the shape Gson happened to produce. */
     @VisibleForTesting
     internal fun normalised(schema: RemoteModelSchema): RemoteModelSchema =
         schema.copy(engines = schema.engines.mapValues { it.value.withSafeCollections() })
 
+    /**
+     * Replaces the collections Gson may have left null with empty ones.
+     *
+     * Every parameter of [RemoteEngineConfig] has a default, so Gson builds it through the
+     * constructor and an *absent* field takes that default. This covers the other half of the
+     * problem: a collection written as an explicit `null` is null whichever way the object was
+     * made, and a schema served from a repository can say anything at all. Normalising once, where
+     * the schema is installed, means no reader has to defend itself.
+     */
     @Suppress("SENSELESS_COMPARISON")
     private fun RemoteEngineConfig.withSafeCollections(): RemoteEngineConfig = copy(
-        // Not only the collections: `extension` is a non-null String with a default, and Gson leaves
-        // it null just the same when the field is absent — which then fails inside `copy` itself,
-        // before anything has a chance to read it.
+        // Not only the collections: `extension` is a non-null String, and an explicit `null` in the
+        // JSON leaves it null just the same — which `copy` itself fails on, before anything has a
+        // chance to read it.
         extension = extension ?: "",
         type = type ?: emptyList(),
         capabilities = capabilities ?: emptyList(),
@@ -396,9 +394,8 @@ object RemoteModelRegistry {
     /**
      * The call budget this engine declares for itself, or null to let the user's setting decide.
      *
-     * Only the engines the schema describes can answer; the cloud processors are still built-in
-     * keys rather than schema entries, so today they all fall through to the setting. That is the
-     * intended resolution order either way — declaring the value is a data change, not a code one.
+     * Only an engine that a loaded schema describes can answer, a cloud engine included, so
+     * declaring the value is a data change and not a code one.
      */
     fun declaredTimeoutSeconds(engineKey: String): Int? =
         cachedSchema?.engines?.get(engineKey)?.timeout_seconds?.takeIf { it > 0 }
@@ -406,8 +403,8 @@ object RemoteModelRegistry {
     fun getEngineTypes(): List<String> = cachedSchema?.engines?.keys?.toList() ?: emptyList()
 
     /**
-     * Triggers a rebuild of the model map (e.g. after custom model import).
-     * Re-scans filesDir for custom models and injects them into the map.
+     * Rebuilds the model map from the loaded schemas and signals the update. A model the user
+     * imported is not in the map: `EngineSpecs.importedRows` lists those for the screens.
      */
     fun refreshModelMap() {
         rebuildModelMap()
@@ -435,9 +432,8 @@ object RemoteModelRegistry {
      * schema, then the key made presentable.
      *
      * The translation comes first because a label in JSON can only ever be in one language, and this
-     * app ships four. A `when` over engine names used to do this for the virtual engines alone,
-     * which is why adding one meant editing a label table, an availability check and a list — the
-     * engines now declare `label_key` and none of those exist.
+     * app ships several. An engine can name its translation with `label_key`, so a new engine needs
+     * no code here.
      */
     fun getEngineLabel(engineKey: String, languageManager: LanguageManager): String {
         val config = cachedSchema?.engines?.get(engineKey)
@@ -456,9 +452,8 @@ object RemoteModelRegistry {
     /**
      * One declared model, or null when the engine or the id is unknown.
      *
-     * Added for the checksum check, which needs the entry rather than the list — every caller that
-     * wanted a single model was filtering [getModels] itself, and a lookup written twice is a lookup
-     * that can disagree with itself about what "unknown" means.
+     * The entry as the schema declares it, with the fields [AppModel] does not carry — such as the
+     * [RemoteModelItem.sha256] the checksum check reads.
      */
     fun getModel(modelId: String, engineKey: String): RemoteModelItem? =
         cachedSchema?.engines?.get(engineKey)?.models?.firstOrNull { it.id == modelId }
@@ -474,27 +469,14 @@ object RemoteModelRegistry {
      *
      * A declaration, because it is a property of the engine: Porcupine's keywords are licence-locked
      * to the account that generated them, so its files cannot be imported however local it is. The
-     * screens used to ask "does it have a file extension?" instead, which answered yes for engines
-     * that had never been considered and left the declared capability read by nobody.
+     * file extension cannot answer it either, since an engine that downloads files need not take one
+     * from the user.
      */
     fun supportsCustomImport(engineKey: String): Boolean =
         hasCapability(engineKey, "custom_model_import")
 
     fun isZipEngine(engineKey: String): Boolean = getExtension(engineKey).equals(".zip", ignoreCase = true)
 
-    /**
-     * True when the engine's artefact is a compressed archive that must be extracted before the
-     * model is usable — as opposed to a single file that is ready the moment the download lands.
-     *
-     * Every caller that acts on that distinction must ask *this*, not [isZipEngine]: the download
-     * layer routes archives to a temporary directory, resolves them to an extracted directory
-     * rather than a file, and has to unpack them before signalling success. Asking `.zip` alone
-     * sends an archive down the ready-as-is path, where it is never extracted and then fails
-     * verification because no directory exists at the resolved location.
-     *
-     * [ARCHIVE_EXTENSIONS] is a list because each entry needs its own decoder in ModelDownloader,
-     * so a format cannot be added by data alone — but it is the single place the set is stated.
-     */
     /**
      * The MIME types a picker should offer for this engine's own model file.
      *
@@ -525,8 +507,8 @@ object RemoteModelRegistry {
          * their model in the list and be unable to select it, with nothing on screen explaining why.
          *
          * A longer list is a worse afternoon; an unpickable file is a dead end. The name is checked
-         * after picking, and a wrong one is now rejected with the extension the engine wanted, so
-         * nothing unsuitable gets in either way.
+         * after picking either way, and a wrong one is rejected with the extension the engine
+         * wanted.
          */
         else -> arrayOf("*/*")
     }
@@ -534,18 +516,30 @@ object RemoteModelRegistry {
     /**
      * Whether this engine keeps one model *per language*.
      *
-     * The question a custom import's storage key asks, and the one the model filter asks. It used to
-     * be answered by [isArchiveEngine] — whether the download arrives compressed — which is about
-     * packaging and says nothing about language. The two agree today only because the two archive
-     * engines happen to be the two per-language ones; a per-language engine shipping single files
-     * would have filed every language under one key, so importing a second would overwrite the
-     * first.
+     * The question a custom import's storage key asks, and the one the model filter asks.
+     * [isArchiveEngine] — whether the download arrives compressed — cannot answer it: that is about
+     * packaging and says nothing about language. With it as the answer, a per-language engine
+     * shipping single files would store its imports under no language, and every language's list
+     * would show all of them.
      *
      * Derived from the models themselves, so a multilingual engine — one model serving every
      * language — answers no.
      */
     fun isPerLanguage(engineKey: String): Boolean = getLanguages(engineKey).isNotEmpty()
 
+    /**
+     * True when the engine's artefact is a compressed archive that must be extracted before the
+     * model is usable — as opposed to a single file that is ready the moment the download lands.
+     *
+     * Every caller that acts on that distinction must ask *this*, not [isZipEngine]: the download
+     * layer routes archives to a temporary directory, resolves them to an extracted directory
+     * rather than a file, and has to unpack them before signalling success. Asking `.zip` alone
+     * sends any other archive down the ready-as-is path, where it is never extracted and then fails
+     * verification because no directory exists at the resolved location.
+     *
+     * [ARCHIVE_EXTENSIONS] is a list in the code because each entry needs its own decoder in
+     * ModelDownloader, so a format cannot be added by data alone.
+     */
     fun isArchiveEngine(engineKey: String): Boolean =
         ARCHIVE_EXTENSIONS.any { getExtension(engineKey).equals(it, ignoreCase = true) }
 
@@ -554,9 +548,9 @@ object RemoteModelRegistry {
      *  format: .task vs .litertlm), each independently selectable as the user's AI processor. */
     fun isLlmEngine(engineKey: String): Boolean = hasCapability(engineKey, "local_llm")
 
-    /** Every engine key declaring the "local_llm" capability — the dynamic equivalent of the old
-     *  getEngineKeysByType("llm") lookup, but driven by capability rather than type so a new local
-     *  LLM engine (a different model format, a different runtime) needs zero code changes here. */
+    /** Every engine key declaring the "local_llm" capability — by capability rather than by type, so
+     *  a new local LLM engine (a different model format, a different runtime) needs zero code
+     *  changes here. */
     fun getLlmEngineKeys(): List<String> =
         cachedSchema?.engines?.filter { hasCapability(it.key, "local_llm") }?.keys?.toList() ?: emptyList()
 
@@ -569,12 +563,13 @@ object RemoteModelRegistry {
      * `voiceProcessor` is stored).
      *
      * Constrained to [EngineRuntime.LOCAL_FILE]: "first voice engine in the map" is map order, and
-     * once cloud and OS-supplied engines join the registry the first one could be a cloud engine —
-     * which would silently hand a brand-new install a processor that needs an API key it does not
-     * have. A no-op against today's schema, where every voice engine is local.
+     * the virtual engines stand ahead of the catalogue's in it. So the first one can be a cloud
+     * engine, which would silently hand a brand-new install a processor that needs an API key it
+     * does not have, or an OS-supplied one that the device may lack.
      *
-     * Falls back to any voice engine when none is local: that is a registry deliberately serving
-     * only cloud engines, where a cloud default is the honest answer and an empty picker is not.
+     * Falls back to any voice engine when none is a local file: that is a registry deliberately
+     * serving no such engine, where one of the others is the honest answer and an empty picker is
+     * not.
      */
     fun getDefaultVoiceEngineKey(): String? =
         getEngineKeysByType("voice").firstOrNull { runtimeOf(it) == EngineRuntime.LOCAL_FILE }
@@ -601,25 +596,18 @@ object RemoteModelRegistry {
         return capability in (cachedSchema?.engines?.get(engineKey)?.capabilities ?: emptyList())
     }
 
-    /**
-     * Whether [processor] (an `aiProcessor` setting value — either a hardcoded cloud constant from
-     * [Strings.AiProcessors] or a `models.json`-defined local engine key) accepts image input. Mirrors
-     * the same hardcoded-cloud-first, JSON-fallback duality [LlmHookEngineSelector]/[IntentDecisionMap]
-     * already use to *select* an engine, rather than inventing a new lookup shape for capability.
-     */
-    /** Declared, not listed. The hardcoded set this used to consult named the same two engines the
-     *  schema now does, and could only ever be edited in lockstep with it. */
+    /** Whether [processor] (an `aiProcessor` setting value, the key of a cloud or an on-device
+     *  engine) accepts image input. Declared, not listed: the loaded schemas say it per engine, so a
+     *  key none of them describes answers no. */
     fun isMultimodal(processor: String): Boolean = hasCapability(processor, "multimodal")
 
     /**
      * Whether [processor] runs on-device rather than calling out to a cloud API.
      *
-     * Now answered from the engine's declared [EngineRuntime] rather than by elimination against a
-     * hardcoded cloud list. The old form said "anything not known to be cloud is local", which made
-     * every unrecognised key local — including a typo, and including an engine the schema simply had
-     * not been updated for.
+     * Answered from the engine's [EngineRuntime] rather than by elimination against a list of cloud
+     * keys, which would make every unrecognised key local — including a typo.
      *
-     * **An unknown key now reports false.** The one caller is `CapabilityQueryReceiver`, whose reply
+     * **An unknown key reports false.** The caller is `CapabilityQueryReceiver`, whose reply
      * tells a satellite app whether it may hand Commander an image; "I don't know what this engine
      * is" must not read to that caller as "safe, it stays on the device".
      */
@@ -682,10 +670,9 @@ object RemoteModelRegistry {
     /**
      * Every engine of [type], said in the vocabulary every service in VoxApps is described with.
      *
-     * The facts were all here already — scattered across [runtimeOf], [hasCapability],
-     * [declaredApiKeyUrl], [declaredApiKeyHelpKey], [probeSpecFor] — and each settings screen
-     * gathered them itself, in its own order, guarding each part separately. Gathered once, a
-     * screen can ask the entry what it needs instead of asking this object five questions.
+     * One entry gathers what [runtimeOf], [hasCapability], [declaredApiKeyUrl],
+     * [declaredApiKeyHelpKey] and [probeSpecFor] answer one by one, so a settings screen can ask
+     * the entry for what it needs instead of asking this object each question in turn.
      *
      * Declarations only: nothing here consults a stored credential, a downloaded file or this
      * device's capabilities. Those stay live lookups where they are used.

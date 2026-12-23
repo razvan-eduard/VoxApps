@@ -23,22 +23,24 @@ object Strings {
     }
 
     object Processors {
-        // Local injections (not in models.json — no dynamic key available)
+        // Keys of engines that virtual_models.json declares, named here for the code that singles
+        // one of them out.
         const val GOOGLE = "GOOGLE"
         const val WHISPER_API = "WHISPER_API"
     }
 
     object AiProcessors {
-        // Local injections (not in models.json — no dynamic key available)
+        // Key of an engine that virtual_models.json declares, named here for the code that singles
+        // it out.
         const val OPENAI = "OPENAI"
 
         /**
          * Processors whose inference happens off-device.
          *
-         * Only a fallback now: these engines declare `runtime: "cloud"` in `virtual_models.json`, so
+         * Only a fallback: these engines declare `runtime: "cloud"` in `virtual_models.json`, so
          * [com.voxapps.commander.data.remote.RemoteModelRegistry.runtimeOf] answers from the schema
-         * and consults this set only when the schema does not describe the key — an older remote
-         * copy, or a value from a backup naming an engine that no longer exists.
+         * and consults this set only when the schema gives the key no known runtime — such as when a
+         * repository serves a `virtual_models.json` that leaves the engine out.
          */
         val CLOUD_PROCESSORS = setOf(OPENAI)
     }

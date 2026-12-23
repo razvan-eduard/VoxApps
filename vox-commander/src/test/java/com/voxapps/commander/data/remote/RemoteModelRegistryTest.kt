@@ -231,10 +231,10 @@ class RemoteModelRegistryTest {
     }
 
     /**
-     * The asset copy and the repo-root copy are served to different consumers — the app reads the
-     * asset, a device with a configured modelRepoBaseUrl reads the remote one — and `fetchJson`
-     * permanently rejects a remote copy whose schema_version is lower than the asset's. Letting them
-     * drift silently strands every install that already fetched the newer number.
+     * The asset copy and the one in `remote-schemas/` reach the app in different ways: it runs the
+     * asset until a refresh adopts the other from the repository. The build writes the asset
+     * from the other, so two numbers that differ mean that the asset is stale. The app tells copies
+     * apart by hash; the number is there for whoever edits the files.
      */
     @Test
     fun `both models_json copies carry the same schema_version`() {
@@ -262,7 +262,7 @@ class RemoteModelRegistryTest {
     fun `isLlmEngine returns true when engine declares the local_llm capability`() {
         // isLlmEngine is capability-driven (hasCapability(engineKey, "local_llm")), not type-driven —
         // there can be more than one local LLM engine (one per model format), each independently
-        // selectable, so this no longer keys off getEngineTypes()/a single "llm" type string.
+        // selectable.
         mockkObject(RemoteModelRegistry)
         every { RemoteModelRegistry.hasCapability("nlu_llm", "local_llm") } returns true
 

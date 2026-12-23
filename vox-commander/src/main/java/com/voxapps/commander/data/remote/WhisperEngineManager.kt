@@ -30,13 +30,14 @@ class WhisperEngineManager(
         private const val LIB_DIR_NAME = "whisper_libs"
 
         /**
-         * The release a build with no recorded commit fetches from: one tag shared by every version
-         * ever released, so what arrives is whatever was published last rather than what that build
-         * expects. Kept because installs predating the recorded commit still ask for it.
+         * The release a build with no recorded pin fetches from: one tag shared by every such build,
+         * so what arrives is whatever that release holds rather than what the build expects. Only a
+         * debug build that found no compiled libraries on disk when Gradle configured it records
+         * no pin.
          */
         private const val LEGACY_TAG = "whisper-libs"
 
-        /** Written beside the libraries, naming the whisper.cpp commit they were fetched for. */
+        /** Written beside the libraries, naming the build pin they were fetched for. */
         private const val COMMIT_MARKER = ".whisper-commit"
 
         /** Both written into the APK by recordWhisperDigests; see vox-commander/build.gradle.kts. */
@@ -54,21 +55,22 @@ class WhisperEngineManager(
 
         /**
          * Where the downloaded libraries live. Static so the call sites that run without a manager
-         * instance — the Vulkan probe in its own process, the benchmark, diagnostics — derive the
+         * instance — the GPU probe in its own process, the benchmark, diagnostics — derive the
          * path from the same constant the downloader writes to.
          */
         fun libDir(context: Context): File = File(context.filesDir, LIB_DIR_NAME)
     }
 
     /**
-     * The whisper.cpp commit this build was compiled against, or null on a build that recorded none.
+     * The build pin this APK records for the libraries, or null on a build that recorded none.
      */
     private val whisperCommit: String? by lazy {
         runCatching { context.assets.open(COMMIT_ASSET).bufferedReader().use { it.readText() }.trim() }
             .getOrNull()?.takeIf { it.length >= 12 }
     }
 
-    /** The release these libraries come from — named for the build, so it cannot serve another. */
+    /** The release these libraries come from — named for the recorded build pin, so it cannot serve
+     *  the libraries of another, or the shared [LEGACY_TAG] when this build recorded none. */
     private val releaseTag: String
         get() = whisperCommit?.let { "$LEGACY_TAG-${it.take(12)}" } ?: LEGACY_TAG
 
@@ -81,14 +83,15 @@ class WhisperEngineManager(
     /**
      * Are the libraries on disk the ones this build asks for?
      *
-     * Presence alone cannot answer it: after a whisper.cpp bump the previous build's libraries are
-     * still there, still named the same, and would be loaded instead of the ones the APK was
-     * compiled against — the same disagreement the per-commit release tag removes for downloads.
+     * Presence alone cannot answer it: after a change to anything the build pin covers, the previous
+     * build's libraries are still there, still named the same, and would be loaded instead of the
+     * ones the APK was compiled against — the same disagreement the release tag, named for the pin,
+     * removes for downloads.
      *
-     * Answered from a marker rather than by hashing, so it costs a small read instead of ~107MB of
-     * SHA-256 on every check. Libraries fetched before the marker existed carry none; those are
-     * accepted, since they are what the install has been running and re-downloading them would cost
-     * the user the whole payload to learn nothing.
+     * Answered from a marker rather than by hashing, so it costs a small read instead of a SHA-256
+     * of the whole payload on every check. Libraries with no marker beside them are accepted, since
+     * they are what the install has been running and re-downloading them would cost the user the
+     * whole payload to learn nothing.
      */
     private fun libsAreStale(): Boolean {
         val expected = whisperCommit ?: return false
@@ -179,8 +182,8 @@ class WhisperEngineManager(
     suspend fun downloadLibs(
         onProgress: (Float) -> Unit = {}
     ): Boolean = withContext(Dispatchers.IO) {
-        // Libraries from an earlier whisper.cpp are removed before the per-file existence check
-        // below, which would otherwise treat them as already downloaded and keep loading them.
+        // Libraries whose marker names another build pin are removed before the per-file check
+        // below, which would keep any file it has no digest for.
         if (libsAreStale()) {
             Logger.log("Whisper libs are from an earlier whisper.cpp — refetching", TAG)
             libDir.listFiles()?.forEach { it.delete() }
@@ -197,11 +200,11 @@ class WhisperEngineManager(
             val want = expected[libName]
             if (targetFile.exists()) {
                 // A present file is reused only when it can be tied to this build: adopted when it
-                // hashes to what the build recorded — which also upgrades an install whose files
-                // predate the commit marker without re-downloading — and replaced when it is empty
-                // or hashes to anything else. With no recorded digest there is nothing to tie it
-                // to; what the install has been running is kept, since re-fetching would cost the
-                // whole payload to learn nothing.
+                // hashes to what the build recorded — which also gives libraries without a marker
+                // one, with no re-download — and replaced when it is empty or hashes to anything
+                // else. With no recorded digest there is nothing to tie it to; what the install has
+                // been running is kept, since re-fetching would cost the whole payload to learn
+                // nothing.
                 val keep = when {
                     targetFile.length() <= 0 -> false
                     want == null -> {

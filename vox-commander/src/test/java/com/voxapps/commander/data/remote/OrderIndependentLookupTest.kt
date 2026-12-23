@@ -5,13 +5,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pins the step that replaced "first engine in the map" lookups with runtime-constrained ones.
+ * Compares runtime-constrained lookups with their unconstrained "first engine in the map" form.
  *
- * Those lookups are masked today because the registry holds only downloadable engines, so every
- * candidate happens to be the right one. They become live bugs the moment cloud and OS-supplied
- * engines join the map, because the winner is then decided by JSON key order. Asserting the old and
- * new expressions agree against the *shipped* schema is what makes the change verifiable as a no-op
- * rather than merely believed to be one.
+ * The registry also holds cloud and OS-supplied engines, so an unconstrained lookup is decided by
+ * JSON key order and can return one of them. The shipped `models.json` holds no cloud engine and no
+ * voice engine other than local-file ones, so on that file both forms agree: a comparison that
+ * fails means the file has gained an engine the two forms treat differently.
  */
 class OrderIndependentLookupTest {
 
@@ -47,11 +46,11 @@ class OrderIndependentLookupTest {
         val schema = shippedSchema()
         val keys = voiceKeys(schema)
 
-        // Old: "first non-zip voice engine" / "first zip voice engine".
+        // Unconstrained: the first non-zip voice engine and the first zip one.
         val oldFileBased = keys.firstOrNull { !schema.engines[it]!!.extension.equals(".zip", true) }
         val oldDirBased = keys.firstOrNull { schema.engines[it]!!.extension.equals(".zip", true) }
 
-        // New: restricted to downloadable engines, and split on archive rather than on ".zip".
+        // Constrained: downloadable engines only, split on archive rather than on ".zip".
         val downloadable = keys.filter { isLocalFile(schema, it) }
         val newFileBased = downloadable.firstOrNull { !isArchive(schema, it) }
         val newDirBased = downloadable.firstOrNull { isArchive(schema, it) }
@@ -61,10 +60,10 @@ class OrderIndependentLookupTest {
     }
 
     /**
-     * The fallback checkbox is enabled by `isBuiltIn || isModelDownloaded`, and every virtual model
-     * is built-in — so a cloud service would offer itself as the *offline* fallback as soon as one
-     * joined the registry. Excluding declared-cloud engines is what stops that, and today, with no
-     * engine declaring `cloud`, it excludes nothing.
+     * The fallback checkbox is enabled by `isBuiltIn || isModelDownloaded`, and a model counts as
+     * built-in unless it declares `is_remote` — so a cloud engine that lists a model would offer it
+     * as the *offline* fallback. Excluding declared-cloud engines is what stops that. The shipped
+     * `models.json` declares none, so on that file it excludes nothing.
      */
     @Test
     fun `excluding cloud engines from the fallback offer changes nothing today`() {

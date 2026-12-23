@@ -18,10 +18,9 @@ import java.net.URI
  * Checks the *shipped* assets against the code that reads them.
  *
  * The compiler cannot see inside a JSON file, so everything the schema promises is unverified until
- * something asserts it — and the two ways this has already gone wrong were both invisible to a green
- * test suite: a field added to the schema and stripped by R8 in release only, and a remote copy
- * whose version made the app silently prefer it. These tests are cheap and they run against the real
- * files rather than fixtures, which is the entire point.
+ * something asserts it: a misspelled field, or a value the code does not know, parses without an
+ * error and surfaces only where the app needs it. These tests are cheap and they run against the
+ * real files rather than fixtures, which is the entire point.
  */
 class ShippedSchemaTest {
 
@@ -34,10 +33,10 @@ class ShippedSchemaTest {
             ?: error("$relative not found from ${File(".").absolutePath}")
 
     /**
-     * Normalised exactly as the app normalises it on load. Gson leaves a collection the JSON omits
-     * null behind a non-null Kotlin type, so a schema read raw is not the schema the app runs — and
-     * asserting against the raw one would either fail spuriously or, worse, pass while the app
-     * crashed on the same file.
+     * Normalised exactly as the app normalises it on load. A collection that the JSON writes as
+     * `null` stays null behind its non-null Kotlin type when Gson reads it, so a schema read raw
+     * need not be the schema the app runs — and asserting against the raw one could fail spuriously
+     * or, worse, pass while the app crashed on the same file.
      */
     private fun parse(file: File): RemoteModelSchema =
         RemoteModelRegistry.normalised(gson.fromJson(file.readText(), RemoteModelSchema::class.java))
@@ -98,11 +97,10 @@ class ShippedSchemaTest {
     }
 
     /**
-     * There is more than one on-device implementation now, and an engine that names none resolves
-     * to whichever is first — silently correct while a schema predates the field, silently *wrong*
-     * for an engine this repo ships, whose models only one implementation can read. Shipping a
-     * `.task` engine that fell through to llama.cpp would fail at model load with nothing pointing
-     * back here, so the schema is asked to say it.
+     * There is more than one on-device implementation, and an engine that names none resolves to
+     * whichever is first — silently *wrong* for an engine whose models only another one can read.
+     * Shipping a `.task` engine that fell through to llama.cpp would fail at model load with
+     * nothing pointing back here, so the schema is asked to say it.
      */
     @Test
     fun `every on-device LLM engine names a backend the code implements`() {
@@ -121,10 +119,11 @@ class ShippedSchemaTest {
     }
 
     /**
-     * The failure this caught: three virtual engines declare no capabilities at all, and reading
-     * that field threw. Gson instantiates without the Kotlin constructor, so *every* field the JSON
-     * omits is null regardless of what its type says — including `extension`, which fails inside
-     * `copy` before any reader gets near it.
+     * Every parameter of [RemoteEngineConfig] has a default, so Gson builds the engine through its
+     * constructor and a field the JSON omits takes that default. [RemoteModelRegistry.normalised]
+     * replaces an explicit `null` where the type is non-null. One parameter without a default would
+     * make Gson skip the constructor, and every omitted field would arrive null, or false or 0
+     * where it is a primitive, whatever its default.
      */
     @Test
     fun `an engine that declares almost nothing is usable anyway`() {
@@ -230,8 +229,7 @@ class ShippedSchemaTest {
     @Test
     fun `an engine that accepts a custom model can actually receive one`() {
         // The screens gate the import on this capability alone. An engine claiming it while having
-        // nowhere to put the file would offer a picker whose result goes nowhere — which is how the
-        // capability came to be declared by two engines and read by none.
+        // nowhere to put the file would offer a picker whose result goes nowhere.
         (assetModels().engines + assetVirtual().engines)
             .filter { (_, config) -> "custom_model_import" in config.capabilities }
             .forEach { (key, config) ->
@@ -247,9 +245,7 @@ class ShippedSchemaTest {
     @Test
     fun `every local file voice engine says whether it accepts a custom model`() {
         // Not a claim that they all should — Porcupine's keywords are licence-locked and it says no.
-        // The point is that the answer is written down rather than inferred from the file extension,
-        // which is what the settings screen used to do and what made stt_whisper's import work while
-        // the schema said it did not exist.
+        // The point is that the answer is written down rather than inferred from the file extension.
         assetModels().engines
             .filter { (_, config) -> EngineRuntime.fromKey(config.runtime) == EngineRuntime.LOCAL_FILE }
             .forEach { (key, config) ->
@@ -272,8 +268,8 @@ class ShippedSchemaTest {
     /**
      * Porcupine's keywords are compiled into the library, so `models.json` can only ever *name*
      * them — and a name the SDK does not recognise is a model the user can select and never
-     * trigger. The hand-written map that used to sit between the two is gone; this is what keeps
-     * the remaining two honest.
+     * trigger. The engine looks each name up among the SDK's own keywords; this is what keeps the
+     * file in step with them.
      */
     @Test
     fun `every Porcupine model names a keyword the SDK actually has`() {
@@ -324,9 +320,8 @@ class ShippedSchemaTest {
     /**
      * A provider that borrows a credential names the engine it borrows from, and that engine exists.
      *
-     * The boolean this replaced could only ever mean OpenAI, because the engine it borrowed from was
-     * written in the registry rather than declared — so a second provider sharing a different
-     * engine's key had nowhere to say so.
+     * An unknown name is no error at run time: the provider falls back to a credential of its own,
+     * as if it borrowed none.
      */
     @Test
     fun `a borrowed credential names an engine that is declared`() {
@@ -361,10 +356,10 @@ class ShippedSchemaTest {
     /**
      * One vocabulary, asserted on the files rather than trusted.
      *
-     * Each schema arrived with its own words for the same three facts — where the service lives,
-     * what proves it answers, how the credential attaches — and the code that read them was written
-     * once per vocabulary. The readers still accept the old spellings, because a copy served from a
-     * user's repository may predate the rename; what must not drift is what the app itself ships.
+     * The shipped schemas use the same words for the same facts — where the service lives, what
+     * proves it answers, how the credential attaches. The readers also accept legacy spellings such
+     * as `base_url`, because a copy served from a user's repository may use them; what must not
+     * drift is what the app itself ships.
      */
     @Test
     fun `every shipped schema uses the shared vocabulary`() {

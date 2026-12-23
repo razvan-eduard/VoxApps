@@ -24,11 +24,9 @@ class DownloadCompleteReceiver : BroadcastReceiver() {
 
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val query = DownloadManager.Query().setFilterById(id)
-        // The cursor is read out fully here and closed before any of the work below starts. The old
-        // form kept it open across the whole method and closed it by hand on each exit path, which
-        // missed one — the "could not match file to any engine" return further down left it open —
-        // and leaked it outright if anything in between threw. Nothing past this block needs it, so
-        // its lifetime has no reason to span the unzip thread's spawn.
+        // The cursor is read out fully here and closed before any of the work below starts: `use`
+        // closes it on every return and when something in between throws. Nothing past this block
+        // needs it, so its lifetime has no reason to span the unzip thread's spawn.
         val filePath = downloadManager.query(query)?.use { cursor ->
             if (!cursor.moveToFirst()) return@use null
 

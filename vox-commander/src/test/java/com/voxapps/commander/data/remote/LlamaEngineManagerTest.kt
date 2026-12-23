@@ -138,8 +138,8 @@ class LlamaEngineManagerTest {
 
     @Test
     fun `downloadLibs refuses to guess when the build recorded no commit`() = runTest {
-        // Unlike whisper there is no legacy shared tag to fall back to: with no recorded commit
-        // there is no per-commit release this build can correctly ask for.
+        // Unlike whisper there is no legacy shared tag to fall back to: with no recorded build pin
+        // there is no release this build can correctly ask for.
         mockAssets(commitText = null)
 
         assertFalse(LlamaEngineManager(context, clientReturning(200, "anything")).downloadLibs())

@@ -17,9 +17,9 @@ import java.io.File
  * Covers the single answer to "where is the loadable artefact".
  *
  * Both the download validator and the engine go through this, and the validator *deletes* what it
- * rejects — so a wrong answer here does not merely fail to load a model, it erases one. That is
- * exactly what happened when the validator looked for a fixed `model.onnx` while Piper archives ship
- * the weights named after the voice.
+ * rejects — so a wrong answer here does not merely fail to load a model, it erases one. Piper
+ * archives, for example, ship the weights named after the voice, so an answer that looked for a
+ * fixed `model.onnx` would erase a correctly extracted voice.
  */
 class ModelEntryPointTest {
 
@@ -94,7 +94,7 @@ class ModelEntryPointTest {
     @Test
     fun `a wrapper directory resolves without moving any file`() {
         // Published archives sometimes nest everything one level deeper. Searching for the marker
-        // handles that; the old code moved files on disk to compensate.
+        // finds it there, and resolution itself moves nothing on disk.
         val dir = tmp.newFolder("vosk-model-en-us-0.22")
         val wrapper = File(dir, "vosk-model-en-us-0.22").apply { mkdirs() }
         File(wrapper, "am").mkdirs()
