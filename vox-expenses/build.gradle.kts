@@ -110,28 +110,27 @@ dependencies {
     implementation(libs.androidx.glance.appwidget)
 
     // --- Unit tests (JVM, mirror vox-notes) ---
-    testImplementation(project(":core:testing"))
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation("app.cash.turbine:turbine:1.2.1")
-    testImplementation("androidx.test:core:1.7.0")
     testImplementation("org.json:json:20260719")
 }
 
-// The same folder of shipped schemas the other apps copy. Whole folder rather than the one file
-// this app reads today: which schemas an app understands is decided by the code that loads them,
-// not by a list in a build script.
-val copyShippedSchemas = tasks.register<Copy>("copyShippedSchemas") {
+// The folder of schemas published for this app. Whole folder rather than the one file this app reads
+// today: which schemas an app understands is decided by the code that loads them, not by a list in a
+// build script. The task is a Sync, so a schema that leaves the folder leaves the assets too.
+val copyShippedSchemas = tasks.register<Sync>("copyShippedSchemas") {
     group = "build"
-    description = "Copies this app's schemas (and any shared ones) into src/main/assets/schemas/"
+    description = "Syncs src/main/assets/schemas/ with this app's schemas and the signed manifest"
     from("${project.rootDir}/remote-schemas/expenses") { include("*.json") }
-    from("${project.rootDir}/remote-schemas/shared") { include("*.json") }
     // The signed manifest travels with the app so a *fresh* install has a rollback floor. Without
     // it lastSerial starts at zero and a first launch would accept any old, validly-signed manifest
     // — rollback protection would only ever protect installs that had already seen something newer.
     from("${project.rootDir}/remote-schemas") { include("manifest.json") }
     into("${projectDir}/src/main/assets/schemas")
+    // To Gradle, a file that something else puts into an output folder is no change, so the task runs
+    // in every build.
+    outputs.upToDateWhen { false }
 }
 
 tasks.named("preBuild") {
@@ -140,6 +139,9 @@ tasks.named("preBuild") {
 
 // SchemaKeepRulesTest reads proguard-rules.pro, so a change there has to invalidate the test task —
 // otherwise Gradle calls it up to date and the check silently stops running (which it did).
+// The same goes for the schemas that other tests read. They are named at their source, since the assets
+// are the output of another task.
 tasks.withType<Test>().configureEach {
     inputs.file("proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir("${project.rootDir}/remote-schemas").withPathSensitivity(PathSensitivity.RELATIVE)
 }

@@ -65,21 +65,6 @@ val llamaLibs = listOf(
 )
 
 /**
- * LiteRT-LM's JNI library, carried by the litertlm-android AAR.
- *
- * Neither strippable nor DLC-able, unlike every other list here: the vendor SDK loads it with
- * `System.loadLibrary("litertlm_jni")`, which searches only the APK's own native library directory,
- * so a copy downloaded into filesDir can never satisfy it — the loading path the other engines use
- * (our own wrapper calling System.load with an absolute path) is not available for a library we do
- * not load ourselves. It therefore stays in the APK in both DLC modes, and the ~21MB it costs is
- * paid by every build. Nothing loads it until an engine that declares `backend: "litertlm"` is
- * selected, which the Google consent gate keeps out of reach until the user opts in.
- */
-val litertLibs = listOf(
-    "liblitertlm_jni.so"
-)
-
-/**
  * sherpa-onnx ships three native entry points; only libsherpa-onnx-jni.so is ever loaded (its Java
  * bindings load "sherpa-onnx-jni" by name, and its only external NEEDED lib is libonnxruntime.so).
  * The other two are dead weight — dropped from every release build, never published, never
@@ -542,7 +527,6 @@ dependencies {
     // GlanceTheme itself lives in the base :glance artifact (a transitive dep of glance-appwidget),
     // already gets Material You dynamic color for free — no separate glance-material3 dependency needed.
     implementation(libs.androidx.glance.appwidget)
-    // STT Engines (Whisper.cpp integration)
 
     testImplementation(project(":core:testing"))
     testImplementation(libs.junit)
@@ -553,7 +537,6 @@ dependencies {
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation("app.cash.turbine:turbine:1.2.1")
-    testImplementation("androidx.test:core:1.7.0")
     // Real org.json for JVM unit tests — the android.jar stub throws "Stub!",
     // which blocks testing code that parses JSON via org.json (e.g. TextNormalizer, WakeWordProfile).
     testImplementation("org.json:json:20260719")
@@ -561,7 +544,6 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
 
@@ -613,17 +595,20 @@ val autoCheckOpenWakeWord = tasks.register<Exec>("autoCheckOpenWakeWord") {
 
 // Every schema the family ships lives in one folder at the repo root, and the whole folder is
 // copied into assets at build time. A list of file names used to live here, and adding a schema
-// meant remembering to add it — the folder is the list now.
-val copyShippedSchemas = tasks.register<Copy>("copyShippedSchemas") {
+// meant remembering to add it — the folder is the list now. The task is a Sync, so a schema that
+// leaves the folder leaves the assets too.
+val copyShippedSchemas = tasks.register<Sync>("copyShippedSchemas") {
     group = "build"
-    description = "Copies this app's schemas (and any shared ones) into src/main/assets/schemas/"
+    description = "Syncs src/main/assets/schemas/ with this app's schemas and the signed manifest"
     from("${project.rootDir}/remote-schemas/commander") { include("*.json") }
-    from("${project.rootDir}/remote-schemas/shared") { include("*.json") }
     // The signed manifest travels with the app so a *fresh* install has a rollback floor. Without
     // it lastSerial starts at zero and a first launch would accept any old, validly-signed manifest
     // — rollback protection would only ever protect installs that had already seen something newer.
     from("${project.rootDir}/remote-schemas") { include("manifest.json") }
     into("${projectDir}/src/main/assets/schemas")
+    // To Gradle, a file that something else puts into an output folder is no change, so the task runs
+    // in every build.
+    outputs.upToDateWhen { false }
 }
 
 // One command for "has anything upstream moved?", across every vendored and pinned dependency —

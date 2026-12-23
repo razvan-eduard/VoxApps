@@ -24,7 +24,6 @@ android {
 
 dependencies {
     implementation(project(":core:logging"))
-    implementation(project(":core:design"))
     // FieldWeight — which of a record's fields are coarse enough to be written unread and which are
     // not. Declared here per field; consulted by the flow's levels.
     api(project(":core:recordflow"))

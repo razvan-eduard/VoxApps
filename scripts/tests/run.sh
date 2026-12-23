@@ -3921,6 +3921,54 @@ else
         "voxapps.android has: ${sbom_has:-nothing}, apps that apply it and the CycloneDX plugin: $sbom_apps, lines that pick configurations: ${sbom_picks//$'\n'/ }"
 fi
 
+# An app ships the schemas of its own folder in remote-schemas, which $app names, and the signed manifest.
+# A Sync puts them into its assets, so a file that neither source has goes, and it runs in every build,
+# since a file that something else puts there is no change to Gradle. A changed schema runs the tests
+# again. The build file has no more on schemas than that, and no other line that copies.
+shipping_faults() {
+    local want
+    want=$(cat << EOF
+val copyShippedSchemas = tasks.register<Sync>("copyShippedSchemas") {
+    from("\${project.rootDir}/remote-schemas/${app#vox-}") { include("*.json") }
+    from("\${project.rootDir}/remote-schemas") { include("manifest.json") }
+    into("\${projectDir}/src/main/assets/schemas")
+    outputs.upToDateWhen { false }
+}
+tasks.named("preBuild") {
+    dependsOn(copyShippedSchemas)
+}
+tasks.withType<Test>().configureEach {
+    inputs.dir("\${project.rootDir}/remote-schemas").withPathSensitivity(PathSensitivity.RELATIVE)
+}
+EOF
+)
+    # The task whole, less its comments, group and description. Of the rest, each line on schemas or a copy,
+    # in the block that it stands in.
+    awk '/^ *(\/\/|\/?\*)/ { next }
+        /^[^ }]/ { block = $0 }
+        /^val copyShippedSchemas = /, /^}/ { if (!/^    (group|description) = "[^"]*"$/) print; next }
+        /chemas|Sync|Copy|into\(/ { if ($0 != block) print block; print; print "}" }' "$1" \
+        | diff <(echo "$want") - | sed -n 's/^< */lacks: /p; s/^> */has: /p'
+}
+for folder in vox-*/src/main/assets/schemas; do
+    app=${folder%%/*}
+    none_of "$app: every build ships the schemas published for it with the signed manifest and no other file, and a changed one runs its tests" \
+        "$app: a build does not ship just the schemas published for it with the signed manifest, or a changed one does not run its tests" \
+        "$(shipping_faults "$app/build.gradle.kts")"
+    while IFS='|' read -r fault says script; do
+        finds shipping_faults "$app/build.gradle.kts" "$fault" "$says" -e "$script"
+    done << 'EOF'
+a Copy in the place of the Sync|has: val copyShippedSchemas = tasks.register<Copy>|s/register<Sync>/register<Copy>/
+a source beside the app's own folder|has: from("remote-schemas/shared")|/^val copyShippedSchemas/,/^}/s/^    group = .*/    from("remote-schemas\/shared")/
+a Sync that Gradle may call up to date|lacks: outputs.upToDateWhen|/^val copyShippedSchemas/,/^}/{/upToDateWhen/d;}
+a preBuild that does not depend on the task|lacks: dependsOn(copyShippedSchemas)|/^    dependsOn.copyShippedSchemas/d
+a second task that copies|has: tasks.register("more")|s/^dependencies .$/tasks.register("more") { doLast { copy { into("more") } } }; &/
+an exclude set outside the task|has: copyShippedSchemas.configure|s/^dependencies .$/copyShippedSchemas.configure { exclude("a*") }; &/
+the task switched off outside its block|has: tasks.named("copyShippedSchemas")|s/^dependencies .$/tasks.named("copyShippedSchemas") { enabled = false }; &/
+a test run that does not have the schemas as input|lacks: inputs.dir(|/^    inputs.dir.*remote-schemas/d
+EOF
+done
+
 V_GRADLE=$(so_list vox-vision/build.gradle.kts 'val dlcLibs = listOf(')
 V_KT=$(so_list vox-vision/src/main/java/com/voxapps/vision/data/NativeLibManager.kt 'libs = listOf(')
 v_count=$(printf '%s\n' "$V_KT" | grep -c . || true)

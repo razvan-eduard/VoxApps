@@ -171,22 +171,6 @@ vox_android_ndk() {
     return 1
 }
 
-# Where a header-only or tool package is installed. Homebrew is one answer among several, and it is
-# absent on the Linux runners that also build this.
-vox_prefix_for() {
-    local package="$1" binary="${2:-}" prefix
-    if prefix=$(brew --prefix "$package" 2>/dev/null) && [ -n "$prefix" ]; then
-        printf '%s' "$prefix"; return 0
-    fi
-    if [ -n "$binary" ] && command -v "$binary" >/dev/null 2>&1; then
-        printf '%s' "$(cd "$(dirname "$(command -v "$binary")")/.." && pwd)"; return 0
-    fi
-    for prefix in /usr/local /usr /opt/homebrew; do
-        [ -d "$prefix/include" ] && { printf '%s' "$prefix"; return 0; }
-    done
-    printf '%s' "/usr/local"
-}
-
 # sha256 of a file, on either coreutils or macOS.
 vox_sha256() {
     if command -v sha256sum >/dev/null 2>&1; then

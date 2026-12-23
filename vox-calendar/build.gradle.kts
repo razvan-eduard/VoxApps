@@ -117,8 +117,6 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation("app.cash.turbine:turbine:1.2.1")
-    testImplementation("androidx.test:core:1.7.0")
     testImplementation("org.json:json:20260719")
     // Pure-JVM SQLite (no Android/Robolectric) — lets the 9->10 migration test replay its real SQL
     // against a genuine SQLite engine, same "avoid Android-framework test doubles" spirit as org.json above.

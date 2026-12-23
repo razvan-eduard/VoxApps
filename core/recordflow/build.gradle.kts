@@ -22,9 +22,6 @@ android {
 }
 
 dependencies {
-    // The bus a satellite's prompt travels on. This module decides *whether* to ask and routes the
-    // answer back; it never composes a prompt and never reads one.
-    implementation(project(":core:ipc"))
     implementation(project(":core:logging"))
     // The card that configures a flow is drawn with the same section card every settings screen uses.
     implementation(project(":core:design"))

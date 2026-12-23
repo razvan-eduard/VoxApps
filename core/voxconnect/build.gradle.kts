@@ -42,9 +42,5 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
 
-    // org.json ships in android.jar at compile time; unit tests need the real implementation
-    // (the android.jar stub throws "Stub!"), mirroring core/ipc's own test setup.
     testImplementation(libs.junit)
-    testImplementation("org.json:json:20260719")
-    testImplementation(libs.kotlinx.coroutines.test)
 }

@@ -47,6 +47,4 @@ dependencies {
     // promoted here from being an Expenses-only dependency, since every app using AttachmentsSection
     // needs it now.
     implementation("me.saket.telephoto:zoomable-image-coil:0.19.0")
-
-    testImplementation(libs.junit)
 }
