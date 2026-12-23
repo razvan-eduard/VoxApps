@@ -3745,16 +3745,21 @@ else
         "lines in build-logic: $staging, files elsewhere: ${elsewhere//$'\n'/ }"
 fi
 
-# The release workflows name that task, the folder it stages to and its digest asset, and the app
-# reads the asset: each name is the one build-logic gives.
+# The release workflows name that task, the folder it stages to and its digest asset, the DLC publish
+# reads the folder and the list, and the app reads the asset: each name is the one build-logic gives.
 dlc_name() { sed -nE "s/.*$1\"([^\"]+)\".*/\1/p" "build-logic/src/main/kotlin/$2"; }
 dlc_name_faults() {
-    local task folder asset app text
+    local task folder digests asset app text
     task=$(dlc_name 'register<StageDlcLibs>\(' voxapps.dlc-libs.gradle.kts)
     folder=$(dlc_name 'stagingDir\.set\(.*dir\(' voxapps.dlc-libs.gradle.kts)
+    digests=$(dlc_name 'assetsDir\.set\(.*dir\(' voxapps.dlc-libs.gradle.kts)
     asset=$(dlc_name 'File\(assets, ' StageDlcLibs.kt)
-    [ -n "$task" ] && [ -n "$folder" ] && [ -n "$asset" ] \
-        || echo "not found in build-logic: task [$task], folder [$folder], asset [$asset]"
+    [ -n "$task" ] && [ -n "$folder" ] && [ -n "$digests" ] && [ -n "$asset" ] \
+        || echo "not found in build-logic: task [$task], folder [$folder], digests [$digests], asset [$asset]"
+    for text in "$folder" "$digests/$asset"; do
+        grep -qF "\"vox-\$APP/build/$text\"" scripts/publish_essential_libs.sh \
+            || echo "the DLC publish does not read build/$text"
+    done
     grep -qwF -- "$task" "$RELEASE_WF" || echo "the reusable release does not name the task $task"
     for app in commander vision; do
         text=$(cat "$RELEASES/release-$app.yml")
@@ -3768,7 +3773,7 @@ dlc_name_faults() {
     grep -qF "DIGEST_ASSET = \"$asset\"" core/nativelibs/src/main/java/com/voxapps/nativelibs/NativeLibs.kt \
         || echo "NativeLibs.kt does not read the asset $asset"
 }
-none_of "build-logic, the release workflows and NativeLibs.kt agree on the DLC task, folder and asset" \
+none_of "build-logic, the release workflows, the DLC publish and NativeLibs.kt agree on the DLC task, folders and asset" \
     "build-logic and a reader of the DLC task, folder or asset disagree on a name" "$(dlc_name_faults)"
 
 # The release signing config is defined once, in build-logic, with the key and the schemes that every
@@ -3788,6 +3793,106 @@ else
     bad "the release signing config is not defined and applied once, in build-logic" \
         "lines in build-logic: $release_signing of 6, on the release build type: $release_wired, build files elsewhere: ${elsewhere//$'\n'/ }"
 fi
+
+# `vox release package` gives Gradle the keystore and its password, each from its variable or else from
+# its file in the key folder. White space alone is no password, in the variable or in the file, and the
+# password in the file is its text without the line ends and the white space around it. With none, it stops
+# ahead of Gradle and names the variable and the file. A relative path to the keystore starts at the
+# caller's folder.
+#
+# `package_run [NAME=VALUE...]` runs the route through a copy of the dispatcher, from the folder caller/
+# and with these variables beside the key folder keys/. It leaves the output in out, the status in rc,
+# and in $RELEASING/gradle the environment that the gradlew of that copy was started with.
+# `package_faults PASSWORD [NAME=VALUE...]` prints a line unless such a run gives Gradle that password and
+# the keystore of the key folder.
+scratch RELEASING
+mkdir -p "$RELEASING/repo/scripts/lib" "$RELEASING/keys" "$RELEASING/caller"
+cp scripts/vox "$RELEASING/repo/scripts/"
+cp scripts/lib/common.sh "$RELEASING/repo/scripts/lib/"
+cat > "$RELEASING/repo/gradlew" <<'EOF'
+#!/bin/bash
+env > "$(dirname "$0")/../gradle"
+EOF
+chmod +x "$RELEASING/repo/gradlew"
+touch "$RELEASING/keys/voxapps-release.jks" "$RELEASING/caller/mine.jks" "$RELEASING/repo/mine.jks"
+package_run() {
+    rm -f "$RELEASING/gradle"
+    out=$(cd "$RELEASING/caller" && env -u RELEASE_KEYSTORE_PATH -u RELEASE_KEYSTORE_PASSWORD \
+        VOX_KEY_DIR="$RELEASING/keys" "$@" bash "$RELEASING/repo/scripts/vox" release package 2>&1); rc=$?
+}
+package_seen() {
+    local got
+    got=$(grep '^RELEASE_' "$RELEASING/gradle" 2> /dev/null | tr '\n' ' ')
+    printf 'exit %s, Gradle got: %s, printed: %s' "$rc" "${got:-nothing}" "${out%%$'\n'*}"
+}
+package_faults() {
+    package_run "${@:2}"
+    [ "$rc" -eq 0 ] && grep -qxF "RELEASE_KEYSTORE_PATH=$RELEASING/keys/voxapps-release.jks" "$RELEASING/gradle" \
+        && grep -qxF "RELEASE_KEYSTORE_PASSWORD=$1" "$RELEASING/gradle" || echo "not '$1': $(package_seen)"
+}
+faults=""
+for held in missing "" $' \t\r\n'; do
+    [ "$held" = missing ] || printf '%s' "$held" > "$RELEASING/keys/keystore_password.txt"
+    for variable in "" RELEASE_KEYSTORE_PASSWORD=$' \t'; do
+        package_run ${variable:+"$variable"}
+        [ "$rc" -ne 0 ] && [ ! -e "$RELEASING/gradle" ] \
+            && [[ "${out%%$'\n'*}" == *RELEASE_KEYSTORE_PASSWORD*"$RELEASING/keys/keystore_password.txt"* ]] \
+            || faults="$faults$(printf 'the file %q, the variable %q: ' "$held" "${variable#*=}")$(package_seen); "
+    done
+done
+none_of "release package with no password, or white space for one, stops ahead of Gradle and names the variable and the file" \
+    "release package with no password starts Gradle, or does not name the variable and the file" "$faults"
+printf '\r\n \tplanted pass  word \r\n' > "$RELEASING/keys/keystore_password.txt"
+none_of "release package gives Gradle the keystore, and the password of the variable as it is or else that of the file, without line ends and outer white space" \
+    "release package gives Gradle another keystore or password than the variable or the key folder has" \
+    "$(package_faults "planted pass  word"
+        package_faults "planted pass  word" RELEASE_KEYSTORE_PASSWORD=$' \t'
+        package_faults " own " RELEASE_KEYSTORE_PASSWORD=" own ")"
+package_run RELEASE_KEYSTORE_PATH=mine.jks
+given=$(sed -n 's/^RELEASE_KEYSTORE_PATH=//p' "$RELEASING/gradle" 2> /dev/null)
+if [[ "$given" == /* ]] && [ "$given" -ef "$RELEASING/caller/mine.jks" ]; then
+    ok "release package starts a relative keystore path at the caller's folder, and gives Gradle the whole path"
+else
+    bad "release package does not start a relative keystore path at the caller's folder, or gives Gradle a relative one" \
+        "$(package_seen)"
+fi
+
+# The two go by the names that voxapps.android reads: `vox release package` exports them for a build on
+# this machine, and the build step of the reusable release sets them for one on a runner.
+#
+# `signing_names FILE` prints those names on one line, for the plugin, a dispatcher or a workflow.
+# `signing_name_faults FILE` takes FILE for the one of the three that it is, and prints a line for a
+# dispatcher or a workflow that has other names than the plugin.
+signing_names() {
+    case "$1" in
+        *.kts) sed -n 's/.*System\.getenv("\([^"]*\)").*/\1/p' "$1" ;;
+        *.yml) step "$1" "Build release APK and AAB" | sed -n 's/^ *\([A-Z_]*\): .*/\1/p' | grep -vx GITHUB_TOKEN ;;
+        *)
+            cp "$1" "$RELEASING/repo/scripts/vox"
+            package_run
+            sed -nE "s#=($RELEASING/keys/voxapps-release[.]jks|planted pass  word)\$##p" "$RELEASING/gradle" ;;
+    esac | LC_ALL=C sort -u | paste -s -d ' ' -
+}
+signing_name_faults() {
+    local plugin=build-logic/src/main/kotlin/voxapps.android.gradle.kts dispatcher=./scripts/vox workflow=$RELEASE_WF
+    local file names want
+    case "$1" in *.kts) plugin=$1 ;; *.yml) workflow=$1 ;; *) dispatcher=$1 ;; esac
+    want=$(signing_names "$plugin")
+    for file in "$dispatcher" "$workflow"; do
+        names=$(signing_names "$file")
+        [ -n "$names" ] && [ "$names" = "$want" ] \
+            || echo "${file##*/} has ${names:-none}, and voxapps.android reads ${want:-none}"
+    done
+}
+none_of "vox release package and the reusable release name the signing environment as voxapps.android reads it" \
+    "vox release package or the reusable release names the signing environment in another way than voxapps.android reads it" \
+    "$(signing_name_faults ./scripts/vox)"
+finds signing_name_faults ./scripts/vox "a password exported under another name" \
+    "vox has RELEASE_KEYSTORE_PATH RELEASE_STORE_PASSWORD, " -e 's/RELEASE_KEYSTORE_PASSWORD/RELEASE_STORE_PASSWORD/g'
+finds signing_name_faults reusable-release "a keystore set under another name" \
+    "reusable-release.yml has KEYSTORE_PATH RELEASE_KEYSTORE_PASSWORD, " -e 's/^( +)RELEASE_KEYSTORE_PATH:/\1KEYSTORE_PATH:/'
+finds signing_name_faults build-logic/src/main/kotlin/voxapps.android.gradle.kts "a password read under another name" \
+    "voxapps.android reads RELEASE_KEYSTORE_PATH RELEASE_STORE_PASSWORD" -e 's/"RELEASE_KEYSTORE_PASSWORD"/"RELEASE_STORE_PASSWORD"/'
 
 # The SBOM of an app covers its release runtime classpath and fails when a module of it is missing.
 # voxapps.android sees to both where the CycloneDX plugin is applied, by the id that the catalogue has
@@ -4216,25 +4321,30 @@ for engine in llama whisper; do
     done
 done
 
-# A stub gh for the cases on the published runtimes, their publish and the README table. It appends each
+# A stub gh for the cases on the published runtimes, every publish and the README table. It appends each
 # call to the file STUB_GH_LOG names, says it is logged in, resolves the repository to $GH_STUB_REPO, or
 # fails to with STUB_GH_NO_REPO set, answers a plain `release view` as no such release and one with --json
 # as a release with the assets in STUB_GH_ASSETS, none when it is unset, or either with the error in
 # STUB_GH_VIEW_ERROR, lists the releases of that repository from the file STUB_GH_RELEASES names, and
 # accepts a create or an upload without doing anything. Asked for isDraft alone it answers STUB_GH_DRAFT,
 # `false` when that is unset. Its query for a release by the tag finds the one STUB_GH_QUERY names and no
-# other, or fails with STUB_GH_QUERY, an error that begins with `gh: `.
+# other, or fails with STUB_GH_QUERY, an error that begins with `gh: `. A download puts the file that
+# STUB_GH_APK names where its last argument says, and finds no asset when that is unset. An upload fails
+# with the error in STUB_GH_UPLOAD_ERROR. With a release in STUB_GH_RELEASE, as JSON, a `release view`
+# answers what its filter makes of that.
 export GH_STUB_REPO=someone-else/VoxFork
 scratch GH_STUB
 cat > "$GH_STUB/gh" <<'EOF'
 #!/bin/bash
 [ -z "${STUB_GH_LOG:-}" ] || printf '%s\n' "$*" >> "$STUB_GH_LOG"
 case "${1:-} ${2:-}" in
-    "auth status"|"release create"|"release upload") exit 0 ;;
+    "auth status"|"release create") exit 0 ;;
+    "release upload") [ -z "${STUB_GH_UPLOAD_ERROR:-}" ] || { printf '%s\n' "$STUB_GH_UPLOAD_ERROR" >&2; exit 1; }; exit 0 ;;
     "repo view") [ -z "${STUB_GH_NO_REPO:-}" ] || exit 1; echo "$GH_STUB_REPO"; exit 0 ;;
     "api repos/$GH_STUB_REPO/releases") cat "$STUB_GH_RELEASES"; exit ;;
     "release view")
         [ -z "${STUB_GH_VIEW_ERROR:-}" ] || { printf '%s\n' "$STUB_GH_VIEW_ERROR" >&2; exit 1; }
+        [ -z "${STUB_GH_RELEASE:-}" ] || { jq -r "${*: -1}" <<< "$STUB_GH_RELEASE"; exit; }
         [[ "$* " != *" --json isDraft "* ]] || { echo "${STUB_GH_DRAFT-false}"; exit 0; }
         for a in "$@"; do
             [ "$a" != --json ] || { printf '%s' "${STUB_GH_ASSETS:-}"; exit 0; }
@@ -4245,6 +4355,9 @@ case "${1:-} ${2:-}" in
         [[ "$*" != "api graphql -F owner={owner} -F name={repo} -f tag=${STUB_GH_QUERY:-none} "* ]] \
             || { echo '{"release":{"isDraft":false}}'; exit 0; }
         echo '{"release":null}'; exit 0 ;;
+    "release download")
+        [ -n "${STUB_GH_APK:-}" ] || { echo "no assets match the file pattern" >&2; exit 1; }
+        cp "$STUB_GH_APK" "${*: -1}"; exit ;;
 esac
 exit 1
 EOF
@@ -4301,6 +4414,28 @@ for engine in llama whisper; do
         fi
     done
 done
+
+# vox_release_assets gives those checks the names of a release's assets, and the DLC publish each name
+# behind its digest, as sha256sum prints the two. A draft has none.
+#
+# `assets_of DRAFT [digests]` prints on one line what it makes of a release with two assets.
+if ! command -v jq > /dev/null 2>&1; then
+    skip "what vox_release_assets makes of a release" "jq is not on PATH"
+else
+    assets_of() (
+        # shellcheck source=scripts/lib/release_assets.sh
+        source scripts/lib/release_assets.sh
+        export STUB_GH_RELEASE="{\"isDraft\": $1, \"assets\": [{\"name\": \"a.so\", \"digest\": \"sha256:1\"},
+            {\"name\": \"b.so\", \"digest\": null}]}"
+        PATH="$GH_STUB:$PATH" vox_release_assets planted "${@:2}" | paste -s -d , -
+    )
+    got="$(assets_of false); $(assets_of false digests); $(assets_of true)$(assets_of true digests)"
+    if [ "$got" = "a.so,b.so; 1  a.so,null  b.so; " ]; then
+        ok "vox_release_assets prints the names of a published release's assets, or each behind its digest, and none of a draft"
+    else
+        bad "vox_release_assets does not print the names of a published release's assets, or their digests, or prints those of a draft" "$got"
+    fi
+fi
 
 # `pin_fixture DIR` makes DIR a repository of its own that holds, committed, every tracked path
 # under vox-commander/src/main/cpp as this tree's index has it, a submodule as its gitlink over an
@@ -6230,6 +6365,236 @@ else
         fi
     done
 fi
+
+log_blue "── a DLC publish uploads what the release's APK lists ──────"
+# `vox release publish-dlc-libs APP` uploads the libraries that a `full` build of APP staged to the release
+# of its version, those that the release lacks. Ahead of the upload the files have to be the ones on the
+# list of that build, and the APK on the release has to have the same list. Otherwise it stops, names the
+# libraries that differ, and says how to build them again.
+#
+# The script runs in a root of its own, through a copy of the dispatcher and with the stub gh. The gradlew
+# there stages two libraries for the app of its task and lists them, as collectDlcLibs does, and with
+# STUB_GRADLE_FAIL set it fails after that. Each app has a library in src/main/jniLibs as well, which no
+# build staged.
+#
+# `dlc_apk [LIST]` makes the APK on the release, with LIST as its list or with none. `dlc_publish APP...`
+# runs the route, and leaves its output in out, its status in rc, the uploads in uploads and the calls of
+# gradlew in built.
+scratch DLC
+mkdir -p "$DLC/repo/scripts/lib"
+cp scripts/vox scripts/publish_essential_libs.sh "$DLC/repo/scripts/"
+cp scripts/lib/*.sh "$DLC/repo/scripts/lib/"
+for app in commander vision; do
+    mkdir -p "$DLC/repo/vox-$app/src/main/jniLibs/arm64-v8a"
+    cp "vox-$app/build.gradle.kts" "$DLC/repo/vox-$app/"
+    echo unstaged > "$DLC/repo/vox-$app/src/main/jniLibs/arm64-v8a/libone.so"
+done
+cat > "$DLC/repo/gradlew" <<'EOF'
+#!/bin/bash
+cd "$(dirname "$0")" || exit 1
+source scripts/lib/common.sh
+echo "$*" >> ../built
+build=${1#:}
+build=${build%%:*}/build
+rm -rf "$build"
+mkdir -p "$build/dlc-libs" "$build/generated/dlcDigests"
+for lib in libone.so libtwo.so; do
+    echo "$1 $lib" > "$build/dlc-libs/$lib"
+    echo "$(vox_sha256 "$build/dlc-libs/$lib")  $lib" >> "$build/generated/dlcDigests/dlc-libs.sha256"
+done
+[ -z "${STUB_GRADLE_FAIL:-}" ] || exit 1
+EOF
+chmod +x "$DLC/repo/gradlew"
+dlc_apk() {
+    python3 -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as apk:
+    apk.writestr("AndroidManifest.xml", "")
+    for path in sys.argv[2:]:
+        apk.write(path, "assets/dlc-libs.sha256")' "$DLC/release.apk" "$@"
+}
+dlc_publish() {
+    rm -f "$DLC/built"
+    : > "$DLC/gh.log"
+    out=$(STUB_GH_LOG="$DLC/gh.log" STUB_GH_APK="${STUB_GH_APK-$DLC/release.apk}" PATH="$GH_STUB:$PATH" \
+        bash "$DLC/repo/scripts/vox" release publish-dlc-libs "$@" 2>&1); rc=$?
+    uploads=$(grep '^release upload ' "$DLC/gh.log")
+    built=$(cat "$DLC/built" 2> /dev/null)
+}
+dlc_seen() {
+    local said
+    said=$(tr '\n' ' ' <<< "$out")
+    printf 'exit %s, uploads: %s, builds: %s, printed: %s; ' "$rc" "${uploads:-none}" "${built:-none}" "${said:0:200}"
+}
+
+faults=""
+for app in commander vision; do
+    staged=vox-$app/build
+    "$DLC/repo/gradlew" ":vox-$app:assembleRelease" -PvoxDlc=full
+    dlc_apk "$DLC/repo/$staged/generated/dlcDigests/dlc-libs.sha256"
+    dlc_publish "$app"
+    tag=$app-v$(sed -n 's/.*versionName = "\(.*\)"$/\1/p' "vox-$app/build.gradle.kts")
+    download=$(grep '^release download ' "$DLC/gh.log")
+    [ "$rc" -eq 0 ] && [ -z "$built" ] && [[ "$download" == "release download $tag --pattern *.apk --output "* ]] \
+        && [ "$uploads" = "release upload $tag $staged/dlc-libs/libone.so $staged/dlc-libs/libtwo.so --clobber" ] \
+        || faults="$faults$app, ${download:-no download}: $(dlc_seen)"
+done
+none_of "a DLC publish uploads what the build of its app staged to the release of its version, and nothing else" \
+    "a DLC publish does not upload what the build of its app staged to the release of its version, or uploads more" "$faults"
+
+# `dlc_stop_faults` prints each line of its table that does not hold: what is wrong, and what the route
+# says when it stops there, with nothing built and nothing uploaded.
+dlc_stop_faults() {
+    local wrong says made=$DLC/repo/vox-vision/build
+    local staged=$made/dlc-libs list=$made/generated/dlcDigests/dlc-libs.sha256
+    local again="To build the libraries again: rm -rf vox-vision/build/dlc-libs, then run this again."
+    while IFS='|' read -r wrong says; do
+        "$DLC/repo/gradlew" :vox-vision:assembleRelease -PvoxDlc=full
+        dlc_apk "$list"
+        (
+            case "$wrong" in
+                "a library with another digest") echo planted > "$staged/libone.so" ;;
+                "a library that is gone") rm "$staged/libtwo.so" ;;
+                "a library that no build listed") echo planted > "$staged/libthree.so" ;;
+                "a folder in the folder") mkdir "$staged/sub" ;;
+                "libraries with no list") rm "$list" ;;
+                "an APK with another digest") sed 's/^.*  libtwo/0  libtwo/' "$list" > "$DLC/other"; dlc_apk "$DLC/other" ;;
+                "an APK that lists more") echo "0  libthree.so" | cat "$list" - > "$DLC/other"; dlc_apk "$DLC/other" ;;
+                "an APK with no list, and nothing staged") rm -rf "$made"; dlc_apk ;;
+                "an APK with an empty list") : > "$DLC/other"; dlc_apk "$DLC/other" ;;
+                "an APK that is no archive") echo planted > "$DLC/release.apk" ;;
+                "no APK") export STUB_GH_APK="" ;;
+                "a draft") export STUB_GH_DRAFT=true ;;
+                "no release") export STUB_GH_VIEW_ERROR="release not found" ;;
+                "a lookup that fails") export STUB_GH_VIEW_ERROR="HTTP 502" ;;
+            esac
+            dlc_publish vision
+            [ "$rc" -ne 0 ] && [ -z "$uploads" ] && [ -z "$built" ] && [[ "$out" == *"$says"* ]] \
+                || echo "$wrong: $(dlc_seen)"
+        )
+    done <<EOF
+a library with another digest|the list of its build differ: libone.so. $again
+a library that is gone|the list of its build differ: libtwo.so. $again
+a library that no build listed|the list of its build differ: libthree.so. $again
+a folder in the folder|the list of its build differ: sub. $again
+libraries with no list|dlc-libs.sha256 is missing or empty. $again
+an APK with another digest|differ: libtwo.so. An install would refuse the download. $again
+an APK that lists more|differ: libthree.so. An install would refuse the download. $again
+an APK with no list, and nothing staged|has no assets/dlc-libs.sha256
+an APK with an empty list|cannot be read
+an APK that is no archive|cannot be read
+no APK|cannot be downloaded
+a draft|its state is draft
+no release|its state is none
+a lookup that fails|HTTP 502
+EOF
+}
+none_of "a DLC publish stops ahead of any upload unless the staged files, the list of their build and the APK on the release agree" \
+    "a DLC publish goes on where the staged files, the list of their build and the APK on the release do not agree, or does not say what differs" \
+    "$(dlc_stop_faults)"
+
+# With nothing staged it builds first, as a release in `full` does, whatever list an earlier build has left.
+# A build that fails ends it. So does one whose list is not the one in the APK, and then it does not say to
+# build again, since that changes nothing.
+made=$DLC/repo/vox-vision/build
+list=$made/generated/dlcDigests/dlc-libs.sha256
+"$DLC/repo/gradlew" :vox-vision:assembleRelease -PvoxDlc=full
+cp "$list" "$DLC/list"
+dlc_apk "$DLC/list"
+faults=""
+for left in "no folder" "an empty folder" "an earlier list"; do
+    rm -rf "$made"
+    case "$left" in
+        "an empty folder") mkdir -p "$made/dlc-libs" ;;
+        "an earlier list") mkdir -p "$(dirname "$list")" && echo planted > "$list" ;;
+    esac
+    dlc_publish vision
+    [ "$rc" -eq 0 ] && [ -n "$uploads" ] && [ "$built" = ":vox-vision:assembleRelease -PvoxDlc=full" ] \
+        || faults="$faults$left: $(dlc_seen)"
+done
+rm -rf "$made"
+STUB_GRADLE_FAIL=1 dlc_publish vision
+[ "$rc" -ne 0 ] && [ -z "$uploads" ] && [ -n "$built" ] || faults="${faults}a build that fails: $(dlc_seen)"
+rm -rf "$made"
+sed 's/^.*  libtwo/0  libtwo/' "$DLC/list" > "$DLC/other"
+dlc_apk "$DLC/other"
+dlc_publish vision
+[ "$rc" -ne 0 ] && [ -z "$uploads" ] && [ -n "$built" ] && [[ "$out" == *"differ: libtwo.so."* && "$out" != *"rm -rf"* ]] \
+    || faults="${faults}a build with another list: $(dlc_seen)"
+none_of "a DLC publish with nothing staged builds in full mode first, and a build that fails or has another list ends it" \
+    "a DLC publish with nothing staged does not build in full mode first, or goes on after a build it cannot use" "$faults"
+
+# gh deletes a library on the release before it uploads the new one. So what the release has with the digest
+# of the list stays, and an upload that fails says that libraries can be missing and what puts them back.
+dlc_apk "$DLC/list"
+STUB_GH_UPLOAD_ERROR="HTTP 502" dlc_publish vision
+if [ "$rc" -ne 0 ] && [ -n "$uploads" ] && [[ "$out" == *"HTTP 502"*"can be missing now. Run this again"* ]] \
+        && [[ "$out" != *"has every library"* ]]; then
+    ok "a DLC publish ends with an error when its upload fails, and says that libraries can be missing and that a second run puts them back"
+else
+    bad "a DLC publish ends well when its upload fails, or does not say what that can have left and what puts it right" "$(dlc_seen)"
+fi
+
+# `dlc_held_faults` prints each line of its table that does not hold: what the release has, as a change to
+# one that has every library, and the libraries that go there.
+dlc_held_faults() {
+    local held change want
+    while IFS=';' read -r held change want; do
+        STUB_GH_RELEASE=$(jq -c "$change" <<< "$whole") dlc_publish vision
+        want=" $want"
+        [ "$rc" -eq 0 ] && [ "$uploads" = "release upload $tag${want// / vox-vision/build/dlc-libs/} --clobber" ] \
+            && [[ "$out" == *"$tag has every library that its APK lists"* ]] || echo "$held: $(dlc_seen)"
+    done <<'EOF'
+no library;del(.assets[1, 2]);libone.so libtwo.so
+one library less;del(.assets[2]);libtwo.so
+a library with another digest;.assets[1].digest = "sha256:0";libone.so
+a library that GitHub has no digest of;.assets[2].digest = null;libtwo.so
+EOF
+}
+if ! command -v jq > /dev/null 2>&1; then
+    skip "a DLC publish to a release that has libraries" "jq is not on PATH"
+else
+    whole=$(jq -cRn '{isDraft: false, assets: [{name: "planted.apk", digest: "sha256:1"},
+        (inputs | split("  ") | {name: .[1], digest: "sha256:\(.[0])"})]}' "$DLC/list")
+    none_of "a DLC publish uploads the libraries that the release lacks or has with another digest, and no other" \
+        "a DLC publish does not upload just the libraries that the release lacks or has with another digest" "$(dlc_held_faults)"
+    rm -rf "$made"
+    STUB_GH_RELEASE=$whole dlc_publish vision
+    if [ "$rc" -eq 0 ] && [ -z "$uploads" ] && [ -z "$built" ] \
+            && [[ "$out" == *"$tag has every library that its APK lists"*"Nothing to upload"* ]]; then
+        ok "a DLC publish to a release with every library says so, builds nothing and uploads nothing"
+    else
+        bad "a DLC publish to a release with every library builds or uploads, or does not say that there is nothing to do" "$(dlc_seen)"
+    fi
+    STUB_GH_RELEASE='{"isDraft": false, "assets": "planted"}' dlc_publish vision
+    if [ "$rc" -ne 0 ] && [ -z "$uploads" ] && [ -z "$built" ] && [[ "$out" == *"What $tag holds is unknown"* ]]; then
+        ok "a DLC publish stops where gh does not say what the release has"
+    else
+        bad "a DLC publish goes on where gh does not say what the release has" "$(dlc_seen)"
+    fi
+fi
+
+faults=""
+for args in "" hub "commander vision"; do
+    # shellcheck disable=SC2086 # the words of a command
+    dlc_publish $args
+    [ "$rc" -ne 0 ] && [ ! -s "$DLC/gh.log" ] && [[ "$out" == *"<commander|vision>"* ]] \
+        || faults="$faults'$args': $(dlc_seen)"
+done
+refusal=$(./scripts/vox release 2>&1)
+[[ "$(./scripts/vox)" == *$'\n  release publish-dlc-libs '* && "${refusal%%$'\n'*}" == *"| publish-dlc-libs"* ]] \
+    || faults="${faults}the usage text or the refusal of a missing command does not list it"
+none_of "release publish-dlc-libs takes one of the two apps, and the usage text and the refusal of a missing command list it" \
+    "release publish-dlc-libs takes something else than one of the two apps, or is not listed" "$faults"
+
+# A workflow, an action or a build file reaches the script through that route alone, so none names it.
+dlc_path_faults() { grep -HnF publish_essential_libs "$@"; }
+build_files=(*.gradle.kts */*.gradle.kts */*/*.gradle.kts build-logic/src/main/kotlin/*.kt*)
+none_of "none of ${#every_workflow[@]} workflows, ${#every_action[@]} action files and ${#build_files[@]} build files names the script of the DLC publish" \
+    "a workflow, an action or a build file reaches the script of the DLC publish past vox" \
+    "$(dlc_path_faults "${every_workflow[@]}" "${every_action[@]}" "${build_files[@]}")"
+finds dlc_path_faults reusable-release "the DLC publish called by its path" publish_essential_libs.sh \
+    -e 's|[.]/scripts/vox release sbom|bash scripts/publish_essential_libs.sh|'
 
 log_blue "── the SBOM names an upstream the job did not check out ────"
 # To the components Gradle resolves, `vox release sbom APP` adds the upstreams the app vendors, each at

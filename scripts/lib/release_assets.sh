@@ -1,6 +1,6 @@
 #!/bin/bash
 # What this repository has released under a tag, and what that release holds. Sourced, after
-# scripts/lib/common.sh, by the published-runtime checks and by scripts/vox.
+# scripts/lib/common.sh, by the published-runtime checks, the DLC publish and scripts/vox.
 
 # vox_release_query TAG
 #
@@ -47,15 +47,20 @@ vox_release_view() {
     return 2
 }
 
-# vox_release_assets TAG
+# vox_release_assets TAG [digests]
 #
 # Prints the asset names of the published release TAG, one a line: none when no such release exists,
 # and none for a draft. A draft satisfies `gh release view` for an authenticated caller, but its
 # assets 404 for the anonymous client every install is — a draft is not published.
 #
+# With `digests` each line is that of sha256sum: the SHA-256 that GitHub has of the asset, or `null` where
+# it has none, two spaces and the name.
+#
 # When the lookup fails it prints the message instead and returns non-zero.
 vox_release_assets() {
-    vox_release_view "$1" assets,isDraft 'select(.isDraft == false) | .assets[].name' || [ $? -eq 1 ]
+    local line=.name
+    [ "${2:-}" != digests ] || line='"\(.digest | ltrimstr("sha256:"))  \(.name)"'
+    vox_release_view "$1" assets,isDraft "select(.isDraft == false) | .assets[] | $line" || [ $? -eq 1 ]
 }
 
 # vox_release_state TAG

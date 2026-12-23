@@ -48,6 +48,8 @@ Usage: ./scripts/vox <flow> [command] [args...]
   release sbom <app>           CycloneDX SBOM, including the vendored native sources
   release publish-libs         Publish whisper .so files as the DLC release
   release publish-llama-libs   Publish libllama.so as the pinned llama-libs release
+  release publish-dlc-libs <commander|vision>
+                               Upload the staged DLC .so files that the app's release lacks
   release readme               Regenerate the README release table
   release fdroid               Regenerate and push F-Droid metadata
   release state <tag>          Print the state of a release: published, draft or none
@@ -140,14 +142,24 @@ case "$FLOW" in
                 #
                 # VOX_DLC picks the mode, the same name the workflow uses:
                 #     VOX_DLC=full ./scripts/vox release package
-                if [ -z "${RELEASE_KEYSTORE_PATH:-}" ] || [ -z "${RELEASE_KEYSTORE_PASSWORD:-}" ]; then
+                # White space alone is no password.
+                [[ "${RELEASE_KEYSTORE_PASSWORD:-}" == *[![:space:]]* ]] || RELEASE_KEYSTORE_PASSWORD=""
+                if [ -z "${RELEASE_KEYSTORE_PATH:-}" ] || [ -z "$RELEASE_KEYSTORE_PASSWORD" ]; then
                     vox_need_key_dir "set RELEASE_KEYSTORE_PATH and RELEASE_KEYSTORE_PASSWORD" || exit 1
                 fi
                 : "${RELEASE_KEYSTORE_PATH:=$VOX_KEY_DIR/voxapps-release.jks}"
-                if [ -z "${RELEASE_KEYSTORE_PASSWORD:-}" ] && [ -f "$VOX_KEY_DIR/keystore_password.txt" ]; then
-                    RELEASE_KEYSTORE_PASSWORD=$(tr -d '[:space:]' < "$VOX_KEY_DIR/keystore_password.txt")
+                # Gradle would start a relative path at the folder of the app.
+                vox_is_absolute "$RELEASE_KEYSTORE_PATH" || RELEASE_KEYSTORE_PATH="$CALLER_DIR/$RELEASE_KEYSTORE_PATH"
+                if [ -z "$RELEASE_KEYSTORE_PASSWORD" ] && [ -f "$VOX_KEY_DIR/keystore_password.txt" ]; then
+                    # The spaces inside the text of the file are part of the password. The line ends and the
+                    # white space around it are not.
+                    RELEASE_KEYSTORE_PASSWORD=$(LC_ALL=C tr -d '\r\n' < "$VOX_KEY_DIR/keystore_password.txt" \
+                        | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
                 fi
                 [ -f "$RELEASE_KEYSTORE_PATH" ] || die "No keystore at $RELEASE_KEYSTORE_PATH — set RELEASE_KEYSTORE_PATH"
+                # Gradle takes an empty password and fails with it only once it signs the APK.
+                [ -n "$RELEASE_KEYSTORE_PASSWORD" ] \
+                    || die "No keystore password: set RELEASE_KEYSTORE_PASSWORD, or put it in $VOX_KEY_DIR/keystore_password.txt"
                 export RELEASE_KEYSTORE_PATH RELEASE_KEYSTORE_PASSWORD
                 exec "$VOX_ROOT/gradlew" -p "$VOX_ROOT" \
                     :vox-commander:assembleRelease -PvoxDlc="${VOX_DLC:-minimal}"
@@ -159,6 +171,7 @@ case "$FLOW" in
                 ;;
             publish-libs) exec bash scripts/publish_whisper_libs.sh "$@" ;;
             publish-llama-libs) exec bash scripts/publish_llama_libs.sh "$@" ;;
+            publish-dlc-libs) exec bash scripts/publish_essential_libs.sh "$@" ;;
             readme)       exec bash scripts/update_release_readme_links.sh "$@" ;;
             fdroid)       exec bash scripts/sync_fdroid_metadata.sh "$@" ;;
             state)
@@ -169,7 +182,7 @@ case "$FLOW" in
                 source scripts/lib/release_assets.sh
                 vox_release_state "$1" || exit 1
                 ;;
-            *) die "release needs a command: package | sbom | publish-libs | publish-llama-libs | readme | fdroid | state" ;;
+            *) die "release needs a command: package | sbom | publish-libs | publish-llama-libs | publish-dlc-libs | readme | fdroid | state" ;;
         esac
         ;;
 
