@@ -29,9 +29,9 @@ class OpenWakeWordEngine(
 
     private var engine: WakeWordEngine? = null
     private var detectionJob: Job? = null
-    /** Read from the caller thread and written from engineScope coroutines. Its siblings in the
-     *  other two wake-word engines are volatile; this one was not, so a stop could go unseen by an
-     *  in-flight detection loop. */
+    /** Volatile because it is written from more than one thread: the service starts and stops the
+     *  engine on the main thread, and a detection stops it from an [engineScope] coroutine, through
+     *  [onWakeWordDetected]. A start that missed that write would return without listening. */
     @Volatile private var isListening = false
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -43,7 +43,7 @@ class OpenWakeWordEngine(
         // Priming window after each start(): OpenWakeWord's mel/embedding feature buffers aren't
         // filled yet, so the first inferences emit spurious high scores. Ignoring detections during
         // this window prevents a self-triggering loop (detect → command → re-arm → instant re-detect).
-        private const val WARMUP_MS = 1000L // Reduced from 1500ms to catch early valid detections
+        private const val WARMUP_MS = 1000L // a longer window would drop early valid detections too
 
         // Music/media playback leaks a broadband AEC residual through far more than TTS's own voice
         // does (platform AEC is speech-band tuned) — require a much higher confidence score before
@@ -67,16 +67,16 @@ class OpenWakeWordEngine(
             engine?.release()
             engine = null
 
-            // modelPath is the model id from the registry (e.g. "alexa_v0.1.onnx")
-            // Resolve the actual path from RemoteModelRegistry
+            // modelPath is a model id (e.g. "alexa_v0.1.onnx"), which the loaded models.json need
+            // not declare, or, for an import, the absolute path of its file. Blank means the
+            // default model.
             val modelId = modelPath.ifBlank { "alexa_v0.1.onnx" }
             val modelName = wakeWord.ifBlank { modelId.removeSuffix(".onnx") }
 
             // Look up the model in the registry
             val registryModel = RemoteModelRegistry.getModels(ENGINE_KEY).find { it.id == modelId }
             val resolvedPath = if (registryModel != null) {
-                // If path is an absolute file path (custom model), use directly
-                // If path is a relative asset path (e.g. "openwakeword/alexa_v0.1.onnx"), use as-is
+                // The declared path, relative to the assets (e.g. "openwakeword/alexa_v0.1.onnx")
                 registryModel.url
             } else {
                 // Fallback: check internal storage for custom model
@@ -91,7 +91,7 @@ class OpenWakeWordEngine(
 
             // Map the user's Wake Word Sensitivity setting to the detection threshold
             // (lower threshold = easier trigger = more sensitive). Applied at model
-            // construction, so a sensitivity change only takes effect on the next initialize().
+            // construction, so a sensitivity change only takes effect on the model's next load.
             val sensitivity = appStateManager.uiState.value.wakeWordSensitivity
             val threshold = WakeWordSensitivity.openWakeWordThreshold(sensitivity)
             Logger.log("Initializing OpenWakeWord with model: $modelId (resolvedPath=$resolvedPath, sensitivity=$sensitivity, threshold=$threshold)", TAG)
@@ -104,10 +104,10 @@ class OpenWakeWordEngine(
                 )
             )
 
-            // Same AEC toggle already wired into the Vosk/Porcupine engines (see
-            // WakeWordEngine.kt:213-214 in this same package) — without it, this engine scored raw,
-            // un-cancelled mic audio (including the device's own speaker output during TTS/music
-            // playback) with no echo cancellation at all, regardless of the user's setting.
+            // Same AEC toggle as the Vosk/Porcupine engines — without it, this engine would score
+            // raw, un-cancelled mic audio (including the device's own speaker output during
+            // TTS/music playback) with no echo cancellation at all, regardless of the user's
+            // setting.
             val aecEnabled = appStateManager.uiState.value.wakeWordAecEnabled
             val audioSource = if (aecEnabled) {
                 android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION
@@ -218,7 +218,7 @@ class OpenWakeWordEngine(
         engine = null
     }
 
-    /** ~10MB of ONNX — reloading it would cost more than releasing it frees. */
+    /** The models are small: reloading them would cost more than releasing them frees. */
     override fun releasesUnderMemoryPressure(): Boolean = false
 
     override fun onUnload() {

@@ -45,10 +45,10 @@ data class SearchDefinitionsSchema(
  *
  * Gson builds these by reflection: with a parameter that has no default, Kotlin generates no no-arg
  * constructor, Gson allocates the object without running any constructor at all, and *every* absent
- * field lands null — including the ones typed as non-null. This class had one such parameter, so a
- * category that omitted `providers` produced a null list behind `List<ProviderDefinition>` and the
- * ingest below walked into it. These schemas are served from a repository, so "the file omits a
- * field" is a thing that happens rather than a thing we control.
+ * field lands null, or false or 0 where it is a primitive, including the ones typed as non-null. A
+ * category that omits `providers` would then carry a null list behind `List<ProviderDefinition>`,
+ * and the ingest in [SearchProviderRegistry] would throw on it. These schemas are served from a
+ * repository, so "the file omits a field" is a thing that happens rather than a thing we control.
  */
 data class CategoryDefinition(
     val category: String = "",
@@ -67,8 +67,8 @@ data class ProviderDefinition(
      *  only arguments (`?q=…`), which is why most of these are queries rather than paths. */
     @SerializedName("probe_url") val probeUrl: String? = null,
     /** How the credential attaches, in the vocabulary every schema shares. The working call carries
-     *  its key inline in [queryTemplate]; this says the same thing in a form the prober can use
-     *  without knowing what a query template is. */
+     *  its key inline in [queryTemplate] or [postBodyTemplate], or in a header for an "openai_chat"
+     *  provider; this says the same thing in a form the prober can use without knowing which. */
     val auth: AuthDeclaration? = null,
     val method: String = "GET",
     val requiresLocation: Boolean = false,
@@ -83,9 +83,9 @@ data class ProviderDefinition(
      *  the OpenAI search provider calls the same service the OpenAI intent engine does, and asking
      *  for the same key twice is asking the user to keep two copies in step. */
     @SerializedName("shared_key_engine") val sharedKeyEngine: String? = null,
-    /** The older spelling: a boolean that could only ever mean OpenAI, since the engine it borrowed
-     *  from was written in the registry rather than declared. Still read, for a copy served from a
-     *  repository that predates the field above. */
+    /** The same said as a boolean, which names no engine and so can only ever mean OpenAI. Read
+     *  when [sharedKeyEngine] is absent, for a copy served from a repository that says it this
+     *  way. */
     val usesSharedApiKey: Boolean = false,
     val queryTemplate: String? = null,
     val postBodyTemplate: String? = null,
@@ -151,9 +151,9 @@ class DynamicSearchProvider(
     /**
      * The credential store, read when a key is needed rather than pushed in when it changes.
      *
-     * Pushing meant every path that rebuilt these providers had to remember to re-apply the keys
-     * afterwards, and the one that forgot left a configured provider looking unconfigured until the
-     * next app start. Reading has no such ordering to get wrong.
+     * With pushing, every path that rebuilds these providers would have to remember to re-apply the
+     * keys afterwards, and one that forgot would leave a configured provider looking unconfigured.
+     * Reading has no such ordering to get wrong.
      */
     private val credentials: () -> Credentials = { Credentials() }
 ) {
@@ -161,7 +161,7 @@ class DynamicSearchProvider(
     private val tag = "SearchProvider_${def.name}"
 
     companion object {
-        /** What the boolean spelling meant, since it named no engine. */
+        /** The engine that `usesSharedApiKey` stands for, since a boolean names none. */
         private const val BORROWED_BY_DEFAULT = "OPENAI"
 
         /** An engine worth borrowing from is one that declares it needs a credential. */
@@ -186,11 +186,11 @@ class DynamicSearchProvider(
     /**
      * Which engine's credential this provider uses, or null when it owns its key.
      *
-     * The named engine has to be one that exists and actually holds a credential. A schema can be
-     * served from a repository, so it can name an engine this build does not have — and the failure
-     * would be silent in the worst way: the screen says where the key comes from, and the field that
-     * would enter it renders nothing, because it renders nothing for an engine that declares no need
-     * for a key. The provider falls back to its own credential instead of pointing at nothing.
+     * The named engine has to be one that exists and declares that it needs a credential. A schema
+     * can be served from a repository, so it can name an engine this build does not have. With that
+     * name taken as it stands, the search screen would point to the engine settings for a key that
+     * no field there takes, and would store one entered beneath the provider as that engine's. The
+     * provider falls back to its own credential instead of pointing at nothing.
      */
     val borrowsFromEngine: String?
         get() = (def.sharedKeyEngine ?: BORROWED_BY_DEFAULT.takeIf { def.usesSharedApiKey })
@@ -207,13 +207,12 @@ class DynamicSearchProvider(
     fun hasApiKey(): Boolean = !apiKey.isNullOrBlank()
 
     /**
-     * What this provider's declaration says about testing it, or null when it says nothing.
+     * What this provider's declaration says about testing it, or null when there is nothing to
+     * probe.
      *
-     * The test used to be a real search with a dummy term — a Bucharest latitude and the word
-     * "test" written into the code — and OpenAI needed an exception on top of it, since a GET
-     * against chat-completions can only ever fail. Both are declarations now: the arguments that
-     * make a cheap answer live beside the endpoint they belong to, and the credential attaches the
-     * way the schema says it does.
+     * No provider needs an exception in code: the arguments that make a cheap answer live beside
+     * the endpoint they belong to, and the credential attaches the way the schema says it does.
+     * OpenAI declares its models list, since a GET against chat-completions can only ever fail.
      */
     fun probeSpec(lang: String = currentLang): ProbeSpec? = ProbeSpec.from(
         id = def.name,
@@ -385,7 +384,7 @@ class DynamicSearchProvider(
         return builder.build()
     }
 
-    // --- HTML parsing (DuckDuckGo) ---
+    // --- HTML and XML parsing ---
 
     private fun parseHtml(html: String): List<SearchResult> {
         val pattern = def.resultPattern ?: return emptyList()
@@ -629,7 +628,7 @@ class DynamicSearchProvider(
             // Check if this placeholder is a transformed field (e.g. weather_code_text → weather_code)
             val sourceField = transformReverse[placeholder] ?: placeholder
             val value = source.get(sourceField) ?: ""
-            // Apply transform if one was defined for this field
+            // The one transform there is: a weather code becomes its text, other values stay raw
             if (transformReverse.containsKey(placeholder) && sourceField == "weather_code") {
                 val codeMap = def.weatherCodeMap
                 val langMap = codeMap?.get(currentLang) ?: codeMap?.get("en")

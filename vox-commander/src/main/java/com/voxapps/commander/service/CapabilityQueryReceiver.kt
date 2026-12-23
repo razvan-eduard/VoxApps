@@ -10,12 +10,13 @@ import com.voxapps.ipc.VoxCapabilityClient
 import com.voxapps.ipc.VoxIpc
 
 /**
- * Exported entry point for [VoxIpc.ACTION_CAPABILITY_QUERY]: any first-party app (e.g. Vision, before
- * deciding whether to attach a scanned photo) can synchronously ask which capabilities Commander's
- * currently-configured engine has. Global engine state, not per-satellite data — kept separate from
- * the [com.voxapps.ipc.VoxSatelliteSchema] fetch on purpose (see the collapsed voice-command plan).
- * Cheap and purely local (a settings read + a set lookup), so unlike [LlmHookReceiver] this answers
- * synchronously within the ordered-broadcast window rather than deferring to a WorkManager job.
+ * Exported entry point for [VoxIpc.ACTION_CAPABILITY_QUERY]: any first-party app (e.g. Expenses,
+ * before deciding whether to attach a scanned photo) can synchronously ask which capabilities
+ * Commander's currently-configured engine has. Global engine state, not per-satellite data — kept
+ * separate from the [com.voxapps.ipc.VoxSatelliteSchema] fetch on purpose.
+ * Cheap and purely local (a settings read + lookups in the loaded registry), so unlike
+ * [LlmHookReceiver] this answers synchronously within the ordered-broadcast window rather than
+ * deferring to a WorkManager job.
  */
 class CapabilityQueryReceiver : BroadcastReceiver() {
 

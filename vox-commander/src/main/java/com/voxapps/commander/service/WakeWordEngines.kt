@@ -9,13 +9,12 @@ import com.voxapps.logging.Logger
  * The one place in the app where a wake-word engine key is connected to a class.
  *
  * The counterpart of [com.voxapps.commander.domain.engine.SttEngines] and
- * [com.voxapps.commander.domain.engine.TtsEngines], and the last domain to get one. Wake word chose
- * its engine with an `if/else if` chain inside the service, so a fourth engine meant editing a
- * branch in the middle of a foreground service's startup rather than adding a line to a table.
+ * [com.voxapps.commander.domain.engine.TtsEngines]: the class of a new engine is named by a line in
+ * this table rather than by a branch in the middle of a foreground service's startup.
  *
- * Each branch also tested two spellings of its key — `"wake_porcupine" || "porcupine"` — a third
- * copy of an alias table that `SettingsRepositoryImpl.normalizeEngineKey` already applies to every
- * read. The legacy spelling cannot reach this far, so the map is keyed by the current key alone.
+ * `SettingsRepositoryImpl.normalizeEngineKey` turns a legacy spelling such as `"porcupine"` into
+ * the current key on every read. The legacy spelling cannot reach this far, so the map is keyed by
+ * the current key alone.
  *
  * Keyed by the `models.json` engine key itself, as the other two are: JSON selects among the
  * implementations compiled in, it cannot introduce one.
@@ -45,7 +44,7 @@ object WakeWordEngines {
     /**
      * Builds the engine for [engineKey], or null when this build has no implementation for it — an
      * engine a schema describes but this app cannot run. Null rather than quietly substituting a
-     * default: the caller decides, and says so in the log.
+     * default: the log names the key, and the caller decides.
      */
     fun create(
         engineKey: String,

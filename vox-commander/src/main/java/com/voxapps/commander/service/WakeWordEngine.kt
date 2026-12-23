@@ -490,7 +490,6 @@ class WakeWordEngine(
             Logger.log("Error stopping AudioRecord: ${e.message}", TAG)
         } finally {
             audioRecord = null
-            // Keep audio focus — only abandon on stopService to avoid media resuming
         }
     }
 

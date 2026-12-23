@@ -40,12 +40,11 @@ class FallbackCleanupTest {
         // viewModelScope dispatches through Dispatchers.Main.immediate by default — without pinning
         // it to a test dispatcher here, clearDefaultOfflineFallback()'s launch{} races against
         // coVerify() below, riding on whatever Dispatchers.Main happens to be left as by other test
-        // classes in the same JVM fork (flaky in the full suite, invisible in isolation).
-        // deleteUnusedModels() launches on an *explicit* Dispatchers.IO instead, which setMain()
-        // never touches — that coroutine runs on a real background thread outside runTest's
-        // awareness, so coVerify() can race it too (passes locally, flaky under CI's contention).
-        // ModelManagementViewModel takes an injectable ioDispatcher for exactly this reason; pin it
-        // to the same unconfined test dispatcher below.
+        // classes in the same JVM fork.
+        // deleteUnusedModels() launches on the view model's ioDispatcher instead, which setMain()
+        // never touches — by default that is Dispatchers.IO, a real background thread outside
+        // runTest's awareness, so coVerify() can race it too. Pin it to an unconfined test
+        // dispatcher as well, below.
         Dispatchers.setMain(UnconfinedTestDispatcher())
 
         context = mockk(relaxed = true)

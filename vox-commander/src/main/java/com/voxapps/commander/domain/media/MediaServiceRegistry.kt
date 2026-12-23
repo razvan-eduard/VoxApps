@@ -9,11 +9,10 @@ import com.voxapps.services.ProbeSpec
 /**
  * The backends that can answer "play this video", declared rather than compiled.
  *
- * This was the last family still written in Kotlin: a list of four Piped instances, a list of
- * fifty-odd region codes, and the choice between Piped and NewPipe as a pair of literals in the
- * settings screen. The instance list is the one that matters — public Piped instances go down and
- * get replaced regularly, and a hardcoded list means the fix is an app release, which is exactly
- * the situation the remote schema mechanism exists for.
+ * `media_services.json` holds the Piped instances, the region codes and which backend is the
+ * default. The instance list is the one that matters — public Piped instances go down and get
+ * replaced regularly, and a hardcoded list would make each fix an app release, which is exactly the
+ * situation the remote schema mechanism exists for.
  *
  * NewPipe stays compiled, and says so: it is a library parsing YouTube on device, with no endpoint
  * to declare and nothing a schema could usefully say about it beyond that it exists.

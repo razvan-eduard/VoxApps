@@ -38,9 +38,10 @@ class SearchProviderRegistryTest {
         )
 
     /**
-     * The one that used to throw. Gson skips the constructor for a class with a parameter that has
-     * no default, so an omitted `providers` arrived as null behind `List<ProviderDefinition>` and
-     * the ingest walked straight into it — taking every other category with it.
+     * An omitted `providers` is an empty list, because every field of [CategoryDefinition] has a
+     * default. For a class with a parameter that has none, Gson skips the constructor: the list
+     * would arrive as null behind `List<ProviderDefinition>`, and the ingest would throw on it —
+     * taking every other category with it.
      */
     @Test
     fun `a category that declares no providers does not take the rest down`() {

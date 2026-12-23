@@ -69,9 +69,10 @@ class DynamicSearchProviderTest {
 
     /**
      * The point of the guard. A schema served from a repository can name an engine this build does
-     * not have, and the screen would then say where the key comes from while the field that enters
-     * it renders nothing — that field draws nothing for an engine which declares no need for a key.
-     * Falling back to the provider's own credential leaves it configurable.
+     * not have. With that name taken as it stands, the search screen would point to the engine
+     * settings for a key that no field there takes, and would store one entered beneath the
+     * provider as that engine's. Falling back to the provider's own credential keeps the key the
+     * provider's.
      */
     @Test
     fun `an engine this build does not have is not borrowed from`() {
@@ -90,7 +91,7 @@ class DynamicSearchProviderTest {
         assertNull(provider.borrowsFromEngine)
     }
 
-    /** The older spelling could only ever mean OpenAI, and still does. */
+    /** The boolean spelling names no engine, so it stands for OpenAI. */
     @Test
     fun `the boolean spelling still borrows OpenAI's credential`() {
         val provider = provider(definition(usesSharedApiKey = true))

@@ -31,8 +31,8 @@ class TutorialManager(private val context: Context) {
     fun load(langCode: String) {
         try {
             val type = object : TypeToken<Map<String, JsonObject>>() {}.type
-            // `use`, not close() after fromJson — malformed JSON threw straight past close() and
-            // leaked the reader (see LanguageManager for the same fix).
+            // `use`, not close() after fromJson — malformed JSON makes fromJson throw, which would
+            // skip the close() and leak the reader.
             tutorialData = context.assets.open("tutorial_steps.json").use { inputStream ->
                 java.io.InputStreamReader(inputStream).use { reader ->
                     gson.fromJson(reader, type)
@@ -42,7 +42,7 @@ class TutorialManager(private val context: Context) {
             Logger.log("Tutorial load failed: ${e.message}", "TutorialManager")
             // Note: unlike LanguageManager, every language lives in this one file, so retrying as
             // "en" re-reads the exact same asset and fails identically — it only costs one extra
-            // attempt, and is kept solely so behavior doesn't change alongside the leak fix.
+            // attempt.
             if (langCode != "en") load("en")
         }
     }

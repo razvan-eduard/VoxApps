@@ -5,13 +5,9 @@ import java.io.File
 /**
  * A model the user imported, listed beside the ones the schema declares.
  *
- * An import used to be invisible here and unconditional everywhere else: it was not in any model
- * list, so the dropdown could not show it and its delete could not reach it, while the loader
- * preferred it over whatever the dropdown *did* show. Picking a downloaded model marked that model
- * as chosen and kept running the imported file.
- *
  * As a row it carries the same weight as a downloaded one — selected the same way, removed by the
- * same trash icon, and loaded because it is selected rather than because it exists.
+ * same trash icon, and never loaded merely because it exists: it would run while the list marks
+ * another model as chosen.
  *
  * [isBuiltIn] is false deliberately. The grouped picker hides both icons for a built-in model, and
  * this one wants no download arrow (there is nothing to fetch) but does want a delete.
@@ -60,13 +56,14 @@ data class ImportedModel(
 }
 
 /**
- * The id an imported model is stored and selected under — and, since multi-import, the key its
- * path is stored under in `CUSTOM_MODEL_PATHS_JSON`, so the two can never disagree.
+ * The id an imported model is listed and selected under. A slugged id is also the key of its path
+ * in `CUSTOM_MODEL_PATHS_JSON`, so the two can never disagree; the path of a legacy one is stored
+ * there under the engine key, followed by the language where the engine keeps one per language.
  *
- * Two generations share the grammar, told apart by segment count after the prefix:
- *  - legacy (one slot per engine): `custom:engine` / `custom:engine:lang` — still parsed, still
- *    selectable until the one-shot migration rewrites it;
- *  - slugged: `custom:engine:<lang-or-empty>:slug` — always four segments, so an empty language
+ * Two forms share the grammar, told apart by segment count after the prefix:
+ *  - legacy (one slot per engine): `custom:engine` / `custom:engine:lang` — parsed and selectable
+ *    until the one-shot migration rewrites it;
+ *  - slugged: `custom:engine:<lang-or-empty>:slug` — always three segments, so an empty language
  *    keeps its position and a slug can never be misread as a language. Slugs are sanitized to
  *    [a-z0-9._-], which also keeps ':' out of them.
  */

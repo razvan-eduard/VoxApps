@@ -44,16 +44,15 @@ private class ServiceAuthState {
 
 /**
  * Generic OAuth2 Authorization-Code(+PKCE) client manager, parameterized per service instead of
- * hardcoded to one provider. Generalized from the original Spotify-only `SpotifyPkceManager` —
- * none of the verifier/challenge generation, Custom Tabs launch, redirect handling, token
- * exchange, or refresh logic was ever actually Spotify-specific.
+ * hardcoded to one provider: none of the verifier/challenge generation, Custom Tabs launch,
+ * redirect handling, token exchange, or refresh logic is provider-specific.
  *
  * Every auth flow's `state` query parameter carries `<serviceId>:<nonce>` regardless of which
  * redirect URI catches it (a service's own dedicated host, e.g. Spotify's
  * `voxcommander://spotify/callback`, or the shared `SHARED_REDIRECT_URI` new services can use
  * with zero manifest changes). [handleRedirect] resolves the target service from `state` first —
  * this is what lets one manifest entry serve every future OAuth-based service, and the nonce
- * doubles as `state`'s standard CSRF protection.
+ * doubles as `state`'s CSRF check: a redirect that carries another nonce is ignored.
  */
 object OAuth2Manager {
 
