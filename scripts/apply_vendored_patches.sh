@@ -7,7 +7,8 @@ set -uo pipefail
 # Usage: apply_vendored_patches.sh <module> [--rejects <dir>]
 #
 # Every patch under the fork's patches/ is merged in, in name order, by vox_patch_apply_3way, which
-# stages the files of the patch. The merge bases come from vox_patch_merge_bases.
+# stages the files of the patch. The merge bases come from vox_patch_merge_bases. What the user has set for
+# git has no say in an outcome, so it is the one that the version check gives.
 #
 # The report goes to stdout: a line for each patch with its outcome, and below one that is not clean its
 # files and its reject output. The files are those with conflict markers in them, or all that the patch
@@ -73,7 +74,7 @@ trap 'rm -rf "$SCRATCH"' EXIT
 REJECTED=()
 for PATCH in "${PATCHES[@]}"; do
     NAME=$(basename "$PATCH")
-    case "$(vox_patch_apply_3way "$PATCH" 2> "$SCRATCH/said")" in
+    case "$(vox_without_settings vox_patch_apply_3way "$PATCH" 2> "$SCRATCH/said")" in
         clean)
             echo "✅ $NAME: clean"
             continue ;;

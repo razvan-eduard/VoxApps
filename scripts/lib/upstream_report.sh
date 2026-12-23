@@ -46,12 +46,22 @@ vox_tag_commit() {
     awk -v ref="refs/tags/$2" '$2 == ref || $2 == ref "^{}" { sha = $1 } END { print sha }' <<< "$1"
 }
 
+# vox_newest_tag TAGS [COMMIT]
+#
+# Prints the newest tag that TAGS, a listing as above, has, or the newest of those that point at COMMIT.
+# Prints nothing when there is none.
+vox_newest_tag() {
+    awk -v all="$(($# == 1))" -v commit="${2:-}" 'all || $1 == commit { print $2 }' <<< "$1" \
+        | sed 's#refs/tags/##; s#\^{}##' | sort -V | tail -1
+}
+
 # vox_pin_update URL PIN RELEASE TAGS
 #
 # Says whether the newest release of the upstream at URL is an update for a submodule pinned to the
 # commit PIN: prints `false` for a pin at the release or past it, and `true` for any other. RELEASE is
-# the release's commit and TAGS the release tags' part of `git ls-remote --tags`. A pin is past the
-# release when its history holds RELEASE, so one on a line of its own that lacks it is an update.
+# the release's commit and TAGS the release tags' part of `git ls-remote --tags`, empty for an upstream
+# that is followed by its commits. A pin is past the release when its history holds RELEASE, so one on a
+# line of its own that lacks it is an update.
 #
 # A pin that TAGS lists is an older release. Any other is looked up in the history of the two
 # commits, which is fetched without a tree or a file into a bare repository that lasts for this call:
@@ -76,7 +86,7 @@ vox_pin_update() {
         unset GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
         history=$(mktemp -d "${TMPDIR:-/tmp}/vox-history.XXXXXX") || exit 1
         trap 'rm -rf "$history"' EXIT
-        git --git-dir="$history" init -q --bare || exit 1
+        git --git-dir="$history" init -q --bare --object-format=sha1 || exit 1
         git --git-dir="$history" fetch -q --filter=tree:0 --no-tags --no-auto-gc \
             "$url" "$pin" "$release" || exit 1
         git --git-dir="$history" merge-base --is-ancestor "$release" "$pin"

@@ -35,10 +35,9 @@ if [ -z "$TAGS" ]; then
 fi
 
 # Which tag is our pin? (empty when pinned to a commit that is not a release tag)
-CURRENT_TAG=$(echo "$TAGS" | awk -v sha="$CURRENT_SHA" '$1 == sha {print $2}' \
-    | sed 's#refs/tags/##; s#\^{}##' | sort -V | tail -1)
+CURRENT_TAG=$(vox_newest_tag "$TAGS" "$CURRENT_SHA")
 
-LATEST_TAG=$(echo "$TAGS" | sed 's#.*refs/tags/##; s#\^{}##' | sort -V | tail -1)
+LATEST_TAG=$(vox_newest_tag "$TAGS")
 LATEST_SHA=$(vox_tag_commit "$TAGS" "$LATEST_TAG")
 
 HAS_UPDATE=$(vox_pin_update "$UPSTREAM_URL" "$CURRENT_SHA" "$LATEST_SHA" "$TAGS") || HAS_UPDATE=unknown

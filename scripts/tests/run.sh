@@ -1364,8 +1364,7 @@ fi
 log_blue "── the syncs and releases check out what they build ────────"
 # A sync or a release inits the submodules its own job reads, each once, and no other: the clone of a
 # repository the job does not build can fail the run, and a recursive fetch goes on into the
-# submodules of a submodule. The order is checked in the syncs, for two steps that read a submodule:
-# the checkout of its newest tag and the openWakeWord version check.
+# submodules of a submodule. The order is checked in the syncs that check out a submodule's newest tag.
 #
 # `run_block FILE N` prints the script of the N-th `run: |` of a workflow, without its comments.
 #
@@ -1375,12 +1374,10 @@ log_blue "── the syncs and releases check out what they build ────�
 # other words, as in `until timeout 9 git ...`. It reads the `submodules:` input of the checkout action
 # on a line of its own or inside `with: { ... }`. DIR is a path from the repository root:
 #     recursive           a fetch that goes into nested submodules, by the checkout action or by git
-#     init DIR [shallow]  an init of the submodule at DIR, by `submodule init` or an --init, or a clone
-#                         into DIR, `shallow` when that call has a --depth, which leaves out the tags;
-#                         the DIR `*` is every submodule
+#     init DIR            an init of the submodule at DIR, by `submodule init` or an --init, or a clone
+#                         into DIR; the DIR `*` is every submodule
 #     tags DIR            a fetch of the tags of the repository at DIR
 #     newest DIR          a checkout there of the newest upstream tag
-#     check NAME          a run of `vox check NAME`
 run_block() {
     uncommented "$1" | awk -v want="$2" '
         n == want && /[^ ]/ { match($0, /[^ ]/); if (RSTART <= base) exit; print }
@@ -1392,7 +1389,7 @@ submodule_calls() {
             if (path == "$GITHUB_WORKSPACE") return ""
             return dir == "" ? path : dir "/" path
         }
-        function call(text,    w, n, i, k, dir, verb, args, init, shallow) {
+        function call(text,    w, n, i, k, dir, verb, args, init) {
             gsub(/["\047)]/, "", text)
             n = split(text, w, " ")
             if (w[1] == "cd") {
@@ -1400,8 +1397,7 @@ submodule_calls() {
                 last = cwd
                 cwd = dir
             }
-            for (i = 1; i <= n && w[i] !~ /(^|[(])git$/; i++)
-                if (w[i] ~ /vox$/ && w[i + 1] == "check") print "check " w[i + 2]
+            for (i = 1; i <= n && w[i] !~ /(^|[(])git$/; i++);
             dir = cwd
             for (i++; w[i] ~ /^-/; i++) {
                 if (w[i] == "-C") dir = under(dir, w[++i])
@@ -1414,13 +1410,12 @@ submodule_calls() {
                 if (w[i] ~ /^--recurs/) print "recursive"
                 else if (w[i] == "--init") init = 1
                 else if (w[i] == "--tags") print "tags " dir
-                else if (w[i] ~ /^--depth/) shallow = " shallow"
                 else if (w[i] !~ /^(-|[0-9]+$)/) args[++k] = w[i]
             }
             if (verb == "checkout" && args[k] ~ /LATEST_TAG/) print "newest " dir
-            if (verb == "clone") print "init " under(dir, args[k]) shallow
-            if (init && !k) print "init *" shallow
-            if (init) for (i = 1; i <= k; i++) print "init " under(dir, args[i]) shallow
+            if (verb == "clone") print "init " under(dir, args[k])
+            if (init && !k) print "init *"
+            if (init) for (i = 1; i <= k; i++) print "init " under(dir, args[i])
         }
         /^jobs:/ { jobs = 1 }
         jobs && /^  [^ ]/ { print "job " substr($1, 1, length($1) - 1) }
@@ -1444,14 +1439,13 @@ submodule_calls() {
 # `workflow_inits NAME` prints the submodules a workflow has to init, a line `JOB SUBMODULE...` for each
 # job that has any, sorted, and fails for a workflow that has no entry here: those the job reads, less
 # llama.cpp in the Commander release, which leaves the init of it to check_llama.sh. The whisper and
-# llama syncs assemble Commander, which compiles both engines. The openWakeWord sync reads its submodule
-# in two jobs, the version check and the build. An SBOM names upstreams its job does not read: it takes
-# their commits from the tree.
+# llama syncs assemble Commander, which compiles both engines. An SBOM names upstreams its job does not
+# read: it takes their commits from the tree.
 workflow_inits() {
     local cpp=vox-commander/src/main/cpp
     case "$1" in
         sync-whisper|sync-llama) echo "build vendor/OpenCL-Headers $cpp/llama.cpp $cpp/whisper.cpp" ;;
-        sync-openwakeword) printf '%s vendor/openwakeword-android-kt\n' build versions ;;
+        sync-openwakeword) echo "build vendor/openwakeword-android-kt" ;;
         sync-opencv) echo "build vendor/opencv" ;;
         sync-ppocr-sdk) echo "build vendor/opencv vendor/paddleocr-upstream" ;;
         sync-vosk|sync-newpipe-extractor) echo "" ;;
@@ -1491,21 +1485,14 @@ init_faults() {
     done
 }
 # The newest tag of a submodule is there to check out once the submodule is inited and its tags are
-# fetched, in the same job. The openWakeWord version check names the submodule's checkout by its tag, so
-# it needs the tags of a full init, or a fetch of them after a shallow one. The whisper, llama and OpenCV
-# checks read the gitlink alone.
+# fetched, in the same job.
 order_faults() {
     local wf
     for wf in "$@"; do
         submodule_calls "$wf" | awk -v name="$(basename "$wf" .yml)" '
-            BEGIN { oww = "vendor/openwakeword-android-kt" }
-            function has(set, dir) { return (dir in set) || ("*" in set) }
-            $1 == "job" { split("", init); split("", full); split("", tagged) }
-            $1 == "init" { init[$2]; if ($3 != "shallow") full[$2] }
-            $1 == "tags" && has(init, $2) { tagged[$2] }
-            $1 == "check" && $2 == "openwakeword" && !has(full, oww) && !(oww in tagged) {
-                print name " runs the " $2 " check before the submodule it reads has its tags"
-            }
+            $1 == "job" { split("", init); split("", tagged) }
+            $1 == "init" { init[$2] }
+            $1 == "tags" && ($2 in init || "*" in init) { tagged[$2] }
             $1 == "newest" { bumps++ }
             $1 == "newest" && !($2 in tagged) {
                 print name " checks out the newest tag of " $2 " without fetching its tags first"
@@ -1767,17 +1754,13 @@ for name in whisper llama; do
         "newest tag of vox-commander/src/main/cpp/$name.cpp without fetching" \
         -e 's/git fetch --tags/# &/'
 done
-finds order_faults sync-openwakeword "a version check ahead of the init it needs" "check before the submodule" \
-    -e 's/run: git submodule .*/run: planted/' \
-    -e 's|run: \./scripts/vox check .*|run: git submodule update --init vendor/openwakeword-android-kt|' \
-    -e 's|run: planted|run: ./scripts/vox check openwakeword --report|'
-finds order_faults sync-openwakeword "a version check after a shallow init" "check before the submodule" \
-    -e 's/submodule update --init/submodule update --init --depth 1/'
 # What one job inits, or the pin it reads, is not there in the next.
 finds init_faults sync-openwakeword "an init in the job of the version check alone" "job build, inits: nothing " \
-    -e '/^  build:/,$ s/run: git submodule/# &/'
+    -e 's/run: git submodule/# &/' \
+    -e 's|run: \./scripts/vox check .*|run: git submodule update --init vendor/openwakeword-android-kt|'
 finds order_faults sync-openwakeword "a newest tag of a submodule that only an earlier job inits" \
-    "newest tag of vendor/openwakeword-android-kt without fetching" -e '/^  build:/,$ s/run: git submodule/# &/'
+    "newest tag of vendor/openwakeword-android-kt without fetching" -e 's/run: git submodule/# &/' \
+    -e 's|run: \./scripts/vox check .*|run: git submodule update --init vendor/openwakeword-android-kt|'
 finds licence_faults sync-ppocr-sdk "the licence input under its old name" "names accept-android-licenses" \
     -e 's/accept-android-sdk-licenses/accept-android-licenses/'
 finds licence_faults sync-opencv "a commented-out licence input" "does not pass accept-android-sdk-licenses" \
@@ -2455,6 +2438,7 @@ forks_fixture() (
     git init -q repo
     mkdir -p repo/scripts/lib
     cp "$VOX_ROOT/scripts/vox" "$VOX_ROOT"/scripts/*patch*.sh repo/scripts/
+    cp "$VOX_ROOT"/scripts/check_{upstream,openwakeword_version,ppocr_sdk_version}.sh repo/scripts/
     cp "$VOX_ROOT"/scripts/lib/*.sh repo/scripts/lib/
     cp "$VOX_ROOT/.gitmodules" repo/
     cp "$VOX_ROOT"/scripts/{revendor_fork,run_sync_build,check_whisper,check_whisper_version,check_llama}.sh repo/scripts/
@@ -2830,7 +2814,7 @@ EOF
     route() { out=$(with_forks "$FORKS/tree/scripts/vox" patches apply "$@" 2> "$FORKS/err"); rc=$?; }
     verdicts() {
         sed -nE -e 's/^.* ([0-9]{4}-[a-z]+\.patch: [a-z]+).*/\1/p' \
-            -e "s|^   ($WAKEWORD/[a-z]+)$|\1|p" <<< "$out" | paste -s -d ' ' -
+            -e "s~^   (($WAKEWORD|$PPOCR)/[a-z]+)$~\1~p" <<< "$out" | paste -s -d ' ' -
     }
     state() {
         (cd "$FORKS/tree" && git status --porcelain --ignored --untracked-files=all && git ls-files -s && git diff) | cksum
@@ -2937,22 +2921,24 @@ EOF
 
     # The submodule stands at a commit of its own, which has a file under the name of one that our patch adds,
     # six under the name Six, and a submodule in a folder of the source. Beside the files of that commit lie
-    # an edit and a new file, and git archive would leave out all of them. The source is then staged as the
-    # commit has it, less the submodule, and nothing else lies there. The second run is for the version of the
-    # pin: the file that our patch adds is none that upstream has removed, and the one that it leaves out none
-    # that upstream has added.
+    # an edit, a new file and attributes that ask for other line ends, as the settings of the user do, and git
+    # archive would leave out all of them. The source is then staged as the commit has it, a carriage return
+    # included, less the submodule, and nothing else lies there. The second run is for the version of the pin:
+    # the file that our patch adds is none that upstream has removed, and the one that it leaves out none that
+    # upstream has added.
     tree repo
     upstream=$FORKS/tree/$submodule
     git -C "$upstream" checkout -q v1.1.0
-    echo THEIRS > "$upstream/${WAKEWORD#core/}/added"
+    printf 'THEIRS\r\n' > "$upstream/${WAKEWORD#core/}/added"
     git -C "$upstream" add .
     git -C "$upstream" mv "${WAKEWORD#core/}/six" "${WAKEWORD#core/}/Six"
     git -C "$upstream" update-index --add --cacheinfo "160000,$(git -C "$upstream" rev-parse HEAD),wakeword/src/main/cpp/engine"
     git -C "$upstream" -c user.email=t@t -c user.name=t commit -qm planted
     echo OTHER | tee "$upstream/${WAKEWORD#core/}/one" > "$upstream/${WAKEWORD#core/}/other"
+    echo '* eol=crlf' > "$upstream/.gitattributes"
     echo '* export-ignore' > "$(git -C "$upstream" rev-parse --absolute-git-dir)/info/attributes"
     touch "$FORKS/tree/$WAKEWORD/.DS_Store"
-    revendor wakeword --section "$FORKS/section.md"
+    GIT_CONFIG_PARAMETERS="'core.autocrlf'='true'" revendor wakeword --section "$FORKS/section.md"
     main=core/wakeword/src/main
     seen="exit $rc, $(grep '^[!+-] ' <<< "$out" | paste -s -d ' ' -), unstaged: $(git -C "$FORKS/tree" \
         status --porcelain --ignored "$main" | grep -v '^[ADMR]  '), "
@@ -2984,16 +2970,38 @@ EOF
             "after a collision: $collided; after a clean run: exit $rc, $(cd "$FORKS/rejects" && echo *)"
     fi
 
+    # The re-vendor and the apply for the same version, by a user who has git write other line ends, refuse a
+    # space at the end of a line, which 0001-one adds here, and keep both sides of a collision. One setting has
+    # to count: it lets git work in a checkout that belongs to somebody else.
+    tree repo
+    git -C "$FORKS/tree/$submodule" checkout -q v1.2.0
+    sed 's/^+OURS$/& /' "$FORKS/repo/core/wakeword/patches/0001-one.patch" \
+        > "$FORKS/tree/core/wakeword/patches/0001-one.patch"
+    echo '* merge=union' > "$FORKS/union"
+    printf '%s\n' '[safe]' 'directory = *' '[apply]' 'whitespace = error' '[core]' 'autocrlf = true' \
+        "attributesFile = $FORKS/union" > "$FORKS/settings"
+    seen=""
+    for step in revendor apply; do
+        out=$(GIT_TEST_ASSUME_DIFFERENT_OWNER=1 with_forks env GIT_CONFIG_GLOBAL="$FORKS/settings" \
+            "$FORKS/tree/scripts/vox" patches "$step" wakeword 2>&1); rc=$?
+        seen="$seen$step: exit $rc, $(verdicts) "
+    done
+    if [ "$seen" = "revendor: exit 0,  apply: exit 3, ${collided##*, } " ]; then
+        ok "the settings of the user change no outcome of vox patches apply after a re-vendor"
+    else
+        bad "a setting of the user changes an outcome of vox patches apply, or ends the re-vendor" "$seen"
+    fi
+
     # A merge base is read out of the commit that HEAD pins, or else out of the one that was pinned when
     # the patch, and not another one, was committed last. The one of the two that has it is on no branch
     # here, so the submodule lacks it. It is fetched, once: into a whole clone with the history behind
-    # it, into a shallow one without. The pin of the index is neither: a re-vendor by hand can have
-    # staged the new version.
+    # it, into a shallow one without, though git gets it by itself in one that has no blobs. The pin of the
+    # index is neither: a re-vendor by hand can have staged the new version.
     aside=$(git -C "$FORKS/upstream" -c user.email=t@t -c user.name=t \
         commit-tree -m aside -p v1.0.0 "v1.0.0^{tree}")
     bumped=$(git -C "$FORKS/upstream" rev-parse v1.1.0)
     fetched=""
-    for clone in "whole 2" "shallow 1"; do
+    for clone in "whole 2" "shallow 1" "blobless 1"; do
         tree v1.1.0
         if [ "${clone% *}" = whole ]; then
             pins "$bumped" "$bumped" "$aside"
@@ -3001,8 +3009,12 @@ EOF
         else
             pins "$aside" "$bumped"
             rm -rf "$FORKS/tree/$submodule"
-            with_forks git clone -q --depth 1 --branch v1.1.0 \
+            filter=""
+            [ "${clone% *}" = shallow ] || filter=--filter=blob:none
+            with_forks git clone -q --depth 1 ${filter:+"$filter"} --branch v1.1.0 \
                 https://github.com/Re-MENTIA/openwakeword-android-kt.git "$FORKS/tree/$submodule" 2> /dev/null
+            # A git that does not know the variable has the commit now.
+            ! GIT_NO_LAZY_FETCH=1 with_forks git -C "$FORKS/tree/$submodule" cat-file -e "$aside" 2> /dev/null || continue
         fi
         rm -f "$FORKS/trace"
         GIT_TRACE="$FORKS/trace" route wakeword
@@ -3031,11 +3043,12 @@ EOF
     # $FORKS/changed each fork has a line more in its files one, two, four and five, which puts each patch
     # out of date, and $FORKS/fresh is what a regen makes of that.
     #
-    # `fork_run ARGUMENT...` runs `vox patches` in $FORKS/tree, with its output in out and its status in rc.
-    # The locale is one where a-z can take in capitals and letters with accents. The folders that mktemp
-    # makes are in $FORKS/tmp, which is a repository. $at interferes, as PATTERN|NUMBER|ACTION: of the calls
-    # of git, cp, find and mktemp that PATTERN matches, the one of that number fails, or kills the run, or
-    # interrupts it. A copy that fails or kills has written a part of the file, and a `late` call fails when
+    # `fork_run ARGUMENT...` runs `vox patches` in $FORKS/tree, and `tree_run ARGUMENT...` any route of vox,
+    # with its output in out and its status in rc.
+    # The locale is one where a-z can take in capitals and letters with accents. What mktemp makes is in
+    # $FORKS/tmp, which is a repository. $at interferes, as PATTERN|NUMBER|ACTION: of the calls of git, cp,
+    # find and mktemp that PATTERN matches, the one of that number fails, or kills the run, or interrupts or
+    # terminates it. A copy that fails or kills has written a part of the file, and a `late` call fails when
     # it has done its work. A signal goes to the whole process group, as a terminal sends it, and such a run
     # has a session of its own, so it ends nothing else.
     # `seen` sums up what a run has left: its status, and each patch of the fork in $folder, `was` for one as
@@ -3049,6 +3062,7 @@ EOF
 PATH=${PATH#*:}
 name=${0##*/}
 [ "$name $1" != "mktemp -d" ] || made=$(mktemp -d "$STUB_DIR/tmp/XXXXXX")
+[ "$name $#" != "mktemp 0" ] || made=$(mktemp "$STUB_DIR/tmp/XXXXXX")
 IFS='|' read -r pattern number action <<< "$STUB_AT"
 if [[ "$name $*" == $pattern ]]; then
     echo >> "$STUB_DIR/calls"
@@ -3059,6 +3073,7 @@ if [[ "$name $*" == $pattern ]]; then
             late) "$name" "$@"; exit 1 ;;
             kill) kill -s KILL 0 ;;
             interrupt) kill -s INT 0; [ "$name" != git ] || sleep 5 ;;
+            terminate) kill -s TERM 0 ;;
         esac
     fi
 fi
@@ -3072,16 +3087,17 @@ EOF
     folder=core/wakeword
     settings=()
     sources() { (cd "$FORKS/tree" && find core/wakeword/src vendor/ppocr-sdk/src -type f -exec cksum {} + | sort); }
-    fork_run() {
+    fork_run() { tree_run patches "$@"; }
+    tree_run() {
         local run=(bash)
         case "$at" in
-            *"|interrupt" | *"|kill")
+            *"|interrupt" | *"|terminate" | *"|kill")
                 run=(python3 -c 'import os, sys; os.setsid(); os.execvp("bash", ["bash"] + sys.argv[1:])') ;;
         esac
         before=$(sources)
         rm -rf "$FORKS/calls" "$FORKS"/tmp/*
         out=$({ LC_ALL=en_US.UTF-8 PATH="$FORKS/bin:$PATH" STUB_DIR=$FORKS STUB_AT=$at with_forks \
-            ${settings[@]+"${settings[@]}"} "${run[@]}" "$FORKS/tree/scripts/vox" patches "$@"; } 2>&1); rc=$?
+            ${settings[@]+"${settings[@]}"} "${run[@]}" "$FORKS/tree/scripts/vox" "$@"; } 2>&1); rc=$?
     }
     seen() {
         local file name
@@ -3390,6 +3406,218 @@ Upstream that would be vendor/openwakeword-android-kt/wakeword/build.gradle.kts.
     done
     none_of "without the upstream, verify, regen and apply say how to check it out, as CI does" \
         "without the upstream, verify, regen or apply does not say how to check it out" "$faults"
+
+    log_blue "── the version checks try the patches of a fork ────────────"
+    # On $FORKS/tree, a copy of repo in which the upstream of each fork is a whole clone. The one of
+    # openWakeWord stands at a commit of its own, without the source, and fetches every tag unless it is told
+    # not to. `release VERSION TREE` puts a commit with the files of TREE upstream, which neither clone has.
+    # openWakeWord finds it by its tag, and PP-OCR, which goes by the newest commit, from the API of GitHub,
+    # for which a stub curl answers. `checked WHAT VERDICTS` runs both checks and adds to faults what they say
+    # otherwise of the patches, or change.
+    #
+    # v2.0.0 has the files of v1.2.0, and v2.1.0 those of v1.1.0 and one more, which a checkout writes with
+    # other line ends. Upstream marks them all as text, and to be left out by git archive.
+    cat > "$FORKS/bin/curl" << 'EOF'
+#!/bin/bash
+echo "\"sha\": \"$STUB_NEWEST\""
+EOF
+    chmod +x "$FORKS/bin/curl"
+    release() {
+        newest=$(git -C "$FORKS/upstream" -c user.email=t@t -c user.name=t commit-tree -m "$1" -p v1.0.0 "$2")
+        git -C "$FORKS/upstream" tag --no-sign "$1" "$newest"
+        settings=(env GH_TOKEN=none STUB_NEWEST="$newest")
+    }
+    checked() {
+        local left
+        left=$(state; find "$FORKS/tree/.git" ! -path '*/modules/*' | sort | cksum)
+        tree_run check openwakeword ppocr-sdk --report
+        [ "$rc, $(verdicts)" = "0, $2 ${2//$WAKEWORD/$PPOCR}" ] \
+            || faults="$faults$1: exit $rc, $(grep -F .patch <<< "$out" | paste -s -d ' ' -)"$'\n'
+        [ "$(state; find "$FORKS/tree/.git" ! -path '*/modules/*' | sort | cksum)" = "$left" ] && [ -z "$(ls "$FORKS/tmp")" ] \
+            || faults="$faults$1: the checkout is changed, or a folder is left"$'\n'
+    }
+    tree repo
+    with_forks git -C "$FORKS/tree" submodule --quiet update --init vendor/paddleocr-upstream
+    git -C "$FORKS/tree/$submodule" rm -qr wakeword
+    git -C "$FORKS/tree/$submodule" -c user.email=t@t -c user.name=t commit -qm planted
+    git -C "$FORKS/tree/$submodule" config remote.origin.tagOpt --tags
+    pin=$(git -C "$FORKS/upstream" rev-parse v1.0.0)
+    merges="0001-one.patch: applies 0002-two.patch: applies 0003-four.patch: applies 0004-five.patch: applies"
+
+    faults=""
+    release v2.0.0 "v1.2.0^{tree}"
+    checked "a collision" "0001-one.patch: applies 0002-two.patch: would $WAKEWORD/two 0003-four.patch: applies\
+ 0004-five.patch: cannot"
+    # git says why it refuses the last one, and of six, which could take it, that it was applied.
+    { grep -q '^   error: .*/five: does not exist in index$' <<< "$out" && ! grep -q 'Applied patch to' <<< "$out"; } \
+        || faults="${faults}of the refused patch: $(grep -E '/(five|six)' <<< "$out" | paste -s -d ' ' -)"$'\n'
+    report=$(grep -E '^[a-z_]+=' <<< "$out" | paste -s -d ' ' -)
+    if [ "$report" = "current_tag=v1.0.0 current_sha=$pin latest_tag=v2.0.0 has_update=true\
+ current_sha=$pin latest_sha=$newest has_update=true" ]; then
+        ok "the version checks report the commit that HEAD pins, wherever a submodule stands"
+    else
+        bad "a version check reports another commit than the one that HEAD pins" "$report"
+    fi
+    git_upstream() { GIT_INDEX_FILE=$FORKS/index git -C "$FORKS/upstream" "$@"; }
+    git_upstream read-tree v1.1.0
+    attributes=$(printf '%s\n' '* text=auto export-ignore' 'plain eol=crlf' | git_upstream hash-object -w --stdin)
+    for file in {,wakeword/,deploy/ppocr-android/ppocr-sdk/}.gitattributes wakeword/src/main/plain; do
+        git_upstream update-index --add --cacheinfo "100644,$attributes,$file"
+    done
+    release v2.1.0 "$(git_upstream write-tree)"
+    checked "a change near ours" "$merges"
+    for dir in vendor/paddleocr-upstream "$submodule"; do
+        [ "$(git -C "$FORKS/tree/$dir" rev-parse --is-shallow-repository)" = false ] \
+            || faults="$faults$dir has lost its history"$'\n'
+        [ -z "$(git -C "$FORKS/tree/$dir" tag -l 'v2*')" ] || faults="$faults$dir has a tag more"$'\n'
+    done
+    none_of "the version checks merge the patches of a fork as a sync does, and leave the checkout as it was" \
+        "a version check judges a patch otherwise than a sync, or changes the checkout" "$faults"
+    out=$(
+        # As the checks have it, where a pipe ends as its last command does.
+        set +o pipefail
+        cd "$FORKS/tree" && mkdir "$FORKS/taken" || exit 1
+        ! VOX_SCRATCH=$FORKS/taken with_forks vox_fork_source wakeword v1.0.0:deploy 2> /dev/null \
+            || echo "one without the folder passes"
+        VOX_SCRATCH=$FORKS/taken with_forks vox_fork_source wakeword "$newest"
+        git -C "$submodule" checkout -q "$newest"
+        diff -r "$submodule/wakeword/src/main" "$FORKS/taken/upstream/wakeword/src/main" 2>&1
+        grep -c $'\r$' "$FORKS/taken/upstream/wakeword/src/main/plain"
+    )
+    if [ "$out" = 2 ]; then
+        ok "the files of a commit are taken as a checkout of it writes them, wherever the submodule stands"
+    else
+        bad "the files of a commit are not taken as a checkout of it writes them" "$(paste -s -d ' ' - <<< "$out")"
+    fi
+
+    # A patch that changes a mode alone and one that gives a file another name, neither of which has an index
+    # line, and one that renames a file and changes it, where upstream has changed it too. The openWakeWord
+    # submodule stands at that version, so a re-vendor and an apply are what a sync does then.
+    faults=""
+    echo v1.0.0 | tee "$FORKS/ours" > "$FORKS/theirs"
+    echo OURS >> "$FORKS/ours"
+    for dir in core/wakeword vendor/ppocr-sdk; do
+        renamed() {
+            printf '%s\n' "diff --git a/$dir/src/main/$1 b/$dir/src/main/$2" "similarity index $3%" \
+                "rename from $dir/src/main/$1" "rename to $dir/src/main/$2"
+        }
+        file=$WAKEWORD/deeper/seven
+        [ "$dir" = core/wakeword ] || file=$PPOCR/deeper/seven
+        printf '%s\n' "diff --git a/$file b/$file" "old mode 100644" "new mode 100755" \
+            > "$FORKS/tree/$dir/patches/0005-mode.patch"
+        renamed "assets/new folder/model.bin" assets/model.bin 100 > "$FORKS/tree/$dir/patches/0006-name.patch"
+        {
+            renamed AndroidManifest.xml Ours.xml 50
+            vox_patch_diff "$FORKS/theirs" "$FORKS/ours" "$dir/src/main/Ours.xml" \
+                | sed -e 1d -e "s|^--- .*|--- a/$dir/src/main/AndroidManifest.xml|"
+        } > "$FORKS/tree/$dir/patches/0007-both.patch"
+    done
+    merges="$merges 0005-mode.patch: applies 0006-name.patch: applies 0007-both.patch: would"
+    checked "a mode and two names" "$merges"
+    fork_run revendor wakeword
+    fork_run apply wakeword
+    [ "$(verdicts)" = "$(sed 's/applies/clean/g; s/would/conflict/' <<< "$merges")" ] \
+        || faults="${faults}a sync says otherwise: $(verdicts)"$'\n'
+    git -C "$FORKS/tree" reset -q --hard
+    none_of "a patch that changes a mode alone or renames a file gets the verdict that a sync gives it" \
+        "a patch that changes a mode alone or renames a file gets another verdict than in a sync, or none" "$faults"
+
+    # What the user has set for git, with a patch that puts a space at the end of a line, and what git tells
+    # a hook of the repository.
+    faults=""
+    for dir in core/wakeword vendor/ppocr-sdk; do
+        sed 's/^+OURS$/& /' "$FORKS/repo/$dir/patches/0001-one.patch" > "$FORKS/tree/$dir/patches/0001-one.patch"
+    done
+    echo '* eol=crlf -merge working-tree-encoding=UTF-16' > "$FORKS/home/git/attributes"
+    echo '*' > "$FORKS/home/git/ignore"
+    printf '%s\n' '[core]' 'autocrlf = true' 'eol = crlf' '[apply]' 'whitespace = error' '[init]' \
+        'defaultObjectFormat = sha256' "templateDir = $FORKS/home" > "$FORKS/home/config"
+    settings+=(GIT_CONFIG_GLOBAL="$FORKS/home/config" XDG_CONFIG_HOME="$FORKS/home")
+    checked "the settings of a user" "$merges"
+    settings+=(GIT_DIR="$FORKS/tree/.git" GIT_WORK_TREE="$FORKS/tree" GIT_INDEX_FILE="$FORKS/tree/.git/index"
+        GIT_OBJECT_DIRECTORY="$FORKS/tree/.git/objects" GIT_COMMON_DIR="$FORKS/tree/.git")
+    checked "the environment of a hook" "$merges"
+    none_of "neither the settings of the user nor the environment of a git hook change what a version check says" \
+        "the settings of the user or the environment of a git hook change what a version check says" "$faults"
+
+    # A person whose clone is there, and whose folder for temporary files has a relative name.
+    out=$(cd "$FORKS/tree" && TMPDIR=. with_forks bash scripts/check_openwakeword_version.sh 2>&1)
+    if [ "$(verdicts)" = "$merges" ] && grep -q "^  1\. cd $submodule " <<< "$out" \
+            && [ -z "$(find "$FORKS/tree" -maxdepth 1 -name 'vox-*.*')" ]; then
+        ok "a person whose clone is there is told of each patch, and begins in the clone"
+    else
+        bad "a person whose clone is there is not told of each patch, or does not begin in the clone" \
+            "$(verdicts), $(grep '^  1\. ' <<< "$out")"
+    fi
+
+    # An interrupt while the second patch is tried. A run that is killed there cannot put anything back, so
+    # what it leaves is what an interrupt finds. The check behind the one that is interrupted does not run.
+    faults=""
+    what="an interrupt ends a version check while it tries a patch: no later patch is tried, and nothing has to be put back"
+    if bash -c 'trap "exit 0" "$0"; kill -s "$0" $$; exit 1' INT; then
+        tree repo
+        with_forks git -C "$FORKS/tree" submodule --quiet update --init vendor/paddleocr-upstream
+        release v2.2.0 "v1.2.0^{tree}"
+        left=$(state)
+        for names in "openwakeword ppocr-sdk" "ppocr-sdk openwakeword"; do
+            for end in "interrupt|exit 130 was was was was" "kill|exit 137 was was was was, a folder is left"; do
+                at="git apply --[c3]*two*|1|${end%%|*}"
+                # shellcheck disable=SC2086 # two names
+                tree_run check $names --report
+                wants "$names, ${end%%|*}" "${end#*|}"
+                [ "$(verdicts)" = "0001-one.patch: applies" ] \
+                    || faults="$faults$names, ${end%%|*}: $(grep -F .patch <<< "$out" | paste -s -d ' ' -)"$'\n'
+                [ "$(state)" = "$left" ] || faults="$faults$names, ${end%%|*}: the checkout is changed"$'\n'
+            done
+        done
+        none_of "$what" "an interrupt does not end a version check, or finds the checkout changed" "$faults"
+    else
+        skip "$what" "SIGINT is ignored in this run"
+    fi
+    faults=""
+    what="a check that is terminated while it looks for the merge bases leaves no file behind"
+    if bash -c 'trap "exit 0" "$0"; kill -s "$0" $$; exit 1' TERM; then
+        tree repo
+        release v2.2.1 "v1.2.0^{tree}"
+        at="git *--build-fake-ancestor=*|1|terminate"
+        tree_run check openwakeword --report
+        wants "$at" "exit 143 was was was was"
+        none_of "$what" "a check that is terminated while it looks for the merge bases leaves a file behind" "$faults"
+    else
+        skip "$what" "SIGTERM is ignored in this run"
+    fi
+    at=""
+
+    # Without upstream's files or a merge base nothing is said of any patch, and the reason is given. The
+    # report is the one of a check that can try them.
+    faults=""
+    tree repo
+    patches=core/wakeword/patches
+    for what in "no merge base" "no folder" "no commit" "no clone"; do
+        case "$what" in
+            "no merge base")
+                sed 's/^index [0-9a-f]*/index 1234567/' "$FORKS/repo/$patches/0002-two.patch" \
+                    > "$FORKS/tree/$patches/0002-two.patch"
+                says="0002-two.patch cannot be read, or lacks a merge base" ;;
+            "no folder")
+                release v2.3.0 v1.0.0:deploy
+                says="pathspec 'wakeword/src/main'*wakeword of $newest cannot be copied" ;;
+            "no commit")
+                git -C "$FORKS/tree/$submodule" remote set-url origin "$FORKS/gone"
+                release v2.4.0 "v1.1.0^{tree}"
+                says="$submodule lacks the commit $newest" ;;
+            "no clone")
+                rm -rf "$FORKS/tree/$submodule"
+                says="git submodule update --init --depth 1 $submodule" ;;
+        esac
+        tree_run check openwakeword --report
+        [ "$rc, $(verdicts), $(grep -c '^has_update=true$' <<< "$out")" = "0, , 1" ] && [[ "$out" == *$says* ]] \
+            && [[ "$out" == *"it is not known whether our patches would still apply"* ]] && [ -z "$(ls "$FORKS/tmp")" ] \
+            || faults="$faults$what: exit $rc, $(paste -s -d ' ' - <<< "$out")"$'\n'
+    done
+    none_of "a version check that cannot try the patches says why, and nothing of any of them" \
+        "a version check judges a patch without upstream's files or a merge base, or gives no reason" "$faults"
+    settings=()
 fi
 
 log_blue "── the issue chooser's links ───────────────────────────────"
@@ -6185,7 +6413,7 @@ log_blue "── the whisper upgrade offer follows its version check ───�
 # the release tag v1.7.1 upstream, and the cases then tag further commits there, none on a branch.
 #
 # `with_upstream REPO COMMAND...` runs the command with the repository at REPO in place of the GitHub
-# URLs the whisper, llama and OpenCV version checks ask, and with git kept off the network as above.
+# URLs that the version checks of the submodules ask, and with git kept off the network as above.
 # `tag_upstream TAG` puts an annotated TAG on a new commit upstream and leaves that commit in release.
 # `record_pin COMMIT` commits COMMIT as the pin of the sandbox. `offer_run REPO [flag]` runs the whisper
 # build that way and leaves its status in rc and the submodule's commit in at; `offer_seen` is the
@@ -6193,12 +6421,16 @@ log_blue "── the whisper upgrade offer follows its version check ───�
 with_upstream() {
     local repo=$1
     shift
-    GIT_ALLOW_PROTOCOL="file" GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0="url.$repo.insteadOf" \
+    GIT_ALLOW_PROTOCOL="file" GIT_CONFIG_COUNT=5 GIT_CONFIG_KEY_0="url.$repo.insteadOf" \
         GIT_CONFIG_VALUE_0="https://github.com/ggerganov/whisper.cpp.git" \
         GIT_CONFIG_KEY_1="url.$repo.insteadOf" \
         GIT_CONFIG_VALUE_1="https://github.com/ggml-org/llama.cpp.git" \
         GIT_CONFIG_KEY_2="url.$repo.insteadOf" \
-        GIT_CONFIG_VALUE_2="https://github.com/opencv/opencv.git" "$@"
+        GIT_CONFIG_VALUE_2="https://github.com/opencv/opencv.git" \
+        GIT_CONFIG_KEY_3="url.$repo.insteadOf" \
+        GIT_CONFIG_VALUE_3="https://github.com/Re-MENTIA/openwakeword-android-kt.git" \
+        GIT_CONFIG_KEY_4="url.$repo.insteadOf" \
+        GIT_CONFIG_VALUE_4="https://github.com/PaddlePaddle/PaddleOCR.git" "$@"
 }
 tag_upstream() {
     release=$(git -C "$NATIVE/upstream" commit-tree -m "$1" "HEAD^{tree}") \
@@ -6327,20 +6559,23 @@ else
 fi
 
 log_blue "── a pin at or past the latest release is no update ────────"
-# The OpenCV, whisper and llama version checks, run from a repository of their own that pins the three
-# submodules and holds none of their sources. Their upstream is a repository on this machine:
+# The version checks of the submodules, run from a repository of their own that pins the five and holds
+# none of their sources. Their upstream is a repository on this machine:
 #
 #     OLD (a release) ── BETWEEN ── RELEASE (the latest release) ── PAST
 #      └── ASIDE
 #
 # There are two such upstreams with the same commits: the release tags of $VERSIONS/annotated are
-# annotated, those of $VERSIONS/lightweight are not. MISSING is a commit that neither has.
+# annotated, those of $VERSIONS/lightweight are not. PAST has the tags of a pre-release, which are none of a
+# release. MISSING is a commit that neither has. The PP-OCR check goes by commits: RELEASE is the one that
+# the API of GitHub, a stub curl, names as the newest past its floor.
 #
-# `version_fixture` makes all of it, `pin_at COMMIT` pins the three submodules to that commit, or with an
-# empty COMMIT to none, and `version_check NAME UPSTREAM [VARIABLE=VALUE...]` runs one check in report
-# mode, with those variables: its answer goes to out, its status to rc, its stderr to $VERSIONS/err and
-# git's own trace to $VERSIONS/trace. `upstream_commit PARENT` prints a new commit on top of PARENT.
-VERSION_CHECKS=(opencv whisper llama)
+# `version_fixture` makes all of it, and `pin_at COMMIT` pins the submodules to that commit, or with an
+# empty COMMIT to none. `version_run UPSTREAM COMMAND...` runs the command with that upstream, and
+# `version_check NAME UPSTREAM [VARIABLE=VALUE...]` one check in report mode, with those variables: its
+# answer goes to out, its status to rc, its stderr to $VERSIONS/err and git's own trace to $VERSIONS/trace.
+# `upstream_commit PARENT` prints a new commit on top of PARENT.
+VERSION_CHECKS=(openwakeword opencv ppocr-sdk whisper llama)
 MISSING=4040404040404040404040404040404040404040
 OLD=""; BETWEEN=""; RELEASE=""; PAST=""; ASIDE=""
 scratch VERSIONS
@@ -6361,21 +6596,30 @@ version_fixture() {
     git -C "$up" branch past "$PAST" || return 1
     git -C "$up" branch aside "$ASIDE" || return 1
     cp -R "$up" "$VERSIONS/lightweight" || return 1
-    for tag in "5.0.0 $OLD" "5.1.0 $RELEASE" "v1.7.1 $OLD" "v1.7.2 $RELEASE" "b999 $OLD" "b1000 $RELEASE"; do
+    for tag in "5.0.0 $OLD" "5.1.0 $RELEASE" "v1.7.1 $OLD" "v1.7.2 $RELEASE" "b999 $OLD" "b1000 $RELEASE" \
+            "5.1.1-rc1 $PAST" "v1.7.3-rc1 $PAST" "b1001-rc1 $PAST"; do
         git -C "$up" tag --no-sign -a -m release "${tag% *}" "${tag#* }" || return 1
         git -C "$VERSIONS/lightweight" tag --no-sign "${tag% *}" "${tag#* }" || return 1
     done
 
-    mkdir "$VERSIONS/tmp" "$VERSIONS/bin" || return 1
+    mkdir "$VERSIONS/tmp" "$VERSIONS/bin" "$VERSIONS/api" || return 1
+    cat > "$VERSIONS/api/curl" << EOF || return 1
+#!/bin/bash
+[ ! -e "\$STUB_UPSTREAM" ] || echo '"sha": "$RELEASE"'
+EOF
+    chmod +x "$VERSIONS/api/curl" || return 1
     fixture_repo "$VERSIONS/repo" file || return 1
+    # git goes on with its maintenance behind a commit, and has a lock file there until it is done.
+    git -C "$VERSIONS/repo" config maintenance.auto false || return 1
     mkdir -p "$VERSIONS/repo/scripts/lib" || return 1
-    cp "$VOX_ROOT"/scripts/check_{opencv,whisper,llama}_version.sh "$VOX_ROOT/scripts/check_upstream.sh" \
-        "$VERSIONS/repo/scripts/" || return 1
+    cp "$VOX_ROOT"/scripts/check_{openwakeword,opencv,ppocr_sdk,whisper,llama}_version.sh \
+        "$VOX_ROOT/scripts/check_upstream.sh" "$VERSIONS/repo/scripts/" || return 1
     cp "$VOX_ROOT"/scripts/lib/*.sh "$VERSIONS/repo/scripts/lib/"
 }
 pin_at() {
     local path
-    for path in vendor/opencv vox-commander/src/main/cpp/whisper.cpp vox-commander/src/main/cpp/llama.cpp; do
+    for path in vendor/opencv vendor/openwakeword-android-kt vendor/paddleocr-upstream \
+            vox-commander/src/main/cpp/whisper.cpp vox-commander/src/main/cpp/llama.cpp; do
         if [ -n "$1" ]; then
             git -C "$VERSIONS/repo" update-index --add --cacheinfo "160000,$1,$path" || return 1
         else
@@ -6384,32 +6628,37 @@ pin_at() {
     done
     git -C "$VERSIONS/repo" commit -q --allow-empty -m pin
 }
+version_run() {
+    local upstream="$VERSIONS/$1"
+    shift
+    TMPDIR="$VERSIONS/tmp" PATH="$VERSIONS/api:$PATH" STUB_UPSTREAM=$upstream GH_TOKEN=none \
+        with_upstream "$upstream" "$@"
+}
 version_check() {
-    local script="$VERSIONS/repo/scripts/check_$1_version.sh" upstream="$VERSIONS/$2"
+    local script="$VERSIONS/repo/scripts/check_${1//-/_}_version.sh" upstream=$2
     shift 2
     rm -f "$VERSIONS/trace"
-    out=$(TMPDIR="$VERSIONS/tmp" GIT_TRACE="$VERSIONS/trace" with_upstream "$upstream" \
+    out=$(GIT_TRACE="$VERSIONS/trace" version_run "$upstream" \
         env "$@" bash "$script" --report < /dev/null 2> "$VERSIONS/err"); rc=$?
 }
 # `version_report NAME PIN HAS_UPDATE` prints the whole report NAME owes for that pin: its keys, their
 # order and their values.
 version_report() {
-    local old latest
+    local old=v1.7.1 latest=v1.7.2 tag=""
     case "$1" in
-        opencv)  old=5.0.0;  latest=5.1.0 ;;
-        whisper) old=v1.7.1; latest=v1.7.2 ;;
-        llama)   old=b999;   latest=b1000 ;;
+        opencv) old=5.0.0; latest=5.1.0 ;;
+        llama)  old=b999;  latest=b1000 ;;
     esac
-    echo "current_sha=$2"
-    if [ "$1" != opencv ]; then
-        case "$2" in
-            "$OLD")     echo "current_tag=$old" ;;
-            "$RELEASE") echo "current_tag=$latest" ;;
-            *)          echo "current_tag=" ;;
-        esac
-    fi
-    echo "latest_tag=$latest"
-    [ "$1" != opencv ] || echo "latest_sha=$RELEASE"
+    case "$2" in
+        "$OLD")     tag=$old ;;
+        "$RELEASE") tag=$latest ;;
+    esac
+    case "$1" in
+        openwakeword) printf '%s\n' "current_tag=$tag" "current_sha=$2" "latest_tag=$latest" ;;
+        opencv)       printf '%s\n' "current_sha=$2" "latest_tag=$latest" "latest_sha=$RELEASE" ;;
+        ppocr-sdk)    printf '%s\n' "current_sha=$2" "latest_sha=$RELEASE" ;;
+        *)            printf '%s\n' "current_sha=$2" "current_tag=$tag" "latest_tag=$latest" ;;
+    esac
     echo "has_update=$3"
 }
 # `history_fetches` counts the fetches of the last check that ask for commits alone.
@@ -6421,20 +6670,21 @@ if ! version_fixture > /dev/null 2>&1; then
     bad "the upstream with two releases, or the repository that pins it, could not be made"
 else
     # Each line is a pin, the update it has, the fetches it takes and what it is. A pin that is itself a
-    # release needs no history: the tag list places it.
+    # release needs no history: the tag list places it. The PP-OCR check has no such list.
     fetch_faults=""
     while read -r pin update fetches what; do
         pin_at "${!pin}" > /dev/null 2>&1
         verdict="is no update"
         [ "$update" = false ] || verdict="is an update"
         for name in "${VERSION_CHECKS[@]}"; do
-            wrong=""
+            wrong="" due=$fetches
+            [ "$name $pin" != "ppocr-sdk OLD" ] || due=1
             for kind in annotated lightweight; do
                 version_check "$name" "$kind"
                 if [ "$rc" -ne 0 ] || [ "$out" != "$(version_report "$name" "${!pin}" "$update")" ]; then
                     wrong="$wrong$kind tags: exit $rc, $(printf '%s' "$out" | tr '\n' ' ')"$'\n'
                 fi
-                [ "$(history_fetches)" = "$fetches" ] \
+                [ "$(history_fetches)" = "$due" ] \
                     || fetch_faults="$fetch_faults$name fetched $(history_fetches) times for $what"$'\n'
             done
             none_of "$name: a pin at $what $verdict, with annotated tags and with lightweight ones" \
@@ -6552,6 +6802,10 @@ EOF
             says="Could not compare the pin"
             if [ "$unknown" = unreached ]; then
                 want="current_sha=$pin"$'\n'"has_update=false"
+                case "$name" in
+                    openwakeword) want="current_tag="$'\n'"current_sha=$pin"$'\n'"latest_tag="$'\n'"has_update=false" ;;
+                    ppocr-sdk) want="current_sha=$pin"$'\n'"latest_sha="$'\n'"has_update=false" ;;
+                esac
                 says="Could not reach upstream"
             fi
             PATH="$VERSIONS/bin:$PATH" STUB_NO_ANSWER=$no_answer version_check "$name" "$upstream"
@@ -6567,9 +6821,8 @@ EOF
     none_of "a comparison that gets no answer leaves no scratch repository" \
         "a comparison that gets no answer leaves its scratch repository" "$left"
     pin_at "$MISSING" > /dev/null 2>&1
-    out=$(TMPDIR="$VERSIONS/tmp" with_upstream "$VERSIONS/annotated" \
-        bash "$VERSIONS/repo/scripts/check_upstream.sh" "${VERSION_CHECKS[@]}" 2>&1)
-    if grep -q "Could not determine: opencv whisper llama" <<< "$out" \
+    out=$(version_run annotated bash "$VERSIONS/repo/scripts/check_upstream.sh" "${VERSION_CHECKS[@]}" 2>&1)
+    if grep -q "Could not determine: ${VERSION_CHECKS[*]}" <<< "$out" \
             && ! grep -qE 'UPDATE|up to date' <<< "$out"; then
         ok "vox check: pins that cannot be compared are listed as could not determine"
     else
@@ -6577,16 +6830,38 @@ EOF
             "$(grep -E -m1 'UPDATE|up to date' <<< "$out")"
     fi
 
-    # What a person reads, without --report, goes with that answer.
+    # The table has the commit of a pin that is no release, beside an update and beside none.
+    wrong=""
+    for pin in BETWEEN PAST; do
+        pin_at "${!pin}" > /dev/null 2>&1
+        out=$(version_run annotated bash "$VERSIONS/repo/scripts/check_upstream.sh" "${VERSION_CHECKS[@]}" 2>&1)
+        [ "$(grep -cE "(UPDATE|up to date).* ${!pin}( → |$)" <<< "$out")" -eq "${#VERSION_CHECKS[@]}" ] \
+            || wrong="$wrong$(grep -vF "${!pin}" <<< "$out" | grep -E 'UPDATE|up to date')"$'\n'
+    done
+    none_of "vox check: a pin that is no release is shown by its commit" \
+        "vox check: a pin that is no release is not shown by its commit" "$wrong"
+
+    # What a person reads, without --report, goes with that answer. The steps for a fork are routes of vox,
+    # and begin with the init of its submodule, which is not checked out here.
     for name in "${VERSION_CHECKS[@]}"; do
-        wrong=""
-        for pin in OLD RELEASE MISSING; do
+        wrong="" steps="" newer="" init="1. git submodule update --init --depth 1 vendor"
+        case "$name" in
+            openwakeword)
+                init="$init/openwakeword-android-kt && cd"
+                steps="$init revendor wakeword apply wakeword regen wakeword " ;;
+            ppocr-sdk)
+                init="$init/paddleocr-upstream && git -C vendor/paddleocr-upstream sparse-checkout set"
+                newer="is newer "
+                steps="$init revendor ppocr-sdk apply ppocr-sdk regen ppocr-sdk " ;;
+        esac
+        for pin in OLD RELEASE PAST MISSING; do
             pin_at "${!pin}" > /dev/null 2>&1
-            out=$(TMPDIR="$VERSIONS/tmp" with_upstream "$VERSIONS/annotated" \
-                bash "$VERSIONS/repo/scripts/check_${name}_version.sh" 2>&1)
-            says=$(grep -oE 'UPDATE AVAILABLE|To update:|is up to date|Could not compare' <<< "$out" | tr '\n' ' ')
+            out=$(version_run annotated bash "$VERSIONS/repo/scripts/check_${name//-/_}_version.sh" 2>&1)
+            says=$(grep -oE "UPDATE AVAILABLE|To update:|$init|[0-9]\. \./scripts/vox patches [a-z]+ [a-z-]+|is up to date|is newer|is not known|Could not compare" \
+                <<< "$out" | sed 's/^.*vox patches //' | tr '\n' ' ')
             case "$pin: $says" in
-                "OLD: UPDATE AVAILABLE To update: " | "RELEASE: is up to date " | "MISSING: Could not compare ") ;;
+                "OLD: UPDATE AVAILABLE To update: $steps" | "RELEASE: is up to date " | "PAST: is up to date $newer" \
+                    | "MISSING: Could not compare ") ;;
                 *) wrong="$wrong$pin: $says"$'\n' ;;
             esac
         done

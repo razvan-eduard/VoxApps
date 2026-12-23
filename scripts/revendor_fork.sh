@@ -55,15 +55,9 @@ $CHANGED"
 
 [ -z "$SECTION" ] || : > "$SECTION" || stop "Cannot write to $SECTION."
 
-# The new source, as a checkout of the commit writes it, by way of an index of its own. git archive would
-# leave out a file that upstream marks export-ignore.
 vox_scratch || exit 1
-NEW=$VOX_SCRATCH/$SUBTREE/$SUBDIR
-(
-    export GIT_INDEX_FILE=$VOX_SCRATCH/index
-    git -C "$SUBMODULE" read-tree --prefix="$SUBTREE/$SUBDIR/" "$COMMIT:$SUBTREE/$SUBDIR" \
-        && git -C "$SUBMODULE" checkout-index --all --prefix="$VOX_SCRATCH/"
-) || stop "The files of ${COMMIT:0:9} cannot be read out of $SUBMODULE."
+vox_fork_source "$MODULE" "$COMMIT" || stop "The files of ${COMMIT:0:9} cannot be read out of $SUBMODULE."
+NEW=$VOX_SCRATCH/upstream/$SUBTREE/$SUBDIR
 
 # files <word>
 #
@@ -75,8 +69,8 @@ files() {
 
 files old
 for PATCH in "$DIR"/patches/*.patch; do
-    [ ! -f "$PATCH" ] || git apply --summary "$PATCH" | LC_ALL=C sed -nE 's/^ (create|delete) mode [0-9]+ /\1 /p' \
-        || stop "${PATCH##*/} cannot be read."
+    [ ! -f "$PATCH" ] || vox_without_settings git apply --summary "$PATCH" \
+        | LC_ALL=C sed -nE 's/^ (create|delete) mode [0-9]+ /\1 /p' || stop "${PATCH##*/} cannot be read."
 done >> "$VOX_SCRATCH/files"
 git -C "$SUBMODULE" -c core.quotePath=false ls-tree -r "$COMMIT:$SUBTREE/$SUBDIR" \
     | LC_ALL=C sed -n "s|^160000 commit [0-9a-f]*[[:space:]]|submodule $SOURCE/|p" >> "$VOX_SCRATCH/files" \
@@ -87,7 +81,7 @@ git -C "$SUBMODULE" -c core.quotePath=false ls-tree -r "$COMMIT:$SUBTREE/$SUBDIR
 (
     trap '' INT TERM HUP
     git rm -r --cached --quiet --ignore-unmatch -- "$SOURCE" && rm -rf "$SOURCE" \
-        && cp -R "$NEW" "$SOURCE" && git add --force -- "$SOURCE"
+        && cp -R "$NEW" "$SOURCE" && vox_without_settings git add --force -- "$SOURCE"
 ) || stop "$SOURCE is not whole. These put the old files back:
    rm -rf $SOURCE
    git restore --source=HEAD --staged --worktree -- $SOURCE"

@@ -49,42 +49,89 @@ vox_fork_init_hint() {
     [ "$1" != ppocr-sdk ] || echo "   git -C $submodule sparse-checkout set $subtree"
 }
 
+# vox_fork_step <fork> <commands>
+#
+# The step of a person that runs the commands in the fork's upstream checkout, on one line. It begins
+# with the init where that is not checked out: in its empty folder git would work on this repository.
+vox_fork_step() {
+    local fork submodule step
+    fork=$(vox_fork "$1") || return 1
+    IFS=: read -r _ submodule _ <<< "$fork"
+    step="cd $submodule && $2 && cd -"
+    [ -e "$VOX_ROOT/$submodule/.git" ] \
+        || step="$(vox_fork_init_hint "$1" | awk '{ $1 = $1; printf "%s && ", $0 }')$step"
+    echo "$step"
+}
+
 # --- The scratch tree --------------------------------------------------------------------------
 
 # vox_scratch
 #
 # Makes the folder VOX_SCRATCH for the script that calls it, once, and takes over its traps: the folder
 # goes however the script ends, and a signal ends the script as soon as the command that is running has
-# ended, with the status that a shell reports for that signal. The traps come before the folder, and a
-# signal does not reach mktemp, which could end between making the folder and naming it.
+# ended, with the status that a shell reports for that signal. An interrupt is passed on: the shell that
+# runs the script goes on after one that only exits. The traps come before the folder, and a signal does
+# not reach mktemp, which could end between making the folder and naming it. The path is absolute.
 vox_scratch() {
     VOX_SCRATCH=""
     trap 'trap "" INT TERM HUP; [ -z "$VOX_SCRATCH" ] || rm -rf "$VOX_SCRATCH"' EXIT
-    trap 'exit 130' INT
+    trap 'trap - INT; kill -s INT $$' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    VOX_SCRATCH=$(trap '' INT TERM HUP; mktemp -d "${TMPDIR:-/tmp}/vox-patches.XXXXXX")
+    VOX_SCRATCH=$(trap '' INT TERM HUP; cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/vox-patches.XXXXXX")
 }
 
-# vox_scratch_tree <fork>
+# vox_scratch_tree <fork> [<commit>]
 #
-# Puts the fork's files as upstream has them into $VOX_SCRATCH/tree. That is shaped like the repository,
-# so a patch, which names its files from the repository root, applies there. Fails, and says why, when
-# upstream is not checked out or cannot be copied.
+# Puts the fork's files as upstream has them into $VOX_SCRATCH/tree: as the submodule has them checked out,
+# or as they are in <commit>, which is fetched when the submodule lacks it. The tree is shaped like the
+# repository, so a patch, which names its files from the repository root, applies there. Fails, and says
+# why, when upstream is not checked out or cannot be copied.
 vox_scratch_tree() {
-    local fork dir submodule subtree subdir
+    local fork dir submodule subtree subdir commit=${2:-} upstream
     fork=$(vox_fork "$1") || return 1
     IFS=: read -r dir submodule subtree subdir <<< "$fork"
-    if [ ! -d "$submodule/$subtree/$subdir" ]; then
+    upstream=$submodule/$subtree/$subdir
+    [ -z "$commit" ] || upstream=$submodule/.git
+    if [ ! -e "$upstream" ]; then
         log_error "❌ $1: pristine upstream not checked out at $submodule/$subtree/$subdir. Run:"
         log_error "$(vox_fork_init_hint "$1")"
         return 1
     fi
-    if ! { mkdir -p "$VOX_SCRATCH/tree/$dir" \
-            && cp -R "$submodule/$subtree/${subdir%%/*}" "$VOX_SCRATCH/tree/$dir/"; }; then
-        log_error "❌ $1: $submodule/$subtree cannot be copied to a scratch folder."
-        return 1
-    fi
+    upstream=$submodule
+    if [ -n "$commit" ]; then
+        upstream=$VOX_SCRATCH/upstream
+        if ! vox_fork_fetch "$submodule/.git" "$commit"; then
+            log_error "❌ $1: $submodule lacks the commit $commit, and it cannot be fetched."
+            return 1
+        fi
+        vox_fork_source "$1" "$commit"
+    fi && mkdir -p "$VOX_SCRATCH/tree/$dir" \
+        && cp -R "$upstream/$subtree/${subdir%%/*}" "$VOX_SCRATCH/tree/$dir/" && return 0
+    log_error "❌ $1: $submodule/$subtree${commit:+ of $commit} cannot be copied to a scratch folder."
+    return 1
+}
+
+# vox_fork_source <fork> <commit>
+#
+# Puts upstream's side of the fork's source into $VOX_SCRATCH/upstream, by its paths there, as a checkout of
+# <commit> writes it: with the .gitattributes of that commit, whatever the submodule has checked out, and
+# with the line ends of the commit, whatever the user has set for a checkout. It goes by an index and a
+# working tree of its own, since git archive leaves out a file that upstream marks export-ignore. A clone
+# that lacks a blob fetches it. Fails, and git says why, when the submodule lacks the commit, or the commit
+# the folder.
+vox_fork_source() {
+    local fork submodule subtree subdir commit=$2
+    fork=$(vox_fork "$1") || return 1
+    IFS=: read -r _ submodule subtree subdir <<< "$fork"
+    (
+        set -o pipefail
+        export GIT_DIR=$PWD/$submodule/.git GIT_ATTR_NOSYSTEM=1
+        mkdir -p "$VOX_SCRATCH/upstream" && cd "$VOX_SCRATCH/upstream" || exit 1
+        export GIT_WORK_TREE=$PWD GIT_INDEX_FILE=$PWD/../index
+        git read-tree "$commit" && git ls-files -z --error-unmatch -- "$subtree/$subdir" \
+            | git -c core.attributesFile=/dev/null -c core.autocrlf=false -c core.eol=lf checkout-index -z --stdin
+    )
 }
 
 # vox_scratch_apply <patch-file>
@@ -121,15 +168,25 @@ vox_fork_edits() (
 
 # --- Generating -------------------------------------------------------------------------------
 
+# vox_without_settings <command>...
+#
+# Runs the command, which can be a function of this file, with git kept from the settings of the machine,
+# the user and the environment, and from the attributes of the machine and the user. Those of the
+# repository that git works on count. One that belongs to somebody else git refuses unless a setting of the
+# user lets it in, so that setting is given.
+vox_without_settings() {
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=2 \
+        GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0=/dev/null \
+        GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1='*' \
+        GIT_CONFIG_PARAMETERS="" GIT_ATTR_NOSYSTEM=1 GIT_DIFF_OPTS="" "$@"
+}
+
 # vox_git_alone <argument>...
 #
-# git with neither a repository nor settings: not those of the machine, the user, the repository or the
-# environment, and not the attributes of the machine or the user. A patch is cut and applied with it, so
-# the same files give the same patch everywhere, and the same patch the same files.
+# git with neither a repository nor settings. A patch is cut and applied with it, so the same files give
+# the same patch everywhere, and the same patch the same files.
 vox_git_alone() {
-    GIT_DIR=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0 \
-        GIT_CONFIG_PARAMETERS="" GIT_ATTR_NOSYSTEM=1 GIT_DIFF_OPTS="" \
-        git -c core.attributesFile=/dev/null -c core.quotePath=false "$@"
+    GIT_DIR=/dev/null vox_without_settings git -c core.quotePath=false "$@"
 }
 
 # vox_patch_diff <pristine-file> <patched-file> <repo-relative-label>
@@ -376,15 +433,16 @@ vox_patch_files() {
 # base of a file is the blob that the patch's index line names: the file as upstream had it when the
 # patch was cut. It comes out of the objects of the submodule in <repository>, whose working tree can
 # stand at any commit: from the commit that HEAD pins there, or else from the one that was pinned when
-# the patch was committed last. A sync moves the pin and leaves the patches as they are, so the pin of
-# HEAD can be newer than a patch. A shallow clone of <repository> whose history ends before that commit
-# gives the pin at its end in place of the older one. A commit that the submodule lacks is fetched, once.
+# the patch was committed last. A sync moves the pin, and cuts the patches anew only when all of them are
+# clean, so the pin of HEAD can be newer than a patch. A shallow clone of <repository> whose history ends
+# before that commit gives the pin at its end in place of the older one. A commit that the submodule lacks is
+# fetched, once.
 #
 # Fails when a patch cannot be read or lacks a merge base then, and names it on stderr. Without its base
 # git applies a patch directly, and can answer clean with our change on another copy of the same lines.
 # A file that a patch adds needs none.
 vox_patch_merge_bases() {
-    local fork repo=$2 dir submodule subtree upstream commit patch depth="" rc=0 commits=() lacking=()
+    local fork repo=$2 dir submodule subtree upstream commit patch rc=0 commits=() lacking=()
     fork=$(vox_fork "$1") || return 1
     IFS=: read -r dir submodule subtree _ <<< "$fork"
     shift 2
@@ -398,21 +456,34 @@ vox_patch_merge_bases() {
 
     upstream="$repo/$submodule/.git"
     for patch in "$@"; do
-        vox_patch_read_bases "$upstream" "$dir" "$subtree" "$patch" "${commits[@]}" || lacking+=("$patch")
+        GIT_NO_LAZY_FETCH=1 \
+            vox_patch_read_bases "$upstream" "$dir" "$subtree" "$patch" "${commits[@]}" || lacking+=("$patch")
     done 2>/dev/null
     [ "${#lacking[@]}" -gt 0 ] || return 0
 
-    # A depth makes a whole clone shallow, and without one a shallow clone gets all the history behind.
-    [ "$(git --git-dir="$upstream" rev-parse --is-shallow-repository)" != true ] || depth=--depth=1
-    for commit in "${commits[@]}"; do
-        git --git-dir="$upstream" cat-file -e "$commit" 2>/dev/null \
-            || git --git-dir="$upstream" fetch --quiet --no-tags ${depth:+"$depth"} origin "$commit"
-    done
+    vox_fork_fetch "$upstream" "${commits[@]}"
     for patch in "${lacking[@]}"; do
         vox_patch_read_bases "$upstream" "$dir" "$subtree" "$patch" "${commits[@]}" 2>/dev/null && continue
         vox_patch_has_bases "$patch"
         echo "error: ${patch##*/} cannot be read, or lacks a merge base in $submodule" >&2
         rc=1
+    done
+    return "$rc"
+}
+
+# vox_fork_fetch <git-dir> <commit>...
+#
+# Fetches each of the commits that the submodule lacks, once. Fails when one cannot be fetched. In a clone
+# without blobs git gets by itself what it does not find, and a commit with all the history behind it, so
+# whatever looks for a commit ahead of this fetch does so with GIT_NO_LAZY_FETCH.
+vox_fork_fetch() {
+    local upstream=$1 commit depth="" rc=0
+    shift
+    # A depth makes a whole clone shallow, and without one a shallow clone gets all the history behind.
+    [ "$(git --git-dir="$upstream" rev-parse --is-shallow-repository)" != true ] || depth=--depth=1
+    for commit in "$@"; do
+        GIT_NO_LAZY_FETCH=1 git --git-dir="$upstream" cat-file -e "$commit" 2>/dev/null \
+            || git --git-dir="$upstream" fetch --quiet --no-tags ${depth:+"$depth"} origin "$commit" || rc=1
     done
     return "$rc"
 }
@@ -437,12 +508,15 @@ vox_patch_pins() {
 # vox_patch_read_bases <git-dir> <fork-folder> <folder-in-the-submodule> <patch-file> <commit>...
 #
 # Writes the files of the patch as they stand in one commit after the other, until none of its merge
-# bases is lacking.
+# bases is lacking. The merge base of a file that the patch renames or copies has the old name.
 vox_patch_read_bases() {
     local upstream=$1 dir=$2 subtree=$3 patch=$4 commit file
     shift 4
     for commit in "$@"; do
-        vox_patch_files "$patch" | while read -r file; do
+        {
+            vox_patch_files "$patch"
+            LC_ALL=C sed -nE 's/^(rename|copy) from //p' "$patch"
+        } | while read -r file; do
             git --git-dir="$upstream" cat-file blob "$commit:$subtree/${file#"$dir"/}" \
                 | git hash-object -w --stdin
         done >/dev/null
@@ -455,12 +529,14 @@ vox_patch_read_bases() {
 #
 # git makes an index of the merge bases out of the index lines. That fails for a file with no such line
 # and for a short id that names nothing here, but takes an id of full length unseen. What fails for that
-# one is to write the tree of the index, which needs each of its objects.
+# one is to write the tree of the index, which needs each of its objects. Whitespace in the patch that the
+# user has git refuse does not count. The index lies in the folder of vox_scratch where a script has one,
+# since bash 3.2 ends a subshell at a signal without its trap.
 vox_patch_has_bases() {
     (
-        index=$(mktemp) || exit 1
+        index=$(mktemp ${VOX_SCRATCH:+"$VOX_SCRATCH/index.XXXXXX"}) || exit 1
         trap 'rm -f "$index"' EXIT
-        git apply --build-fake-ancestor="$index" "$1" || exit 1
+        git -c apply.whitespace=nowarn apply --build-fake-ancestor="$index" "$1" || exit 1
         GIT_INDEX_FILE=$index git write-tree >/dev/null || exit 1
     )
 }
@@ -515,5 +591,46 @@ vox_patch_conflicts() {
     local file
     vox_patch_files "$1" 2>/dev/null | while read -r file; do
         git -c core.quotePath=false diff --name-only --diff-filter=U -- "$file" 2>/dev/null
+    done
+}
+
+# --- Trying -----------------------------------------------------------------------------------
+
+# vox_patch_dry_run <fork> <commit> <version>
+#
+# Says of each patch of the fork whether it would apply to the files that upstream has in <commit>, which
+# it calls <version>. The patches are merged as a sync merges them, in name order and each on top of the
+# one before, but in a repository of their own in the folder of vox_scratch, which has upstream's files
+# staged as a re-vendor leaves them. Of the repository that this runs at the root of nothing is written but
+# a commit that the submodule lacks, so there is nothing to put back when the script ends in the middle.
+#
+# Fails without a verdict, and says why, when upstream's files or a merge base cannot be had.
+vox_patch_dry_run() {
+    local version=$3 root=$PWD fork patch_files patch name answer
+    fork=$(vox_fork "$1") || return 1
+    patch_files=("$root/${fork%%:*}"/patches/*.patch)
+    [ -f "${patch_files[0]}" ] || return 0
+    # git sets these for a hook, and they outrank the folder that a call runs in.
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
+    if ! { vox_scratch && vox_scratch_tree "$1" "$2" && (
+            cd "$VOX_SCRATCH/tree" \
+                && git init -q --template= --object-format=sha1 && vox_without_settings git add --force . \
+                && vox_patch_merge_bases "$1" "$root" "${patch_files[@]}"
+        ); }; then
+        log_warn "⚠️ So it is not known whether our patches would still apply to $version."
+        return 1
+    fi
+    for patch in "${patch_files[@]}"; do
+        name=${patch##*/}
+        answer=$(cd "$VOX_SCRATCH/tree" && vox_without_settings vox_patch_apply_3way "$patch" 2> ../said)
+        case "$answer" in
+            clean) log_info "✅ $name: applies to $version." ;;
+            conflict)
+                log_warn "⚠️ $name: would conflict with $version in these files:"
+                log_warn "$(cd "$VOX_SCRATCH/tree" && vox_without_settings vox_patch_conflicts "$patch" | sed 's/^/   /')" ;;
+            *)
+                log_warn "❌ $name: cannot be applied to $version at all:"
+                log_warn "$(sed -e "/^Applied patch to '/d" -e 's/^/   /' "$VOX_SCRATCH/said")" ;;
+        esac
     done
 }

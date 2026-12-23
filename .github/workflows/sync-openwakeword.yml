@@ -47,16 +47,11 @@ jobs:
       latest_tag: ${{ steps.versions.outputs.latest_tag }}
       branch: chore/sync-openwakeword-${{ steps.versions.outputs.latest_tag }}
     steps:
-      - name: Checkout (without submodules — the upstream source is fetched explicitly below)
+      - name: Checkout
         uses: actions/checkout@v7
         with:
           submodules: false
           fetch-depth: 0
-
-      # Ahead of the version check, which reads the pinned tag and commit from the submodule's own
-      # checkout and reports no update where there is none.
-      - name: Check out the upstream source
-        run: git submodule update --init vendor/openwakeword-android-kt
 
       # Detection lives in scripts/check_openwakeword_version.sh — the same script a person runs, answering in
       # --report mode with the keys used below. This step used to be that script's logic
@@ -92,7 +87,7 @@ jobs:
           submodules: false
           fetch-depth: 0
 
-      # The checkout of this job is its own: what the version check has inited is not in it.
+      # Neither the version check nor the checkout above inits the submodule, and the steps below read it.
       - name: Check out the upstream source
         run: git submodule update --init vendor/openwakeword-android-kt
 

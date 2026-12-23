@@ -99,7 +99,8 @@ for entry in "${CHECKS[@]}"; do
     OUT=$(bash "scripts/$SCRIPT" --report 2>/dev/null) || OUT=""
 
     HAS=$(echo "$OUT" | grep -E '^has_update=' | cut -d= -f2)
-    CUR=$(echo "$OUT" | grep -E '^current(_tag|_sha|_version)?=' | head -1 | cut -d= -f2)
+    # A pin that is no release has an empty current_tag, and its commit names it.
+    CUR=$(echo "$OUT" | grep -E '^current(_tag|_sha|_version)?=.' | head -1 | cut -d= -f2)
     LAT=$(echo "$OUT" | grep -E '^latest(_tag|_sha|_version)?=' | head -1 | cut -d= -f2)
     # A check says `unknown` itself when it cannot compare the pin with the latest version. "No update"
     # without that version means it had none to compare with, which is no answer either.

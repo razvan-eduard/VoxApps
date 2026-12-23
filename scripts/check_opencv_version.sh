@@ -37,7 +37,7 @@ if [ -z "$TAGS" ]; then
     exit 0
 fi
 
-LATEST_TAG=$(echo "$TAGS" | sed 's#.*refs/tags/##; s#\^{}##' | sort -V | tail -1)
+LATEST_TAG=$(vox_newest_tag "$TAGS")
 LATEST_SHA=$(vox_tag_commit "$TAGS" "$LATEST_TAG")
 HAS_UPDATE=$(vox_pin_update "$UPSTREAM_URL" "$CURRENT_SHA" "$LATEST_SHA" "$TAGS") || HAS_UPDATE=unknown
 
