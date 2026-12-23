@@ -265,8 +265,9 @@ object VoxIpc {
      * which asks Notes and Expenses for that day's records. Declared here beside [VISION_PACKAGE]
      * and [HUB_PACKAGE] for the same reason: a package name is part of the cross-app contract, and
      * a copy of it living in each caller is a typo away from a silently-unreachable satellite that
-     * nothing catches at compile time. [com.voxapps.ipc.VoxAppsDiscovery.COMMANDER_PACKAGE] is the
-     * fifth, kept next to the discovery helpers that use it.
+     * nothing catches at compile time. Commander's is
+     * [com.voxapps.ipc.VoxAppsDiscovery.COMMANDER_PACKAGE], kept next to the discovery helpers that
+     * use it.
      */
     const val NOTES_PACKAGE = "com.voxapps.notes"
     const val EXPENSES_PACKAGE = "com.voxapps.expenses"

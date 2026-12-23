@@ -9,7 +9,9 @@ package com.voxapps.identity
  * carries on, which is the hardest kind of failure to reason about.
  *
  * Renaming the repository, or forking the family somewhere else, changes this file and the JSON
- * assets that the apps ship: the download URLs and user agents in those are written out in full.
+ * that writes the address out in full, in download URLs and user agents: Commander's schemas in
+ * remote-schemas/, which every build copies over the ones in its assets, and Vision's
+ * ocr_models.json.
  */
 object VoxRepo {
 

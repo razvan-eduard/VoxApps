@@ -181,11 +181,11 @@ object VoxDataTransferClient {
             setPackage(packageName)
             putExtra(VoxIpc.EXTRA_PAYLOAD, command.toJson())
             // A stopped app — force-stopped, or installed and never opened — receives no broadcast
-            // at all without this, no matter that setPackage targets it, and the caller sees a
-            // timeout indistinguishable from a slow reply. See [VoxAppsDiscovery.ping]'s comment
-            // for what the flag does not cover. It matters in both directions here: Hub reaching a
-            // satellite for a scheduled sync, and a satellite reaching Hub for a manual push —
-            // Hub can be stopped like any other app.
+            // at all without this, no matter that setPackage targets it. The result is null then,
+            // as it is after a timeout, so the caller cannot tell it from a slow reply. See
+            // [VoxAppsDiscovery.ping]'s comment for what the flag does not cover. It matters in
+            // both directions here: Hub reaching a satellite for a scheduled sync, and a satellite
+            // reaching Hub for a manual push — Hub can be stopped like any other app.
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
         return withTimeoutOrNull(timeoutMs) {
