@@ -35,9 +35,8 @@ fun NamesSettingsTab(
     val context = LocalContext.current
     val provided = FieldVocabularies.provided(context)
 
-    // The page scrolls on its own, as every settings page here does: the modifier it is handed
-    // only fills and pads. Without it the lists end wherever the screen does, and a term past the
-    // fold is counted but unreachable.
+    // The page scrolls on its own: the modifier it is handed only fills and pads. Without it the
+    // lists end wherever the screen does, and a term past the fold is counted but unreachable.
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())

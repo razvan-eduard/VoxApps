@@ -118,8 +118,8 @@ fun CategoriesSettingsTab(
     var checkedEntries by remember(resolvedEntries) { mutableStateOf(resolvedEntries.indices.toSet()) }
 
     // The page scrolls, not the list inside it: a list that scrolls on its own takes the whole
-    // height it is given and clips everything below it — which is where the button that adds a
-    // category, and every section under it, happened to be.
+    // height it is given and clips everything below it — here the button that adds a category, and
+    // every section under it.
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)

@@ -281,13 +281,15 @@ data class ExpensesSettings(
     val themeColored: Boolean = true,
     val onboardingCompleted: Boolean = false,
     /** Off by default — attaching a photo costs real LLM tokens on top of the free OCR text a scan
-     *  already provides. Only takes effect when Vision's own "send photo to AI" setting also
-     *  provided a downscaled copy — this is the per-satellite half of that decision, not a
-     *  standalone override. See [attachPhotoOnRetry] for the separate retry-specific toggle. */
+     *  already provides. When on, a request that creates an expense from a scan carries the photo as
+     *  well, of several pages the first one, if the configured engine is multimodal. Vision's own
+     *  "send photo to AI" setting has no part in it. See [attachPhotoOnRetry] for the requests about
+     *  an expense that is already stored. */
     val attachPhotoOnScan: Boolean = false,
-    /** Separate from [attachPhotoOnScan] since retry (re-sending already-staged OCR text after a
-     *  failed parse) is a distinct, less frequent code path — a user might want the photo attached
-     *  on a fresh scan but not want it re-sent every retry, or vice versa. */
+    /** The same for the requests about an expense that is already stored: the retry of a failed scan
+     *  and the readings of its attachments. Separate from [attachPhotoOnScan] since these are a
+     *  distinct, less frequent code path — a user might want the photo attached on a fresh scan but
+     *  not want it re-sent every retry, or vice versa. */
     val attachPhotoOnRetry: Boolean = false,
     /** Off by default. When on, attaching the FIRST photo to an already-saved expense that
      *  currently has none at all (no original receipt scan, no manual attachment — see

@@ -86,14 +86,13 @@ import androidx.compose.material3.OutlinedTextField
 private const val FORCE_CHECK_COOLDOWN_MILLIS = 5000L
 
 /**
- * Best-effort deep link to Honor/Huawei's own "App launch management" screen — confirmed on-device
- * (via logcat: "Service starting has been prevented by iaware or trustsbase") that this OEM's own
- * background-process manager can block [PaymentNotificationListenerService] from ever rebinding
+ * Best-effort deep link to the "App launch management" screen of Honor phones. The background-process
+ * manager of Honor and Huawei can block [PaymentNotificationListenerService] from ever rebinding
  * after the process is killed, independently of (and not fixed by) the stock-Android battery
- * optimization exemption already offered above. There's no public Intent action for this screen, so
- * this targets the known component directly and falls back to this app's own App Info page — where
- * some OEM skins surface the same "Auto-launch"/"Run in background" controls — if that component
- * isn't present at all (e.g. a non-Honor/Huawei device).
+ * optimization exemption that the same card offers. There's no public Intent action for this screen,
+ * so this targets the component of Honor's system manager directly and falls back to this app's own
+ * App Info page — where some OEM skins surface the same "Auto-launch"/"Run in background" controls —
+ * if that component isn't present at all, as on a phone of another make.
  */
 private fun openAppLaunchManagement(context: Context) {
     val honorStartupManager = Intent().apply {
@@ -178,7 +177,7 @@ fun NotificationCaptureSettingsTab(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // forceRecheckNow() dispatches one broadcast per currently-visible notification and returns
+    // forceRecheckNow() re-reads the currently-visible notifications on a coroutine and returns
     // immediately (fire-and-forget, no completion callback) — the button gives no feedback beyond a
     // toast, which invites an impatient double-tap that would dispatch (and, with auto-accept on,
     // insert) the same notification twice. A short cooldown after each tap is the simplest guard
@@ -229,30 +228,27 @@ fun NotificationCaptureSettingsTab(
     }
 
     // Hoisted above the list rather than declared beside BankAccountsSettingsCard/VocabularySettingsCard
-    // below: a LazyColumn's own item{}/items{} builder lambda is not itself @Composable, so a
-    // remember/collectAsStateWithLifecycle call has to happen up here, in the enclosing composable,
-    // for the items further down to simply read the result.
+    // below: a LazyColumn disposes an item that scrolls out of view, so a remember or a collection
+    // inside one would start over, the lists empty at first, each time the item comes back.
     val provided = remember(settings) { FieldVocabularies.provided(context) }
     val accounts by stateManager.bankAccountsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val banksUsed by stateManager.banksInUse.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // A tap stages the confirmation rather than acting at once: this clears every captured payment
-    // AND — since ExpensesStateManager.dismissAllNotificationExpenses now takes each entry's source
+    // AND — since ExpensesStateManager.dismissAllNotificationExpenses takes each entry's source
     // notification out of the shade too — every notification behind them, all in one irreversible
-    // step. The backlog this exists for is exactly the size where a mis-tap would be expensive.
+    // step. The longer the backlog, the more a mis-tap would cost.
     var confirmingDismissAll by remember { mutableStateOf(false) }
 
-    // This tab's caller (SettingsScreen) passes a plain Modifier.fillMaxSize() with no scroll of its
-    // own, and this was the only settings tab whose content could ever exceed one screen's height —
-    // confirmed on-device: the payment-source-apps picker's expanded search box + app list were being
-    // laid out below the visible viewport with no way to reach them, not actually empty.
+    // This tab's caller (SettingsScreen) passes a modifier that fills and pads, with no scroll of its
+    // own, so the tab scrolls by itself: without that, whatever is laid out below the visible viewport
+    // has no way to be reached.
     //
-    // Lazy rather than a plain Column+verticalScroll: a backlog of captured payments can run into the
-    // hundreds, and a plain Column composes and lays out every one of their cards — chips, an amount
-    // field, two buttons apiece — at once regardless of what's on screen. Confirmed on-device as the
-    // cause of Dismiss appearing to do nothing on a real phone: the whole list recomposing on every
-    // change was slow enough to make the tap look like it hadn't registered. Each entry gets its own
-    // key (its id) below, so removing one animates and reflows without the rest losing their state.
+    // Lazy rather than a plain Column+verticalScroll: a backlog of captured payments can grow long,
+    // and a plain Column composes and lays out every one of their cards — chips, an amount field, two
+    // buttons apiece — at once regardless of what's on screen. With a long one that can make each
+    // change slow enough for a tap on Dismiss to look like it hadn't registered. Each entry gets its
+    // own key (its id) below, so removing one doesn't cost the rest their state.
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(16.dp),
@@ -306,13 +302,9 @@ fun NotificationCaptureSettingsTab(
 
                 // Distinct from (and, on an affected OEM, more load-bearing than) the battery-optimization
                 // exemption above: Honor/Huawei's own "App launch management" gate can block this service
-                // from ever rebinding after the process is killed — confirmed on-device via logcat
-                // ("Service starting has been prevented by iaware or trustsbase") — independently of whatever
-                // ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS reports, since that's a separate, stock-Android
-                // mechanism this OEM's own manager sits on top of. No public Intent action reaches this
-                // screen directly, so this best-effort deep-links straight to that OEM's known component and
-                // falls back to this app's own App Info page (where "Launch" / "Auto-launch" controls live on
-                // some OEM skins) if that component isn't present at all.
+                // from ever rebinding after the process is killed, whether or not that exemption is
+                // granted, since the exemption is a separate, stock-Android mechanism this OEM's own
+                // manager sits on top of. See openAppLaunchManagement for how the button gets there.
                 Text(
                     languageManager.getString("app_launch_management_warning"),
                     style = MaterialTheme.typography.bodySmall,
@@ -330,11 +322,11 @@ fun NotificationCaptureSettingsTab(
                         if (!accessGranted) {
                             Toast.makeText(context, languageManager.getString("grant_notification_access_button"), Toast.LENGTH_SHORT).show()
                         } else if (!forceCheckOnCooldown) {
-                            // Re-checks every notification currently in the shade directly against the
-                            // "already processed" guard, bypassing it entirely for this explicit user action
-                            // (see PaymentNotificationListenerService.forceRecheckNow's doc comment) — no
-                            // longer relies on wiping the whole processed-keys history + hoping the OS honors
-                            // a rebind request, which this OEM can silently block outright.
+                            // Re-reads every notification currently in the shade, bypassing the "already
+                            // processed" guard entirely for this explicit user action (see
+                            // PaymentNotificationListenerService.forceRecheckNow's doc comment). It goes
+                            // through the bound listener; without one, all it can do is ask the OS for a
+                            // rebind, which some OEMs silently block outright.
                             PaymentNotificationListenerService.forceRecheckNow(context)
                             Toast.makeText(context, languageManager.getString("force_check_notifications_started"), Toast.LENGTH_SHORT).show()
                             forceCheckOnCooldown = true
@@ -377,13 +369,12 @@ fun NotificationCaptureSettingsTab(
                     Text(languageManager.getString("rescan_apps"))
                 }
                 if (installedApps.isEmpty()) {
-                    // Confirmed on-device: LauncherAppsCache.scan() (getInstalledApplications) is correctly
-                    // implemented and QUERY_ALL_PACKAGES is granted at the stock-Android level, but this
-                    // still comes back empty on Honor/MagicOS — logcat shows a separate OEM-only gate,
-                    // ApplicationPackageManager.checkGetInstalledAppsPermissionStatus, denying the request.
-                    // That toggle isn't exposed via a stable public Intent action, so the most reliable thing
-                    // this app can do is point the user at its own App Info page, where this OEM surfaces the
-                    // "Get installed apps" permission under Permissions / Other permissions.
+                    // LauncherAppsCache.scan() (getInstalledApplications) can come back empty on
+                    // Honor/MagicOS although QUERY_ALL_PACKAGES is granted at the stock-Android level: a
+                    // separate OEM-only gate, the "Get installed apps" permission, denies the request.
+                    // That toggle isn't exposed via a stable public Intent action, so the most reliable
+                    // thing this app can do is point the user at its own App Info page, where this OEM
+                    // surfaces it under Permissions / Other permissions.
                     Text(
                         languageManager.getString("installed_apps_empty_warning"),
                         style = MaterialTheme.typography.bodySmall,
@@ -631,12 +622,12 @@ fun NotificationCaptureSettingsTab(
                 onAutoCreateFromNotificationsChange = { stateManager.setAutoCreateAccountsFromNotifications(it) },
                 onUpdate = { stateManager.updateBankAccount(it) },
                 onDelete = { stateManager.deleteBankAccount(it) },
-                // The same list the classifier reads a message's issuer with, so an account's bank and
-                // a capture's bank cannot drift into being two different vocabularies.
                 // The banks in play, and the whole vocabulary only a search away.
                 bankNames = remember(banksUsed, settings.customBanks) {
                     (banksUsed + settings.customBanks).distinctBy { it.lowercase() }.sorted()
                 },
+                // The same list the classifier reads a message's issuer with, so an account's bank and
+                // a capture's bank cannot drift into being two different vocabularies.
                 knownBanks = remember(provided.banks, settings.customBanks, settings.disabledBanks) {
                     FieldVocabularies.merge(provided.banks, settings.customBanks, settings.disabledBanks)
                 },
@@ -654,9 +645,9 @@ fun NotificationCaptureSettingsTab(
         }
 
         item {
-            // The one vocabulary that stays here: a refusal is a thing a notification says, and this
-            // list is what stops one becoming an expense. The names — banks, shops, designators — moved
-            // to the data they belong to; see NamesSettingsTab.
+            // The one vocabulary on this screen: a refusal is a thing a notification says, and this
+            // list is what stops one becoming an expense. The names — banks, shops, designators — stand
+            // with the data they belong to; see NamesSettingsTab.
             VocabularySettingsCard(
                 provided = provided.stopWords,
                 custom = settings.customStopWords,
@@ -678,10 +669,9 @@ fun NotificationCaptureSettingsTab(
                 )
             }
 
-            // Each entry is its own lazy item, keyed on its id — the reason this section exists
-            // outside a single SettingsSectionCard wrapping a forEach any more (see the LazyColumn
-            // comment above): a backlog running into the hundreds must not compose and lay out every
-            // card at once just because a handful are on screen.
+            // Each entry is its own lazy item, keyed on its id, rather than one of a forEach inside a
+            // single SettingsSectionCard (see the LazyColumn comment above): a long backlog must not
+            // compose and lay out every card at once just because a handful are on screen.
             items(pendingEntries, key = { it.id }) { entry ->
                 // A capture whose message never said how much: everything else is known, so the
                 // entry is worth keeping and the one missing figure is asked for here rather

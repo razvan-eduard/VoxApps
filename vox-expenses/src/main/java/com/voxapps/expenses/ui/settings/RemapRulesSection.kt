@@ -405,7 +405,7 @@ private fun RemapRuleEditSheet(
 ) {
     var name by remember { mutableStateOf(initial.name) }
     // Alternatives, each a set of conditions that must all hold — see VoxTriggerEditor. A trigger
-    // written before a field could repeat decodes as one alternative, which is what it always meant.
+    // stored without groups, as a flat list or as one value a field, decodes as one alternative.
     var groups by remember {
         mutableStateOf(
             RemapConditionsJson.decode(

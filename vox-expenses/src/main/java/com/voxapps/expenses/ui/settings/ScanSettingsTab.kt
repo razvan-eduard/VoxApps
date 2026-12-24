@@ -24,12 +24,13 @@ import com.voxapps.expenses.state.ExpensesStateManager
 import com.voxapps.expenses.ui.LocalLanguageManager
 
 /**
- * Everything about reading a receipt, in one place instead of scattered through the general page.
+ * The settings for reading a receipt.
  *
- * These settings answer one question between them — what happens to a photographed document — and
- * they were interleaved with fingerprints, currencies and widget borders, which made the page long
- * without making any of it easier to find. They are banded here by what each band decides: what
- * leaves the device, what is read from the document, and what happens once a scan lands.
+ * They answer one question between them — what happens to a photographed document — and are banded
+ * here by what each band decides: what leaves the device, what is read from the document, and what
+ * happens once a scan lands. One switch stands outside its band: the one that sends the photo on a
+ * retry is in the second. What a scan adds to the names and to the accounts is switched beside
+ * those, in [NamesSettingsTab] and [BankAccountsSettingsCard].
  */
 @Composable
 fun ScanSettingsTab(
@@ -44,7 +45,7 @@ fun ScanSettingsTab(
     ) {
         SettingsSectionCard(languageManager.getString("scan_zone_sent")) {
             // --- Attach photo to AI on scan (opt-in; costs real LLM tokens on top of free OCR text,
-            // and only takes effect when Vision's own "send photo to AI" setting also provided one). ---
+            // and only takes effect with a multimodal engine — see MultimodalAttachmentResolver). ---
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(languageManager.getString("attach_photo_on_scan"), style = MaterialTheme.typography.bodyLarge)
@@ -117,8 +118,8 @@ fun ScanSettingsTab(
                 }
             }
 
-            // --- Attach photo to AI on retry (separate from scan-time — retry re-sends already-staged
-            // OCR text after a failed parse, a distinct and less frequent code path). ---
+            // --- Attach photo to AI on retry (separate from scan-time — this one is for a photo of
+            // an expense that is already there: the retry of a stub, the reading of an attachment). ---
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(languageManager.getString("attach_photo_on_retry"), style = MaterialTheme.typography.bodyLarge)

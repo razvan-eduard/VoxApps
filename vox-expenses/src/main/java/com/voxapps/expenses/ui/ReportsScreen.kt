@@ -51,11 +51,10 @@ private enum class ReportPeriod { WEEK, MONTH, YEAR, ALL_TIME }
 private data class CategoryTotal(val category: Category?, val amount: Double)
 
 /**
- * Textual/tabular spend report (no charting library decision made yet — see
- * `docs/BUILD_TIME_DEPENDENCIES.md`-style deferral precedent elsewhere in this repo; a follow-up can
- * swap this for a chart without changing the underlying data). Converts each expense's own currency
- * into the home currency via [ExchangeRateRepository] (Stage 5's cached-rate infrastructure) before
- * summing, so mixed-currency expenses roll into one meaningful total.
+ * Textual/tabular spend report: what went out and what came in over the chosen period, and the
+ * spending of each category as a row with a plain bar. Converts each expense's own currency into the
+ * home currency via [ExchangeRateRepository] before summing, so mixed-currency expenses roll into one
+ * meaningful total. An expense that cannot be converted is left out of it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
