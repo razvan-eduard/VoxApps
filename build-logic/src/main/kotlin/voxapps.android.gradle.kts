@@ -54,6 +54,15 @@ extensions.findByType<ApplicationExtension>()?.apply {
     }
 }
 
+// Every app ships its translations as assets, and its TranslationParityTest reads them from the source
+// folder. No compiler sees those files, so without this a change to one leaves the tests up to date. A
+// module whose tests read other files of that kind declares them in its own build file.
+pluginManager.withPlugin("com.android.application") {
+    tasks.withType<Test>().configureEach {
+        inputs.dir("src/main/assets/translations").withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+}
+
 // The CycloneDX report of an app is the SBOM of its release (scripts/generate_sbom.sh), so it covers
 // what the release APK links. Without this it covers every configuration that Gradle can resolve: those
 // of the tests, of the debug build and of the build's own tools too.

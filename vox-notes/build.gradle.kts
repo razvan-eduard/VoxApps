@@ -111,7 +111,9 @@ dependencies {
     testImplementation("org.json:json:20260719")
 }
 
-// The Gson keep-rule test reads proguard-rules.pro, so a change there must invalidate the test task.
+// The Gson keep-rule test reads proguard-rules.pro and VoxCommandReceiverManifestTest reads the
+// manifest, so a change to either must invalidate the test task.
 tasks.withType<Test>().configureEach {
     inputs.file("proguard-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("src/main/AndroidManifest.xml").withPathSensitivity(PathSensitivity.RELATIVE)
 }

@@ -31,3 +31,11 @@ dependencies {
     testImplementation("org.json:json:20260719")
     testImplementation(libs.gson)
 }
+
+// SchemaKeepRulesTest reads consumer-rules.pro, and the tests of the readers read the shipped receipt
+// templates from the source folder. No compiler sees those files, so a change to one has to invalidate
+// the test task here.
+tasks.withType<Test>().configureEach {
+    inputs.file("consumer-rules.pro").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir("src/main/assets/schemas").withPathSensitivity(PathSensitivity.RELATIVE)
+}
