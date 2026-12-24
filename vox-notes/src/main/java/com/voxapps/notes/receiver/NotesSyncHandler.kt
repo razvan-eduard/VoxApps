@@ -29,11 +29,11 @@ import com.voxapps.design.color.VoxColorPalette
  * pushed ([VoxCommand.uids]) travel at every rung. Deltas are paged ([SyncPaging]) so a large first
  * sync crosses the binder boundary in bounded pieces.
  *
- * On the wire, every field the entity has travels, and the category travels by NAME (a local Room
- * id has no meaning on another phone). A key holding an explicit JSON null means "this field IS
- * null" and overwrites; an ABSENT key means the sending build never knew the field, and the merge
- * keeps the local row's value — so an older peer's narrower delta can't blank fields it never
- * heard of.
+ * On the wire, every field the entity has travels but its local id and its origin stamp, and the
+ * category travels by NAME (a local Room id has no meaning on another phone). A key holding an
+ * explicit JSON null means "this field IS null" and overwrites; an ABSENT key means the sending
+ * build never knew the field, and the merge keeps the local row's value — so an older peer's
+ * narrower delta can't blank fields it never heard of.
  *
  * Rows a merge INSERTS are stamped with the sending device's identity
  * ([VoxCommand.sourceDeviceId]/[VoxCommand.sourceDeviceName]) as their provenance; an update never
@@ -117,7 +117,7 @@ class NotesSyncHandler(
         val local = notesRepo.notesSnapshot()
         val localByUid = local.associateBy { it.uid }
 
-        // Same auto-create-by-name convention NotesExportImportHandler.import() already uses.
+        // Same auto-create-by-name convention that NotesExportImportHandler.importData() uses.
         // Categories are fetched once per merge, not per-entry.
         val existingCategories = notesRepo.categories.first().toMutableList()
         val nameToId = existingCategories.associate { it.name.lowercase() to it.id }.toMutableMap()

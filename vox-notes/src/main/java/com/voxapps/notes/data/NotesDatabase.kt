@@ -27,7 +27,8 @@ abstract class NotesDatabase : RoomDatabase() {
     companion object {
         @Volatile private var instance: NotesDatabase? = null
 
-        /** v1 (notes only) → v2: add categories table + notes.categoryId (nullable FK). Preserves data. */
+        /** v1 (notes only) → v2: add categories table + notes.categoryId (nullable, no DB foreign
+         *  key — see [Note]) + notes.title. Preserves data. */
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -103,15 +104,6 @@ abstract class NotesDatabase : RoomDatabase() {
             }
         }
 
-        // Lets several photos captured/picked in one burst/selection be tied together as a single
-        // multi-page attachment group (see AttachmentEntity's doc comment) — null groupId (every
-        // pre-existing row) means "a group of one", unchanged behavior.
-        /**
-         * The category notes fall back to when the one they were filed under is deleted.
-         *
-         * Seeded rather than assumed: there was no fallback here at all, so a deleted category left
-         * its notes with none — filed nowhere, and reachable only by scrolling everything.
-         */
         private val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE notes ADD COLUMN textHtml TEXT")
@@ -119,8 +111,8 @@ abstract class NotesDatabase : RoomDatabase() {
         }
 
         /**
-         * Record provenance — see [Note.originDeviceId]. Existing rows backfill to null origin
-         * ("made here"), which is true of every row written before a sync merge could insert one.
+         * Record provenance — see [Note.originDeviceId]. The rows it finds get a null origin, which
+         * reads as "made here".
          */
         private val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -129,6 +121,12 @@ abstract class NotesDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * The category notes fall back to when the one they were filed under is deleted.
+         *
+         * Seeded rather than assumed: with no fallback in the table, the notes of a deleted
+         * category are left with none — filed nowhere, and shown by no category filter.
+         */
         private val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE categories ADD COLUMN isDefault INTEGER NOT NULL DEFAULT 0")
@@ -137,6 +135,9 @@ abstract class NotesDatabase : RoomDatabase() {
             }
         }
 
+        // Lets several photos captured/picked in one burst/selection be tied together as a single
+        // multi-page attachment group (see AttachmentEntity's doc comment). The rows it finds get a
+        // null groupId, which means "a group of one".
         private val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE attachments ADD COLUMN groupId TEXT")
@@ -158,8 +159,8 @@ abstract class NotesDatabase : RoomDatabase() {
                 .openHelperFactory(factory)
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 // A brand-new install never runs a Migration — Room creates the current schema
-                // straight from the entities — so the fallback is seeded for that path too. A first
-                // note with nothing to file it under should land somewhere that says so.
+                // straight from the entities — so the fallback is seeded for that path too. Without
+                // it, a category deleted there would leave its notes with none.
                 .addCallback(object : RoomDatabase.Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

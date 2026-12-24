@@ -15,15 +15,17 @@ import android.os.Looper
  * Bridges an NFC-exchanged [PairedPeer.peerId] to an actual, connectable Bluetooth MAC address —
  * necessary because Android forbids an app from reading its own adapter's address (see
  * [PairedPeer]'s doc comment), so the CLIENT side has to *discover* the SERVER side instead of being
- * told its MAC directly. Both halves are one-time, pairing-only steps: once [resolveMac] succeeds,
+ * told its MAC directly. Both halves belong to pairing and not to a sync: once [resolveMac] succeeds,
  * the MAC is cached on [PairedPeer.bluetoothMac] and every later sync (menu-triggered or scheduled)
- * connects to it directly — no repeat discovery, no repeat discoverability prompt.
+ * connects to it directly — no repeat discovery, no repeat discoverability prompt. The buttons on a
+ * peer's card ([SyncScreen]) run them again for an address that is missing or stale.
  *
- * Every call here assumes [SyncScreen] already obtained BLUETOOTH_SCAN/CONNECT/ADVERTISE (API 31+) or
- * ACCESS_FINE_LOCATION (below) before invoking it — but each Bluetooth API call is still wrapped in a
- * literal try/catch for [SecurityException], both because a permission can be revoked between the
- * check and the call, and because lint's static MissingPermission check specifically requires a
- * syntactic catch block here (it doesn't trust `runCatching`, or a caller-side check it can't trace).
+ * The calls here need BLUETOOTH_SCAN/CONNECT/ADVERTISE (API 31+) or ACCESS_FINE_LOCATION (below).
+ * [SyncScreen] obtains them before it waits for a tap, but it checks none of them when those buttons
+ * are pressed, nor on the phone that is tapped. So each Bluetooth API call is wrapped in a literal
+ * try/catch for [SecurityException]: a permission can be missing or be revoked, and lint's static
+ * MissingPermission check specifically requires a syntactic catch block here (it doesn't trust
+ * `runCatching`, or a caller-side check it can't trace).
  */
 object BluetoothPeerResolver {
     private const val NAME_PREFIX = "VoxHub-"
@@ -42,10 +44,11 @@ object BluetoothPeerResolver {
         (context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
     /**
-     * Server-role step: called once the user has granted the [buildDiscoverableIntent] request, sets
-     * this device's classic Bluetooth name to something [resolveMac] on the peer can recognize.
-     * Returns the previous name so the caller can restore it via [restoreName] once the discovery
-     * window has closed. Requires BLUETOOTH_CONNECT (API 31+) to already be granted.
+     * Server-role step: sets this device's classic Bluetooth name to something [resolveMac] on the
+     * peer can recognize. Called right after the [buildDiscoverableIntent] request goes out, without
+     * a wait for the user's answer. Returns the previous name so the caller can restore it via
+     * [restoreName] once the discovery window has closed. Requires BLUETOOTH_CONNECT (API 31+) to
+     * already be granted.
      */
     fun advertiseAs(context: Context, localPeerId: String): String? {
         val adapter = adapterOf(context) ?: return null
@@ -71,7 +74,10 @@ object BluetoothPeerResolver {
     /**
      * Client-role step: scans for [remotePeerId]'s [advertiseAs]-set device name and resolves its
      * MAC. Requires BLUETOOTH_SCAN (API 31+) / ACCESS_FINE_LOCATION (below) to already be granted.
-     * [onResult] fires on the main thread with the resolved MAC, or null on timeout/no match.
+     * [onResult] fires on the main thread with the resolved MAC, or null on timeout/no match. With
+     * no Bluetooth adapter, or when startDiscovery throws (no BLUETOOTH_SCAN), it gets null at once,
+     * on the caller's thread. When startDiscovery only returns false, as it does with Bluetooth off
+     * or without ACCESS_FINE_LOCATION below API 31, the null comes with the timeout.
      */
     fun resolveMac(
         context: Context,

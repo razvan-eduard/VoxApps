@@ -49,9 +49,9 @@ interface HubSettingsRepository {
     suspend fun setVoxConnectMonitoredApp(domain: String, monitored: Boolean)
 
     /** Bulk overwrite from Hub's own local Backup & Restore card — writes every portable field in
-     *  one DataStore edit (mirrors every satellite app's identical `restoreSettings`). Device-local
-     *  runtime state ([HubSettings.lastBackupSuccess] and friends, [HubSettings.voxConnectEnabled]/
-     *  [HubSettings.voxConnectPort]) is deliberately never part of [settings] here — see
-     *  `HubBackupSettingsSection`'s export-side exclusion of the same fields. */
+     *  one DataStore edit (mirrors the `restoreSettings` of Notes, Expenses and Calendar).
+     *  Device-local runtime state ([HubSettings.lastBackupSuccess] and friends,
+     *  [HubSettings.voxConnectEnabled]/[HubSettings.voxConnectPort]) is deliberately left alone,
+     *  whatever [settings] holds. */
     suspend fun restoreSettings(settings: HubSettings)
 }

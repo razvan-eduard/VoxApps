@@ -22,9 +22,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Vox Hub's export/import for this app, extracted from the BroadcastReceiver so it's unit-testable
- * without Android (mirrors [NotesReadResponder]). Respects the same biometric-lock gate as reads —
- * an export/import request while the app is locked never touches the DB.
+ * Backup export/import for this app, asked for by Vox Hub and by the app's own backup settings, kept
+ * out of the BroadcastReceiver so it's unit-testable without Android (mirrors [NotesReadResponder]).
+ * Respects the same biometric-lock gate as reads — an export/import request while the app is locked
+ * never touches the DB.
  */
 class NotesExportImportHandler(
     context: Context,
@@ -110,12 +111,14 @@ class NotesExportImportHandler(
 
         var notesCreated = 0
         if (root.has("notes")) {
-            // Replace, not merge: importing a notes payload is a restore of that snapshot, not a
-            // merge with whatever's already on this device — so instead of per-note duplicate
-            // detection, snapshot the pre-existing notes, insert every imported note, then delete
-            // only the pre-existing ones that plausibly existed when the export was taken
+            // Importing a notes payload is a restore of that snapshot, not a merge with whatever's
+            // already on this device — so instead of per-note duplicate detection, snapshot the
+            // pre-existing notes, restore the imported ones, then delete pre-existing ones as [mode]
+            // says. MERGE deletes only those that plausibly existed when the export was taken
             // (createdAt <= exportedAt) — anything created on this device after the backup, but
-            // before this import ran, is presumed unrelated to the restore and must survive.
+            // before this import ran, is presumed unrelated to the restore and survives.
+            // FULL_OVERRIDE deletes them all, ADDITIVE none. No mode deletes a note that the backup
+            // claims by uid (see importedUids below).
             // Categories are untouched here (they already merge safely by name above).
             val preExistingNotes = notesRepo.notesSnapshot()
             val preExistingByUid = preExistingNotes.associateBy { it.uid }
@@ -171,12 +174,14 @@ class NotesExportImportHandler(
                         text = text,
                         textHtml = n.optStringOrNull("textHtml"),
                         categoryId = categoryId,
-                        // Preserved from the source device, never re-stamped to "now" — see the
-                        // exportedAt comment above for why that would silently undo this fix.
+                        // Preserved from the source device, not re-stamped to the time of this
+                        // import. A re-stamped note would count as created after the backup (see the
+                        // exportedAt comment above), so a second MERGE import of the same file would
+                        // keep it and, where the file holds no uid to match it by, add a copy.
                         createdAt = n.optLong("createdAt", System.currentTimeMillis()),
                         isStub = n.optBoolean("isStub", false),
-                        // Identity and provenance survive the round trip — a backup from before
-                        // they existed minted fresh ones, and still does.
+                        // Identity and provenance survive the round trip. A note that the backup
+                        // holds without them gets a fresh uid and updatedAt, and no origin.
                         uid = uid,
                         updatedAtOverride = n.optLong("updatedAt").takeIf { n.has("updatedAt") },
                         originDeviceId = n.optStringOrNull("originDeviceId"),
@@ -202,20 +207,20 @@ class NotesExportImportHandler(
 }
 
 // Gson reflection over the whole data class, not a hand-maintained field list — a manual allowlist
-// silently falls behind every time a new setting is added (todayEffect*/notifications* were missing
-// before this fix). onboardingCompleted is the one deliberate exclusion (device-local UI state, not
-// portable user data — see its own doc comment); reset rather than omitted so import's
-// Gson.fromJson always has every field present. Mirrors vox-commander's CommanderExportHandler, the
-// only handler in this codebase that didn't suffer this drift.
+// silently falls behind every time a new setting is added. onboardingCompleted is the one deliberate
+// exclusion (device-local UI state, not portable user data — see its own doc comment): the export
+// always says false, and restoreSettings does not write it. Mirrors vox-commander's
+// CommanderExportHandler.
 private fun NotesSettings.toJson(): JSONObject =
     JSONObject(VoxSettingsRoundTrip.toJson(copy(onboardingCompleted = false)))
 
-/** Returns Room/DataStore defaults for [NotesSettings] if [this] isn't valid JSON for it (e.g. a
- *  corrupt/foreign import file). */
+/** Returns the defaults of [NotesSettings] where [this] doesn't parse as one: a value that Gson can't
+ *  read into its field throws there, and [VoxSettingsRoundTrip] catches it. A missing key keeps its
+ *  default and an unknown one is skipped, so a foreign object gives the defaults as well. A null
+ *  under the key of a non-null String setting arrives as null, past Kotlin's types (see
+ *  [VoxSettingsRoundTrip]'s doc): [NotesSettings.scanLlmLevel]/[NotesSettings.voiceLlmLevel] alone
+ *  are coalesced back to their default, and for any other one copy() throws. */
 private fun JSONObject.toNotesSettings(): NotesSettings =
-    // scanLlmLevel/voiceLlmLevel get a null-coalesce: Gson leaves them genuinely null when an older
-    // payload is missing the key entirely (see VoxSettingsRoundTrip's doc), and restore writes them
-    // into DataStore non-null.
     VoxSettingsRoundTrip.parseOrDefault(toString(), NotesSettings::class.java, NotesSettings()) { parsed ->
         parsed.copy(
             scanLlmLevel = parsed.scanLlmLevel ?: NotesSettings().scanLlmLevel,

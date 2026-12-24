@@ -13,14 +13,15 @@ private const val TAG = "BackupZipWriter"
 /**
  * Builds the `export.json` (+ optional per-domain attachment zips) archive shared by both the
  * interactive "Export" button ([com.voxapps.hub.ui.HubScreen]) and the scheduled [BackupWorker] —
- * the only difference between the two call sites is where [outputStream] points (a SAF-picked
- * `Uri` vs. a fixed on-disk `File`), so this is the one place the zip format itself is defined.
+ * the two call sites differ in where [outputStream] points (a SAF-picked `Uri` vs. a fixed on-disk
+ * `File`). `:core:backup`'s VoxLocalBackupFile writes the same zip format for an app's own backup,
+ * and Hub and the app can each import a file of the other, so a change of the format goes into both.
  *
  * [attachmentZipEntries] keys are the literal nested zip-entry names to write (not domain names) —
- * pushing that naming decision to the callers, which already know the difference between Expenses'
- * pre-existing receipts zip (`"expenses-receipts.zip"`, kept exactly as-is so already-created backup
- * files stay restorable) and any domain's newer attachments zip (`"$domain-attachments.zip"`, see
- * `:core:attachments`) — a single domain can legitimately contribute both as separate entries.
+ * pushing that naming decision to the callers, which take them from [zipEntriesFor]: Expenses'
+ * receipts zip (`"expenses-receipts.zip"`) and any domain's attachments zip
+ * (`"$domain-attachments.zip"`, see `:core:attachments`) — a single domain can legitimately
+ * contribute both as separate entries.
  */
 object BackupZipWriter {
     fun write(

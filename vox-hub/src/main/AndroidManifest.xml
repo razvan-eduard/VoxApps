@@ -25,10 +25,10 @@
 
     <!-- VoxConnect Bridge (see :core:voxconnect's VoxConnectServer): an embedded local HTTP+WebSocket
          server a paired desktop app connects to over WiFi. Binding even a local listening socket
-         requires INTERNET on Android. WAKE_LOCK + ACCESS_WIFI_STATE back a WifiLock/WakeLock held
-         only while the bridge is running — confirmed on-device that without it, the WiFi radio's
-         power-save mode on screen-off wedges the embedded server's accept loop until the app is
-         force-restarted (the process itself isn't killed; new connections just stop completing). -->
+         requires INTERNET on Android. WAKE_LOCK backs a WifiLock and a WakeLock, held only while the
+         bridge is running — without them, the WiFi radio's power-save mode on screen-off wedges the
+         embedded server's accept loop until the app is force-restarted (the process itself isn't
+         killed; new connections just stop completing). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -70,9 +70,11 @@
             </intent-filter>
         </activity>
 
-        <!-- Grants Expenses temporary read access to a receipts zip staged here after extracting it
-             from a picked import bundle (see HubScreen's readExportDocument) — the reverse direction
-             of the same FileProvider mechanism Expenses uses to hand Hub photos on export. -->
+        <!-- Grants a satellite temporary read access to its receipts or attachments zip, staged here
+             after extracting it from a picked import bundle (see HubScreen's readExportDocument) —
+             the reverse direction of the same FileProvider mechanism the satellites use to hand Hub
+             photos on export. Also serves the past backups that the settings screen shares or hands
+             to a restore. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.voxapps.hub.fileprovider"

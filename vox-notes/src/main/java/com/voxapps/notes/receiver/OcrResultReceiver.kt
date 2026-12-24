@@ -37,12 +37,14 @@ private const val NOTES_FILE_PROVIDER_AUTHORITY = com.voxapps.notes.data.NotesAt
 /**
  * Notes' end of Vision's generic OCR hook — two distinct task families, dispatched by prefix (not
  * exact match, so a colon-suffixed task like an attachment capture's `:$noteId` still routes
- * correctly): [LlmTasks.NOTE_SCAN_CLEANUP] (the "Scan a note" flow — forwards the raw scanned
- * text to Commander's generic LLM hook for cleanup; the actual note gets created when that cleanup
+ * correctly): [LlmTasks.NOTE_SCAN_CLEANUP] (the "Scan a note" flow — hands the raw scanned text to
+ * [NoteScanFlow], which at the offline rung creates the note right here, and at the full one asks
+ * Commander's generic LLM hook for cleanup; the actual note then gets created when that cleanup
  * reply lands in [LlmResultReceiver]) and [LlmTasks.NOTE_ATTACHMENT_CAPTURE] (adding a photo to a
- * note — always produceOCR=false here, so this just stages the photo(s) and commits AttachmentEntity
- * row(s), no LLM round-trip at all). Guarded by the shared `com.voxapps.vox.permission.OCR_RESULT`
- * signature permission (declared once in `:core:ipc`). Mirrors vox-calendar's `OcrResultReceiver`.
+ * note — this just stages the photo(s) and commits AttachmentEntity row(s), with no look at a text
+ * that comes along and no LLM round-trip at all). Guarded by the shared
+ * `com.voxapps.vox.permission.OCR_RESULT` signature permission (declared once in `:core:ipc`).
+ * Mirrors vox-calendar's `OcrResultReceiver`.
  */
 class OcrResultReceiver : BroadcastReceiver() {
 
@@ -74,12 +76,11 @@ class OcrResultReceiver : BroadcastReceiver() {
             return
         }
 
-        // A batch Scan session's single reply (see VoxOcrRequest.CAPTURE_MODE_BATCH) — Vision now
-        // OCRs every photo itself before replying (see VoxOcrResult.rawTexts' doc comment for why:
-        // the old design sent imageUris only and expected this receiver to relaunch Vision once per
-        // photo afterward, which Android's background-execution restrictions silently block). Each
-        // (imageUri, text) pair becomes its own independent note, same forwarding-to-Commander logic
-        // as a single-shot reply, just looped.
+        // A batch Scan session's single reply (see VoxOcrRequest.CAPTURE_MODE_BATCH) — Vision OCRs
+        // every photo itself before replying, since Android's background-execution restrictions
+        // silently block a relaunch of Vision from this receiver (see VoxOcrResult.rawTexts' doc
+        // comment). Each (imageUri, text) pair whose text is not blank becomes its own independent
+        // note, through the same call as a single-shot reply, just looped.
         if (result.status == VoxOcrResult.STATUS_SUCCESS && result.rawText == null && result.rawTexts.isNotEmpty()) {
             val container = (context.applicationContext as NotesApplication).container
             if (!VoxAppsDiscovery.isCommanderInstalled(context)) {
@@ -112,9 +113,9 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
 
         val container = (context.applicationContext as NotesApplication).container
-        // Rare edge case (the Scan entry point itself already checks this before ever launching
-        // Vision) — Commander could still get uninstalled mid-scan. Nothing downstream can do
-        // anything without it, so skip straight to telling the user why.
+        // Rare edge case (the Scan entry points, the one in Vision too, check this before the capture
+        // starts) — Commander could still get uninstalled mid-scan. Without it the scan ends here, at
+        // the offline rung too, so skip straight to telling the user why.
         if (!VoxAppsDiscovery.isCommanderInstalled(context)) {
             Toast.makeText(context, container.languageManager.getString("commander_required_message"), Toast.LENGTH_SHORT).show()
             return
@@ -131,10 +132,11 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
     }
 
-    /** One scanned photo's text -> one new note, forwarded to Commander's generic LLM hook for
-     *  cleanup (the note itself gets created once that cleanup reply lands in [LlmResultReceiver]).
-     *  Shared by a single/stitch reply (exactly one call) and a batch reply (looped, one call per
-     *  accepted photo — see the batch branch above). */
+    /** One scanned text -> one new note, through [NoteScanFlow]: created right here at the offline
+     *  rung, forwarded to Commander's generic LLM hook for cleanup at the full one (the note itself
+     *  gets created once that cleanup reply lands in [LlmResultReceiver]). Shared by a single/stitch
+     *  reply (exactly one call, with its first photo alone) and a batch reply (looped, one call per
+     *  photo with a text — see the batch branch above). */
     private suspend fun forwardScanToCommander(
         context: Context,
         container: com.voxapps.notes.di.NotesContainer,
@@ -146,29 +148,28 @@ class OcrResultReceiver : BroadcastReceiver() {
         val settings = container.settingsRepository.getSnapshot()
         val language = settings.language
 
-        // No receipt-record equivalent here (unlike Expenses) and no retry mechanism, so the
-        // AI-attachment copy only ever needs to live long enough for this one call — staged
-        // into cache, not persisted. Gated on our own attachPhotoOnScan toggle (checked here)
+        // No receipt-record equivalent here (unlike Expenses), so the AI-attachment copy is staged
+        // into cache, not persisted. A request that the queue sends again names the same copy, which
+        // Android may have cleared by then. Gated on our own attachPhotoOnScan toggle (checked here)
         // and Vision having actually provided a downscaled copy in the first place (its own
         // "send photo to AI" setting); the multimodal-engine check happens inside the grant.
-        // A batch reply's per-photo AI copy isn't currently produced by Vision (aiImageUri is
-        // null for those calls) — same limitation the old headless-relaunch design had.
+        // A batch or a stitch reply carries no such copy (aiImageUri is null for those calls).
         val attachmentUri = if (settings.attachPhotoOnScan) {
             aiImageUri?.let { aiUriString -> stageAndGrantAiCopy(context, aiUriString) }
         } else null
 
         // Unconditionally staged (regardless of scanImageRetention) — mirrors vox-expenses'
         // OcrResultReceiver, and for the same reason: we don't yet know success/failure, and
-        // Vision's own grant on imageUri may not outlive this call. LlmResultReceiver decides
-        // whether to keep it (create an AttachmentEntity) or delete it once the real outcome is
-        // known, per NotesSettings.scanImageRetention.
+        // Vision's own grant on imageUri may not outlive this call. NoteScanFlow decides whether to
+        // keep it (create an AttachmentEntity) or delete it once the real outcome is known, per
+        // NotesSettings.scanImageRetention.
         val stagedImageName = imageUri?.let { uriString ->
             AttachmentFileStore.stage(context, Uri.parse(uriString), NotesAttachments.DIR)
         }
         // One flow, whatever the level: the shared template reads what the device can establish,
         // decides who answers the rest, and either writes the note, keeps it for a person, or asks.
-        // The offline path is not a branch here any more — it is this same call with a level that
-        // asks nothing.
+        // The offline path is no branch of its own — it is this same call with a level that asks
+        // nothing.
         val flow = NoteScanFlow(context, container, stagedImageName)
         val taskWithMeta = if (stagedImageName != null) {
             "${LlmTasks.NOTE_SCAN_CLEANUP}:$stagedImageName"
@@ -194,14 +195,13 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
     }
 
-    /** Stages every returned photo and commits it as a real AttachmentEntity row — no OCR text
-     *  involved at all, Notes never requests it for attachments (see [LlmTasks.
-     *  NOTE_ATTACHMENT_CAPTURE]'s doc comment). A 2+ photo reply (a stitch group — see
-     *  [com.voxapps.ipc.VoxOcrRequest.CAPTURE_MODE_STITCH]) shares one groupId and is marked
-     *  [AttachmentSource.STITCHED] so the zoom view only offers whole-group delete for it; a batch
-     *  reply's photos are independent (ungrouped, [AttachmentSource.MANUAL]) — mirrors vox-calendar's
-     *  OcrResultReceiver.handleAttachmentCapture. Task string shape:
-     *  "$NOTE_ATTACHMENT_CAPTURE:$noteId". */
+    /** Stages every returned photo and commits it as a real AttachmentEntity row. The OCR text that a
+     *  stitch or batch reply brings along is left out, since Notes has no use for it on an
+     *  attachment (see [LlmTasks.NOTE_ATTACHMENT_CAPTURE]'s doc comment). The photos of a 2+ photo
+     *  reply, stitch or batch, share one groupId and are marked [AttachmentSource.STITCHED], so the
+     *  zoom view only offers whole-group delete for them; a lone photo stays ungrouped and
+     *  [AttachmentSource.MANUAL] — mirrors vox-calendar's OcrResultReceiver.handleAttachmentCapture.
+     *  Task string shape: "$NOTE_ATTACHMENT_CAPTURE:$noteId". */
     private suspend fun handleAttachmentCapture(context: Context, container: NotesContainer, taskParts: List<String>, imageUris: List<String>) {
         val noteId = taskParts.getOrNull(1)?.toLongOrNull()
         if (noteId == null) {

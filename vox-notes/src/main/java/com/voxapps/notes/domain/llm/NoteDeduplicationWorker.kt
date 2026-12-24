@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.first
  * independently by [com.voxapps.notes.receiver.LlmResultReceiver] whenever it lands, storing the
  * suggestion for review (not applying it), so this worker's job is done as soon as the request is
  * durably enqueued — see [CategoryAutoMergeWorker]'s doc comment on why no Commander-installed
- * pre-check is needed anymore.
+ * pre-check is needed.
  */
 class NoteDeduplicationWorker(
     context: Context,

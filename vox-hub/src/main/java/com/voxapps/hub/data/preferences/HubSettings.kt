@@ -12,7 +12,7 @@ import com.voxapps.hub.domain.backup.AppBackupConfig
  *   and to on-screen toasts respectively. Both off by default (mirrors every other satellite app's
  *   identical pair).
  * - [backupInterval]: how often [com.voxapps.hub.domain.backup.BackupWorker] runs automatically
- *   ([INTERVAL_OFF] = manual "Export" button only, unchanged from before this feature existed).
+ *   ([INTERVAL_OFF] = manual "Export" button only).
  * - [backupRetentionCount]: how many scheduled backups to keep on disk before pruning the oldest —
  *   [RETENTION_UNLIMITED] disables pruning entirely (the settings UI pairs this with a static
  *   storage-growth warning, since nothing here bounds it).
@@ -21,15 +21,15 @@ import com.voxapps.hub.domain.backup.AppBackupConfig
  *   [com.voxapps.hub.ui.HubScreen] when a run failed — there's no other way to learn about it since
  *   the worker runs with no UI visible.
  * - [lastBackupMissingApps]: labels of apps [com.voxapps.hub.domain.backup.BackupWorker] couldn't
- *   reach (never woke up in time) or whose export failed on the most recent run that still produced
- *   a zip for the apps that *did* respond. Distinct from [lastBackupSuccess] = false (no zip at all)
- *   — a non-empty list here means the run "succeeded" but is missing data, which gets its own
+ *   reach (never woke up in time) or whose export failed on the most recent run, when that run still
+ *   produced a zip for the apps that *did* respond. Distinct from [lastBackupSuccess] = false (no zip
+ *   at all) — a non-empty list here means the run "succeeded" but is missing data, which gets its own
  *   warning banner in [com.voxapps.hub.ui.HubScreen] rather than being indistinguishable from a
  *   clean run.
  * - [appBackupConfigs]: per-package [AppBackupConfig] (Settings/Data/API keys/Attachments), the single
  *   shared configuration driving both the manual Export button and scheduled [com.voxapps.hub.domain.backup.BackupWorker]
- *   runs — replaces the old global scope radio + secrets/photos checkboxes + app checklist. An app
- *   missing from this map falls back to [AppBackupConfig.DEFAULT] (see [com.voxapps.hub.domain.backup.configFor]).
+ *   runs. An app missing from this map falls back to [AppBackupConfig.DEFAULT] (see
+ *   [com.voxapps.hub.domain.backup.configFor]).
  * - [voxConnectEnabled]/[voxConnectPort]: whether the VoxConnect Bridge (an embedded HTTP+WebSocket
  *   server, see `core:voxconnect`'s `VoxConnectServer`) is running, and which port it listens on.
  *   Device-local runtime state, not portable user data.
@@ -39,13 +39,16 @@ import com.voxapps.hub.domain.backup.AppBackupConfig
  *   grant — see [com.voxapps.ipc.VoxIpc.OP_MEDIA_CONTROL]).
  * - [voxConnectMonitoredApps]: per-domain opt-in for what a paired VoxConnect device may read/command
  *   via `GET /apps`/`POST /command` — mirrors [appBackupConfigs]' shape (a flattened JSON map), just
- *   a single boolean per domain since this slice doesn't need Backup's finer Settings/Data granularity.
+ *   a single boolean per domain, since the bridge lets a command through or not and has no use for
+ *   Backup's finer Settings/Data granularity.
  * - [importMode]: one global choice ([IMPORT_MODE_FULL_OVERRIDE]/[IMPORT_MODE_MERGE]/
  *   [IMPORT_MODE_ADDITIVE]) for how every satellite reconciles imported data against what's already
  *   on that device — not per-app, since it's a single question ("how aggressively should this
- *   restore behave") rather than a per-domain concern. Still respects each app's own
- *   [AppBackupConfig.includeData] toggle in [appBackupConfigs]: an app with Data off is skipped for
- *   import entirely, same as today, regardless of this setting.
+ *   restore behave") rather than a per-domain concern. It goes to an app that did not answer the
+ *   ping, once [com.voxapps.hub.ui.HubScreen] has tried to open that app. An app that answers gets
+ *   the mode picked in the confirm dialog, which starts at [IMPORT_MODE_MERGE] and not at this one.
+ *   No import reads [appBackupConfigs]: an app that is ticked in the dialog gets all that the file
+ *   holds for it, with its Data toggle off too.
  */
 @Immutable
 data class HubSettings(
@@ -86,9 +89,8 @@ data class HubSettings(
 
         const val FILE_PROVIDER_AUTHORITY = "com.voxapps.hub.fileprovider"
 
-        // Mirror com.voxapps.ipc.VoxIpc.IMPORT_MODE_* — kept as plain strings here rather than a
-        // dependency on :core:ipc from this settings snapshot class, same reasoning as VoxIpc's own
-        // doc comment for that constant.
+        // Mirror com.voxapps.ipc.VoxIpc.IMPORT_MODE_* — written out again here, and the value goes
+        // into the import command as it is, so the two have to stay equal.
         const val IMPORT_MODE_FULL_OVERRIDE = "full_override"
         const val IMPORT_MODE_MERGE = "merge"
         const val IMPORT_MODE_ADDITIVE = "additive"

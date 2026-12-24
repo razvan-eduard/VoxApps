@@ -119,7 +119,7 @@ fun HubSettingsScreen(
 
     // Without this, the system back gesture/button falls through to the Activity's default
     // behavior (no back stack, single Activity) and closes the app instead of returning to the
-    // main screen — matches the same fix already applied in vox-notes'/vox-expenses' SettingsScreen.
+    // menu, or from the menu to the main screen.
     BackHandler { if (page == SettingsPage.MENU) onBack() else page = SettingsPage.MENU }
 
     val title = when (page) {
@@ -272,8 +272,8 @@ fun HubSettingsScreen(
                             )
                         }
                     }
-                    // The selected mode spells out its own consequences — a 1 AM restore should not
-                    // have to discover what "full override" means from its results.
+                    // The selected mode spells out its own consequences — what "full override"
+                    // deletes should not have to be discovered from the results of a restore.
                     val caveatKey = when (settings.importMode) {
                         HubSettings.IMPORT_MODE_FULL_OVERRIDE -> "import_mode_caveat_full_override"
                         HubSettings.IMPORT_MODE_ADDITIVE -> "import_mode_caveat_additive"

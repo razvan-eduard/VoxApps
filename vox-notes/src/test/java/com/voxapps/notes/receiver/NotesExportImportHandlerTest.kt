@@ -137,8 +137,9 @@ class NotesExportImportHandlerTest {
 
     @Test
     fun `settings export then import round-trips fields the old hand-written allowlist used to drop`() = runTest {
-        // todayEffectColor2/notificationsVolume were both missing from the old hand-maintained
-        // toJson() — this is exactly the class of field the Gson-reflection switch fixes.
+        // Nothing in the handler names todayEffectColor2/notificationsVolume: they make the round
+        // trip because toJson() goes by reflection over the whole class. onboardingCompleted is the
+        // one field it resets.
         val original = NotesSettings(
             isBiometricRequired = false,
             todayEffectColor2 = 0xFF00FF00L,

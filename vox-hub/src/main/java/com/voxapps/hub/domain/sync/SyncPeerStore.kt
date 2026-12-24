@@ -63,10 +63,13 @@ class SyncPeerStore(context: Context) {
     }
 
     /**
-     * Records a pairing tap without forgetting the relationship: identity fields (role, key, MAC,
-     * label) take the tap's fresh values, while everything stateful the user or past sessions built
-     * up — watermarks, shared containers, auto-sync settings, queued pushes — survives. An
-     * accidental re-tap of an already-paired phone therefore costs a key rotation and nothing else.
+     * Records a pairing tap without forgetting the relationship: role, key, label and pairing time
+     * take the tap's fresh values. The MAC, which a tap does not carry, survives, and so does
+     * everything stateful the user or past sessions built up — watermarks, shared containers,
+     * auto-sync settings, queued pushes. An accidental re-tap of an already-paired phone therefore
+     * costs a key rotation. Where the other phone is the reader this time, it swaps the roles too,
+     * and the phone that connects from then on may hold no MAC yet: no sync works until the scan that
+     * follows the tap, or a later one, has found its peer.
      */
     fun upsertPairing(fresh: PairedPeer) {
         val existing = getPeer(fresh.peerId) ?: run {

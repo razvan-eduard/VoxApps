@@ -62,18 +62,18 @@ class NotesContainer(context: Context) {
     init {
         // Keeps NotesWidget's home-screen snapshot fresh — reacts to lock-state transitions
         // (uiState), data changes (notesWithCategory, read independently of any in-app filter, see
-        // NotesWidget.kt's provideGlance doc comment), AND settings (settingsFlow — border color/
-        // thickness etc. are read fresh into the widget's content but nothing about changing them
-        // touches notes or uiState, so without watching settingsFlow too, a settings-only change
-        // would sit un-reflected until the next unrelated data change or the OS's 30-min update floor).
+        // NotesWidget's doc comment), AND settings (settingsFlow — the widget formats its dates in
+        // the language set there, and a change of it touches neither notes nor uiState, so without
+        // watching settingsFlow too, a widget with no live session would not show it until the next
+        // unrelated refresh).
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             combine(
                 notesStateManager.uiState,
                 notesRepository.notesWithCategory,
                 settingsRepository.settingsFlow,
                 // Notes themselves don't change when an attachment is added/removed on one of them,
-                // so the widget's paperclip indicator would otherwise only catch up on the next
-                // unrelated refresh instead of promptly.
+                // so the paperclip indicator of a widget with no live session would otherwise only
+                // catch up on the next unrelated refresh instead of promptly.
                 attachmentDao.observeRecordIdsWithAttachments(NotesAttachments.RECORD_TYPE)
             // conflate(): each emission drives a Glance updateAll() — an IPC round-trip to the
             // launcher — and a bulk import or a P2P sync merge emits once per record, so the

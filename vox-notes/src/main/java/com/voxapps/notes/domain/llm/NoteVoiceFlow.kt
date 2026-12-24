@@ -20,11 +20,14 @@ data class SpokenNote(val title: String?, val text: String, val spokenCategory: 
  * A spoken utterance becoming a note.
  *
  * The words are the note, so the offline rung is the whole behaviour rather than a reduced one:
- * [read] establishes the transcript as complete and [commit] writes it untouched. The full rung
- * lets a model do for a spoken note what it already does for a scanned one — tidy the body and
- * suggest a title and a category, through the same prompt and parser the scan uses. A reply that
- * cannot be used falls back to the untouched transcript ([queueForReview]), so nothing spoken is
- * lost either way.
+ * [read] establishes the text of the command, the content that Commander took out of the sentence,
+ * as complete and [commit] writes it untouched. The full rung lets a model do for a spoken note what
+ * it already does for a scanned one — tidy the body and suggest a title and a category, through the
+ * same prompt and parser the scan uses. At that rung the note is written when the reply lands, and
+ * not before. Where the reply cannot be used, the text that the model was asked about becomes the
+ * note ([queueForReview]): the text of the command when this app composed the request, and
+ * Commander's decomposition of the sentence, label lines and all, when Commander filled the
+ * template that it has cached (see [com.voxapps.ipc.VoxLlmResult.input]).
  */
 class NoteVoiceFlow(
     private val container: NotesContainer,
@@ -73,8 +76,8 @@ class NoteVoiceFlow(
     ): Long? {
         val spoken = reading?.fields
         val settings = container.settingsRepository.getSnapshot()
-        // A reply landing at a rung that accepts nothing back is not used — the transcript is the
-        // note, exactly as the offline rung would have written it.
+        // A reply landing at a rung that accepts nothing back is not used — the text that the model
+        // was asked about is the note.
         val useParsed = parsed != null && applies(FieldWeight.HEAD)
         val saved = when {
             useParsed -> container.notesRepository.addVoiceNote(
@@ -101,8 +104,8 @@ class NoteVoiceFlow(
         return saved.noteId.takeIf { it > 0 }
     }
 
-    /** The full rung's fallback: an unreadable reply commits the untouched transcript through the
-     *  offline path, so a spoken note never depends on the model having understood it. */
+    /** The full rung's fallback: an unreadable reply commits the text that the model was asked about
+     *  through the offline path, so a spoken note never depends on the model having understood it. */
     override suspend fun queueForReview(
         reading: DeterministicReading<SpokenNote>?,
         parsed: NoteScanCleanupResultParser.Cleaned?

@@ -7,7 +7,7 @@ import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 
 /**
- * Schedules (or cancels) the periodic [ScheduledSyncWorker] job — mirrors
+ * Schedules the periodic [ScheduledSyncWorker] job, and never cancels it — otherwise mirrors
  * [com.voxapps.hub.domain.backup.BackupScheduler]'s shape. The actual sync cadence lives in
  * [SyncAlarmScheduler]'s wall-clock-aligned alarm chain; this periodic tick exists only to re-arm
  * that chain after reboots and dropped alarms, so its interval is a liveness bound, not a sync

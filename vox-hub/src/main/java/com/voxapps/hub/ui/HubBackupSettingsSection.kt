@@ -99,8 +99,9 @@ fun HubBackupSettingsSection(settingsRepo: HubSettingsRepository, settings: HubS
     )
 }
 
-// Excludes the most-recent-scheduled-run status fields and voxConnectEnabled/voxConnectPort —
-// all device-local runtime state per HubSettings' own doc comment, not portable user data.
+// Resets the most-recent-scheduled-run status fields and voxConnectEnabled — device-local runtime
+// state, not portable user data. voxConnectPort is that too, but goes into the file as it is. A
+// restore writes none of them (see HubSettingsRepository.restoreSettings).
 private fun HubSettings.toJson(): JSONObject = JSONObject(
     VoxSettingsRoundTrip.toJson(
         copy(

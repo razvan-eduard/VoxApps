@@ -12,8 +12,8 @@ private const val TAG = "NoteParseRequestSender"
  *
  * What to ask is [NoteVoiceFlow]'s, and arrives already composed; this only knows how it travels —
  * durably and retryably through [VoxLlmRequestQueue], since the reply comes back much later via
- * [com.voxapps.notes.receiver.LlmResultReceiver] and the queued row is what still holds the
- * transcript if the reply arrives without it.
+ * [com.voxapps.notes.receiver.LlmResultReceiver] and the queued row is what still holds the text of
+ * the command if the reply arrives without it.
  */
 object NoteParseRequestSender {
     suspend fun send(

@@ -5,9 +5,10 @@ package com.voxapps.hub.domain.sync
  * passive side — plays ISO 7816 "card") and [NfcPairingReader] (the initiating side — plays "reader",
  * via `NfcAdapter.enableReaderMode`). Two round trips after SELECT:
  *
- * 1. Reader sends [buildHelloCommand] (no data). Card replies with its own `{"peerId"}` JSON.
- * 2. Reader generates a fresh AES-256 key, sends [buildPairCommand] with `{"peerId","key"}` JSON
- *    (its own identity + the new shared key). Card stores it and acks.
+ * 1. Reader sends [buildHelloCommand] (no data). Card replies with its own `{"peerId","name"}` JSON.
+ * 2. Reader generates a fresh AES-256 key, sends [buildPairCommand] with `{"peerId","key","name"}`
+ *    JSON (its own identity + the new shared key). Card stores it and acks. It also acks a payload
+ *    that it cannot read, so the ack does not prove that both sides hold the key.
  *
  * Deliberately carries no Bluetooth MAC — Android forbids an app from reading its own adapter address
  * (see [PairedPeer]'s doc comment), so MAC resolution happens afterward via [BluetoothPeerResolver],

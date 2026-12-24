@@ -4,10 +4,9 @@ import com.voxapps.datahygiene.optCleanString
 import org.json.JSONObject
 
 /**
- * Parses the LLM's cleaned-up scan result. Tolerant of a missing/blank title/category — Notes
- * already auto-titles from note text when no title is supplied, and resolves a missing/unmatched
- * category via the same fallback/auto-create path voice notes use (see
- * VoiceCategoryResolver/addVoiceNote).
+ * Parses the LLM's cleanup of a scanned or a spoken note. Tolerant of a missing/blank title/category
+ * — a note can do without a title, and a missing/unmatched category is resolved via the same
+ * fallback/auto-create path voice notes use (see VoiceCategoryResolver/addVoiceNote).
  */
 object NoteScanCleanupResultParser {
     data class Cleaned(val title: String?, val category: String?, val text: String)

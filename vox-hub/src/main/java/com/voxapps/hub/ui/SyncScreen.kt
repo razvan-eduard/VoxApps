@@ -115,8 +115,8 @@ fun SyncScreen(
 
     // Without this, the system back gesture/button falls through to the Activity's default
     // behavior (no back stack, single Activity) and closes the app instead of returning to the
-    // main Hub screen — the TopAppBar's back IconButton already calls onBack, but only the
-    // gesture/hardware-button path was missing it (same fix already applied to HubSettingsScreen).
+    // main Hub screen — the TopAppBar's back IconButton calls onBack on its own, and the
+    // gesture/hardware button does not go through it.
     BackHandler(onBack = onBack)
 
     fun refreshPeers() {

@@ -33,12 +33,13 @@ private const val TAG = "NoteScanFlow"
  * offline rung honest rather than a degraded version of the others: a note needs its text and
  * nothing else. A title and a category are refinements — pleasant to have, never missing — so a page
  * that produced readable text has produced a whole note already, and the model is only ever asked to
- * improve one, not to finish one. That is the same reason this app's voice flow declares it needs no
- * extraction pass at all.
+ * improve one, not to finish one. That is the same reason this app's voice flow has an offline rung
+ * that writes the whole note (see [NoteVoiceFlow]).
  *
  * [stagedImageName] is per capture rather than per flow, which is why this is built fresh each time:
- * it is the one fact both halves need and neither the reading nor the reply carries — the reading is
- * gone by the time an answer arrives, and the answer never knew about the photograph.
+ * it is the one fact both halves need and neither the reading nor the model's answer holds. It goes
+ * out as a part of the task and comes back with the reply (see
+ * [com.voxapps.notes.receiver.LlmResultReceiver]); the reading is not looked up when that arrives.
  */
 class NoteScanFlow(
     private val context: Context,
@@ -106,8 +107,9 @@ class NoteScanFlow(
     /**
      * Notes has no review list, and does not need one: what it has instead is a note that exists,
      * carries the photograph, and says on its face that a person has to finish it. That is the same
-     * thing a queue is for — the record waits where it will be seen — and it is where an unreadable
-     * reply has always landed.
+     * thing a queue is for — the record waits where it will be seen. With no photograph staged, or
+     * none to be kept by the retention setting, there is no such note, and a toast says that the
+     * scan failed. [reading] is not kept in either case.
      */
     override suspend fun queueForReview(
         reading: DeterministicReading<String>?,

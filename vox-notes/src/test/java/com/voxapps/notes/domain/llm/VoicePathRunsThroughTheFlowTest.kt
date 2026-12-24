@@ -84,7 +84,7 @@ class VoicePathRunsThroughTheFlowTest {
     /**
      * Two rungs, the offline one the default: the words are the note, so an untouched install
      * writes them on the device and sends nothing. The full rung is the same cleanup a scan gets,
-     * and its failure falls back to the untouched transcript, so nothing spoken is ever lost.
+     * and after a failed reply the note holds the text that the model was asked about.
      */
     @Test
     fun `voice stays on the device by default and never loses the words`() {
@@ -94,7 +94,7 @@ class VoicePathRunsThroughTheFlowTest {
         assertEquals(LlmLevel.NONE, support.default)
         assertTrue("an untouched install must not start sending", support.default.staysOnDevice)
         assertEquals(LlmLevel.NONE, NotesSettings.voiceLevelOf(NotesSettings().voiceLlmLevel))
-        // The transcript is whole on arrival, so the offline rung commits rather than queues.
+        // The text is whole on arrival, so the offline rung commits rather than queues.
         assertEquals(
             Decision.COMMIT,
             RecordFlowPolicy.decide(
@@ -104,7 +104,8 @@ class VoicePathRunsThroughTheFlowTest {
         )
     }
 
-    /** A reply that cannot be used commits the raw transcript instead of dropping it. */
+    /** A reply that cannot be used commits the text that the model was asked about instead of
+     *  dropping it. */
     @Test
     fun `a failed reply falls back to the untouched transcript`() {
         assertTrue(

@@ -36,9 +36,11 @@ import kotlinx.coroutines.launch
 
 /**
  * Reactive state hub for VoxNotes (mirrors vox-commander's AppStateManager). Combines persisted
- * settings + Room flows + ephemeral runtime (filters + session tick) into a single [uiState] that is
- * either [NotesUiState.Locked] or [NotesUiState.Unlocked]. Persistence is delegated to
- * [NotesRepository]; the biometric session lives in [SessionManager].
+ * settings + Room flows + ephemeral runtime (filters + session tick) into a single [uiState]:
+ * [NotesUiState.Loading] until the first combination, then either [NotesUiState.Locked] or
+ * [NotesUiState.Unlocked]. Notes and categories are written through [NotesRepository], settings
+ * through [NotesSettingsRepository] and attachment rows straight through [AttachmentDao]; the
+ * biometric session lives in [SessionManager].
  */
 class NotesStateManager(
     private val settingsRepo: NotesSettingsRepository,
@@ -92,12 +94,12 @@ class NotesStateManager(
         // above is real CPU work on the scope's Main dispatcher:
         //
         //  - flowOn moves the transform off this thread, which makes _uiState update
-        //    asynchronously. Today a change published into _runtime settles into _uiState within
-        //    the same call, and the synchronous accessors below rely on that; adding flowOn broke
-        //    exactly those expectations in NotesStateManagerTest.
-        //  - WhileSubscribed would leave uiState.value at its initial Loading value whenever no UI
-        //    is attached, and it is read synchronously, with no subscription, by headless callers
-        //    (IPC read/export responders and the widget refresh).
+        //    asynchronously. Without it, a change published into _runtime on the main thread settles
+        //    into _uiState within the same call, and NotesStateManagerTest reads uiState.value right
+        //    after a setter on that basis.
+        //  - WhileSubscribed would leave uiState.value at its initial Loading value until something
+        //    collects it, and uiStateCategories() below, like the tests, reads it synchronously, with
+        //    no subscription of its own.
         //
         // Both are worth revisiting only behind a measurement showing this combine actually costs
         // frames, together with a plan for those synchronous readers.
@@ -200,8 +202,9 @@ class NotesStateManager(
         }
     }
 
-    /** Cancels a burst mid-capture (see [com.voxapps.attachments.ui.rememberBurstCaptureLauncher]) —
-     *  deletes every row+file already committed under [groupId] for this note. */
+    /** The attachments zoom view's whole-group delete (see
+     *  [com.voxapps.attachments.ui.GroupDeleteConfig]) — deletes every row+file committed under
+     *  [groupId] for this note. */
     fun deleteAttachmentGroup(noteId: Long, groupId: String, context: Context) {
         scope.launch {
             val deleted = attachmentDao.deleteGroup(NotesAttachments.RECORD_TYPE, noteId, groupId)
@@ -261,7 +264,8 @@ class NotesStateManager(
     }
 
     // --- SESSION LOCK ---
-    /** Called after a successful biometric auth; opens the read window per the timeout setting. */
+    /** Called after a successful biometric auth, and without any where the device cannot prompt (see
+     *  [com.voxapps.notes.NotesActivity]); opens the read window per the timeout setting. */
     fun unlock() {
         sessionManager.markUnlocked()
         bumpSession()
@@ -323,8 +327,9 @@ class NotesStateManager(
     /**
      * Fires the Auto-Merge Categories request for exactly [categoryNames] (the caller decides which
      * categories to include — e.g. the manual button only sends the user's checked selection). The
-     * scheduled job (see [com.voxapps.notes.domain.llm.CategoryAutoMergeWorker]) gathers all category
-     * names itself and calls this with the full list.
+     * scheduled job (see [com.voxapps.notes.domain.llm.CategoryAutoMergeWorker]) does not come
+     * through here: it gathers all category names itself and hands them to
+     * [CategoryMergeRequestSender].
      */
     fun requestCategoryAutoMerge(context: Context, categoryNames: List<String>) {
         val language = settingsRepo.getSnapshot().language

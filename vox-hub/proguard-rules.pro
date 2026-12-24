@@ -1,5 +1,8 @@
-# Hub has no Room/SQLCipher/reflection-heavy dependencies — default AGP + AndroidX consumer rules
-# (DataStore, Compose, kotlinx.coroutines) are sufficient beyond the Tink rules below.
+# Hub has no database of its own and no SQLCipher. Its settings backup goes through Gson's
+# reflection: :core:backup's consumer rules keep the field names of HubSettings, and no rule keeps
+# those of AppBackupConfig, which HubSettings holds. For the rest the default AGP + AndroidX
+# consumer rules (DataStore, Compose, kotlinx.coroutines) are sufficient beyond the Tink and Ktor
+# rules below.
 
 # androidx.security.crypto (EncryptedSharedPreferences, used by domain/sync/SyncPeerStore) pulls in
 # Google Tink, which references a handful of compile-time-only annotation classes (errorprone,

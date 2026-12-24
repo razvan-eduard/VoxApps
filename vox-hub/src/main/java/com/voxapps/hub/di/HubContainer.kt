@@ -12,9 +12,10 @@ import java.util.Locale
 
 /**
  * Manual DI container for Vox Hub (mirrors vox-vision's VisionContainer shape). Hub holds no local
- * database — it's a pure IPC client over [com.voxapps.ipc.VoxAppsDiscovery] /
- * [com.voxapps.ipc.VoxDataTransferClient] — but does persist a small theme preference, see
- * [HubSettingsRepository].
+ * database — it reaches the records of the other apps over [com.voxapps.ipc.VoxAppsDiscovery] /
+ * [com.voxapps.ipc.VoxDataTransferClient] — but does persist its own settings
+ * ([HubSettingsRepository]), its sync peers ([SyncPeerStore]) and its paired desktops
+ * ([PairedDeviceStore]).
  */
 class HubContainer(context: Context) {
     private val appContext = context.applicationContext

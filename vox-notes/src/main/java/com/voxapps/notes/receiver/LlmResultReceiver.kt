@@ -28,11 +28,11 @@ private const val TAG = "LlmResultReceiver"
 /**
  * Notes' end of Commander's generic LLM hook: receives the async [VoxIpc.ACTION_LLM_RESULT] reply
  * and routes it by [VoxLlmResult.task] to the right local handler — a simple `when` dispatcher, kept
- * separate from the Room/business logic. No pending-request state: if this process was killed while
- * Commander was mid-call, the result simply arrives whenever the process is next running (or is lost
- * if Notes was uninstalled, which is fine — same fire-and-forget semantics as everywhere else in this
- * contract). Guarded by the shared `com.voxapps.vox.permission.LLM_RESULT` signature permission
- * (declared once in `:core:ipc`'s manifest).
+ * separate from the Room/business logic. No request state is held in memory: what this app waits for
+ * is a row of [VoxLlmRequestQueue], so a reply can land in another process than the one that asked.
+ * Each branch clears the row that its reply names, and a request that gets no reply is sent again by
+ * the queue's retry worker. Guarded by the shared `com.voxapps.vox.permission.LLM_RESULT` signature
+ * permission (declared once in `:core:ipc`'s manifest).
  */
 class LlmResultReceiver : BroadcastReceiver() {
 
@@ -47,8 +47,7 @@ class LlmResultReceiver : BroadcastReceiver() {
         val (task, requestId) = VoxLlmRequestQueue.splitRequestId(result.task)
 
         // Recover the base task and optional staged-image filename (format "TASK:IMAGE_NAME" for
-        // NOTE_SCAN_CLEANUP; every other task's string has no colon, so baseTask == task for them —
-        // no behavior change there).
+        // NOTE_SCAN_CLEANUP; every other task's string has no colon, so baseTask == task for them).
         val taskParts = task.split(":")
         val baseTask = taskParts[0]
         val storedImageName = taskParts.getOrNull(1)
@@ -79,10 +78,10 @@ class LlmResultReceiver : BroadcastReceiver() {
                 }
             }
             LlmTasks.NOTE_SCAN_CLEANUP -> {
-                // The other half of the same flow that sent this. What arrives is only the answer —
-                // the reading behind it is long gone, and does not need to be here: a reply that
-                // parses carries the whole note, and one that does not is handed to a person, which
-                // is what the flow's own review step already does.
+                // The other half of the same flow that sent this. What arrives is only the answer,
+                // and the text it was read from is not looked up in the queued row: a reply that
+                // parses carries the whole note, and one that does not goes to the flow's own review
+                // step, which can keep the photo for a person but not the text.
                 val reply = result.rawJson.takeIf { result.status == VoxLlmResult.STATUS_SUCCESS }
                 if (result.status != VoxLlmResult.STATUS_SUCCESS) {
                     Logger.w(TAG, "Note scan cleanup failed: ${result.error}")
@@ -111,24 +110,26 @@ class LlmResultReceiver : BroadcastReceiver() {
 
             LlmTasks.NOTE_PARSE -> {
                 // A spoken note's cleanup reply. Success lands through the flow at the chosen rung;
-                // anything else falls back to the untouched transcript, so the note exists either way.
+                // anything else falls back to the text that the model was asked about, so the note
+                // exists either way.
                 val rawJson = result.rawJson
                 val succeeded = result.status == VoxLlmResult.STATUS_SUCCESS && rawJson != null
                 if (!succeeded) Logger.w(TAG, "Voice note cleanup failed: ${result.error}")
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        // The utterance this reply is about, from whichever side still has it: the
-                        // reply itself when Commander composed the request from a cached template,
-                        // and this app's own queue when it composed the request. Read before
-                        // markFulfilled, which deletes the row that holds it.
+                        // The text that the model was asked about, from whichever side still has it:
+                        // the reply itself when Commander filled a cached template with its
+                        // decomposition of the sentence, and this app's own queue when it composed
+                        // the request from the text of the command. Read before markFulfilled, which
+                        // deletes the row that holds it.
                         val spokenInput = result.input?.takeIf { it.isNotBlank() }
                             ?: container.pendingLlmRequestQueue.originalInput(requestId)
                         if (requestId != null) container.pendingLlmRequestQueue.markFulfilled(requestId)
                         val spec = NoteVoiceFlow(container)
-                        // Rebuilt as the command shape read() expects — Commander's collapsed route
-                        // carries no title or category for this task, so the words are the whole of
-                        // what there is to rebuild.
+                        // Rebuilt as the command shape read() expects. Neither side keeps a title or
+                        // a category as a field of its own, so the text is the whole of what there is
+                        // to rebuild; in a decomposition a named category is one of its lines.
                         val reading = spokenInput?.let {
                             spec.read(VoxCommand(op = VoxIpc.OP_CREATE, text = it))
                         }
@@ -181,7 +182,7 @@ class LlmResultReceiver : BroadcastReceiver() {
             else -> {
                 Logger.d(TAG, "Ignoring unknown LLM task: ${result.task}")
                 // Still a definitive reply even though this task type isn't recognized — clear its
-                // queue row so it isn't retried forever for no reason.
+                // queue row so it isn't retried for no reason.
                 if (requestId != null) {
                     val pending = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {

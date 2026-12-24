@@ -10,9 +10,9 @@ import java.util.UUID
 
 /**
  * Opens the actual data-transfer socket for a sync session. Deliberately **insecure** RFCOMM (no OS
- * bonding/PIN dialog) — see [PairedPeer]/[BluetoothPeerResolver]'s doc comments for why: the
- * NFC-exchanged AES key ([SyncCrypto]/[SecureSyncChannel]) is what actually secures the payload, so
- * there's nothing for OS-level pairing to add except a confirmation dialog neither side wants.
+ * bonding/PIN dialog): the NFC-exchanged AES key ([SyncCrypto]/[SecureSyncChannel]) is what actually
+ * secures the payload, so there's nothing for OS-level pairing to add except a confirmation dialog
+ * neither side wants.
  *
  * Role is fixed at NFC-pairing time ([PairedPeer.isServerRole]) — the server always listens, the
  * client always connects to the server's already-resolved [PairedPeer.bluetoothMac].

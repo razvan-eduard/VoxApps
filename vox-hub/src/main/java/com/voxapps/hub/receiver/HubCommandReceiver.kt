@@ -15,15 +15,15 @@ import org.json.JSONObject
 /**
  * Hub's end of the command bus — the only ops that flow SATELLITE → HUB (see
  * [VoxIpc.OP_LIST_SYNC_PEERS]/[VoxIpc.OP_ENQUEUE_PUSH]): a satellite's "sync with device"
- * multi-select asks who the paired devices are, then queues record uids for one of them. Everything
- * else in the contract flows the other way, which is why this receiver handles nothing else — a
- * plain `when(op)` over the two, guarded by the same shared signature permission
- * (`com.voxapps.vox.permission.COMMAND`) every satellite receiver uses.
+ * multi-select asks who the paired devices are, then queues record uids for one of them. This
+ * receiver is a plain `when(op)` over the two, guarded by the same shared signature permission
+ * (`com.voxapps.vox.permission.COMMAND`) every satellite receiver uses. It handles nothing else, so
+ * the ping that Commander sends to every app with such a receiver gets no answer here.
  *
  * Both ops answer synchronously from [com.voxapps.hub.domain.sync.SyncPeerStore] — no goAsync, no
  * database. The queued push also enqueues one best-effort session attempt right away
- * ([ImmediateSyncWorker]); when the peer isn't reachable this moment, the uids simply ride the next
- * session of any kind.
+ * ([ImmediateSyncWorker]); when the peer isn't reachable this moment, the uids stay queued for a
+ * later session (see [com.voxapps.hub.domain.sync.PairedPeer.pendingPushUidsByApp]).
  */
 class HubCommandReceiver : BroadcastReceiver() {
 

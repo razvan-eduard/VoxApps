@@ -12,7 +12,8 @@ private const val MAX_TEXT_CHARS = 300
  * is needed — the expected output is purely numeric ids, with no natural-language field to steer.
  *
  * Every note in [notes] is included in one shot (same characteristic as the category-merge prompt) —
- * for accounts with very many or very long notes this can grow large; not addressed here.
+ * the texts are cut (see [MAX_TEXT_CHARS]), but with very many notes this can grow large all the
+ * same; not addressed here.
  */
 object NoteDeduplicationPromptBuilder {
     fun build(notes: List<NoteSummary>): String {

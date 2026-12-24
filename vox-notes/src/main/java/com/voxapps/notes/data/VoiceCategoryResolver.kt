@@ -3,9 +3,9 @@ package com.voxapps.notes.data
 import com.voxapps.textmatch.FuzzyNameMatcher
 
 /**
- * Notes-specific façade over the shared [FuzzyNameMatcher] (see `:core:textmatch`) — keeps
- * [Category]-typed call sites in `NotesRepository` unchanged while the actual exact/fuzzy matching
- * logic lives in one place, shared with `vox-expenses`'s voice-category resolution.
+ * Notes-specific façade over the shared [FuzzyNameMatcher] (see `:core:textmatch`) — takes the
+ * [Category] rows of `NotesRepository` while the actual exact/fuzzy matching logic lives in one
+ * place, shared with `vox-expenses`'s voice-category resolution.
  */
 object VoiceCategoryResolver {
 
