@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
@@ -9,11 +9,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
 
 # The version question only. scripts/check_whisper.sh is a *build* script — it compiles the .so files
-# and mentions a newer tag in passing — and sync-whisper.yml carried its own third copy of the same
-# comparison. This is the one both can call.
+# and offers a newer tag on the way. Both it and sync-whisper.yml ask this one for the newest tag.
 #
-# Resolves everything from the remote rather than from inside the submodule, so it answers
-# on a fresh clone where vox-commander/src/main/cpp/whisper.cpp has never been initialized, and
+# Answers from the remote and from the commit that HEAD pins, not from inside the submodule, so it
+# works on a fresh clone where vox-commander/src/main/cpp/whisper.cpp has never been initialized, and
 # without fetching tags into the submodule's ref store as a side effect.
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

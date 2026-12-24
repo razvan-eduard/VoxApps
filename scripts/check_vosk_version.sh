@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 

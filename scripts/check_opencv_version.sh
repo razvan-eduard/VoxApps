@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
@@ -8,13 +8,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/upstream_report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
 
-# OpenCV was the one pinned upstream with no local check script — it could only be asked "has this
-# moved?" by waiting for the weekly bot.
-#
 # vendor/opencv is a plain submodule pinned to a release tag and built from source by
-# scripts/build_opencv_android.sh. Three of vendor/ppocr-sdk's four patches exist only to bridge our
+# scripts/build_opencv_android.sh. Patches 0002 and 0004 of vendor/ppocr-sdk exist only to bridge our
 # OpenCV major version, so a major bump here is not a routine update — sync-opencv.yml compiles
-# :vendor:ppocr-sdk and :vox-vision after bumping precisely to catch that.
+# :vendor:ppocr-sdk and :vox-vision after bumping to catch that. The compile catches an API that has
+# moved (0002); a library of another name (0004) passes it and fails to load on the device.
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UPSTREAM_URL="https://github.com/opencv/opencv.git"

@@ -1,21 +1,21 @@
 #!/bin/bash
 set -e
 
-# Asserts that each vendored fork is exactly its pinned upstream plus the patches in its patches/
-# folder — nothing more, nothing less.
+# Asserts that the src/main of each vendored fork is exactly upstream's, as the submodule has it
+# checked out, plus the patches in the fork's patches/ folder — nothing more, nothing less. What lies
+# beside src/main, such as build.gradle.kts and NOTICE, is not compared.
 #
 # The failure this exists for: an adaptation made directly in the vendored copy and never captured
 # as a patch. It works, it is committed, it passes review — and the next sync copies upstream over
-# it and it is gone. Five such edits existed across the two forks when this was written. Only one of
-# them would have stopped compiling; the rest would have shipped as an intermittent native crash, an
-# OpenCV that never initialises, and wake-word logging noise.
+# it and it is gone. Where the code compiles without it, the PR of that sync can still read as ready
+# to review.
 #
 # Run it after editing anything under a vendored source tree. If it fails and the change was
 # deliberate, capture it: ./scripts/vox patches regen <module> takes it into the patch that names the
 # file. With --new <name>, the changes in files that no patch names go into a new patch.
 #
 # Usage: verify_vendored_patches.sh [module ...]   (default: every fork in VOX_FORKS)
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/patches.sh

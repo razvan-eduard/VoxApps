@@ -8,11 +8,10 @@ set -uo pipefail
 #     ./scripts/check_upstream.sh vosk opencv  # just these
 #     ./scripts/check_upstream.sh opencv vosk --report  # each one's key=value report, in this order
 #
-# Deliberately NOT wired into any build. Three of these checks used to run in `preBuild`, which
-# meant every compile made network calls, behaved differently offline, and — in OpenWakeWord's case
-# — ran a check that swaps upstream files into the working tree to dry-run a patch. Asking about
-# upstream is a maintenance question; the answer belongs in a weekly PR (the sync-*.yml bots) or in
-# this command when you want it, not attached to a compile.
+# This command is deliberately NOT wired into any build. There it would add network calls to every
+# compile, and a compile would behave differently offline. Asking about upstream is a maintenance
+# question; the answer belongs in a PR (each upstream below but docquad has a sync-*.yml bot that
+# opens one) or in this command when you want it, not attached to a compile.
 #
 # Each check script also answers in machine-readable form (`--report`), which is how the sync
 # workflows consume the same detection rather than carrying their own copy of it.

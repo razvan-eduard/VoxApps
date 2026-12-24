@@ -11,7 +11,7 @@ set -uo pipefail
 # --new records what is changed in the files that no patch names yet, as one patch more. --section is for
 # the sync: <file> says in its pull request which patches have nothing left in them. How a run goes, with
 # them and without, is said at vox_fork_regen in scripts/lib/patches.sh.
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours, log functions and VOX_ROOT.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # shellcheck source=scripts/lib/patches.sh

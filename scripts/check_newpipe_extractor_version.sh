@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
@@ -25,8 +25,8 @@ log_info "Current version: $CURRENT_VERSION"
 
 # 2. Fetch latest version from JitPack
 # head -1: JitPack's build-info JSON carries both "version" and "latestOk", and an unanchored grep
-# matches both — a two-line value that sync-newpipe-extractor.yml already guarded against and this
-# script did not. The drift was invisible until the script had to produce machine-readable output.
+# matches both. A value of two lines puts a line without a key into the report, and the comparison
+# below finds no update with it.
 # Both sources answer with the upstream tag, "v" included. -f: an HTTP error page is no answer.
 LATEST_VERSION=$(curl -fs --connect-timeout 5 --max-time 10 https://jitpack.io/api/builds/com.github.teamnewpipe/NewPipeExtractor/latest | grep -oE "v[0-9]+\.[0-9]+\.[0-9]+" | head -1)
 

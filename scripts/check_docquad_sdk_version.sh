@@ -1,11 +1,11 @@
 #!/bin/bash
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # --report: key=value on stdout, human logging on stderr. No sync workflow watches this one — it is
-# the only vendored dependency with no bot — so this is what surfaces it in check_upstream.sh.
+# the only check of check_upstream.sh without a bot — so this is what surfaces it there.
 # shellcheck source=scripts/lib/upstream_report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
 
@@ -13,17 +13,19 @@ PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SUBMODULE_DIR="$PROJECT_ROOT/vendor/makeacopy-upstream"
 UPSTREAM_URL="https://github.com/egdels/makeacopy.git"
 
-# Unlike vendor/ppocr-sdk (a straight vendored copy of upstream Java, modified via a stored,
-# re-appliable patch), vendor/docquad-sdk is a from-scratch Kotlin PORT of 4 of upstream's Java
+# Unlike vendor/ppocr-sdk (a straight vendored copy of upstream's source, modified via stored,
+# re-appliable patches), vendor/docquad-sdk is a from-scratch Kotlin PORT of 4 of upstream's Java
 # files — see vendor/docquad-sdk/NOTICE. A textual patch can't be dry-run across a language
-# rewrite, so this script is informational only: it reports whether upstream has moved past our
-# pinned commit, and (best-effort) whether the 4 ported files changed at all since then, so a human
-# knows whether a manual re-port is worth doing. It never modifies anything.
+# rewrite, so this script is informational only: it reports whether upstream has moved past the
+# commit that the submodule has checked out, and (best-effort) whether the 4 ported files changed at
+# all since then, so a human knows whether a manual re-port is worth doing. It changes no working
+# tree. To compare, it fetches upstream's newest commit into the submodule without the history
+# behind it, which makes a whole clone shallow.
 
 if [ ! -e "$SUBMODULE_DIR/.git" ]; then
-    # Answer even when we cannot check. Exiting silently leaves a caller with no output at all,
-    # which a workflow reads as "no update" and a person reads as nothing — the same guard-before-
-    # answering shape that quietly retired the ppocr sync bot.
+    # Answer even when we cannot check: a person can take a silent exit for a check that found nothing
+    # new. In a report, `false` with no latest version says that there was nothing to compare with, and
+    # check_upstream.sh lists the check as one it could not determine.
     emit has_update false
     log_warn "⚠️ vendor/makeacopy-upstream submodule not initialized — skipping check."
     log_warn "   Run: git submodule update --init vendor/makeacopy-upstream"
@@ -54,9 +56,9 @@ if [ "$CURRENT_SHA" != "$LATEST_SHA" ]; then
     LATEST_SHORT=${LATEST_SHA:0:9}
     log_warn "🚀 UPDATE AVAILABLE: $CURRENT_SHORT -> $LATEST_SHORT (upstream default branch)"
 
-    # Best-effort, non-destructive: diff the 4 ported files' pristine upstream content at HEAD vs.
-    # at the latest commit, so a human can see at a glance whether anything material changed
-    # (working tree is left untouched either way — this only fetches objects, doesn't check out).
+    # Best-effort: diff the 4 ported files' pristine upstream content at HEAD vs. at the latest
+    # commit, so a human can see at a glance whether anything material changed (working tree is left
+    # untouched either way — this fetches, and checks nothing out).
     REL_PATHS=(
         "app/src/main/java/de/schliweb/makeacopy/ml/docquad/DocQuadLetterbox.java"
         "app/src/main/java/de/schliweb/makeacopy/ml/docquad/DocQuadOrtRunner.java"

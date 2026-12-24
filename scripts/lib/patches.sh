@@ -1,18 +1,19 @@
 #!/bin/bash
 # Generating and applying the vendored forks' patches.
 #
-# Shared by the regen scripts, the version checks, the verify script and the script that applies a
-# fork's patches, so a patch is written in exactly the form the thing that applies it expects. Each of
-# them sources scripts/lib/common.sh ahead of this file.
+# Shared by the regen scripts, the version checks of the forks, the verify script and the scripts that
+# re-vendor a fork and apply its patches, so a patch is written in exactly the form the thing that
+# applies it expects. Each of them sources scripts/lib/common.sh ahead of this file.
 #
 # The form matters. `git apply --3way` can only merge if the patch carries `index <pre>..<post>`
-# lines and the pre-image blob is reachable in the object database. Plain `diff -u` output has
-# neither, and then an upstream release that touches any line near an adaptation makes the whole
-# patch fail — the sync workflow reports "did not apply", the re-vendored file stays pristine, and
-# the adaptation is gone until somebody notices it is missing.
+# lines and the pre-image blob is reachable in the object database. Plain `diff -u` output has no such
+# lines. vox_patch_merge_bases fails at such a patch of a file that upstream has, and then no patch of
+# the fork is applied or tried: a sync ends there, and a version check cannot say whether the patches
+# would still apply.
 #
-# With three-way, the same release merges: the adaptation survives an unrelated change, and a real
-# collision arrives as conflict markers in the file, which is a thing a person can resolve.
+# A plain `git apply` refuses a whole patch when an upstream release touches a line near an
+# adaptation. With three-way, the same release merges: the adaptation survives an unrelated change,
+# and a real collision arrives as conflict markers in the file, which is a thing a person can resolve.
 
 # --- The forks --------------------------------------------------------------------------------
 

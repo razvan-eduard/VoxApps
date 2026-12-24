@@ -1,17 +1,17 @@
 #!/bin/bash
-# Sourced by every scripts/check_*_version.sh, AFTER their log_* definitions (it overrides them).
+# Sourced by every scripts/check_*_version.sh, AFTER scripts/lib/common.sh: in report mode it
+# overrides the log_* functions of that file.
 #
 # Gives each check script a `--report` mode: machine-readable `key=value` lines on stdout, all human
 # logging diverted to stderr. That is what lets one script serve two callers — a person reading the
 # output, and a sync workflow doing:
 #
-#     ./scripts/check_vosk_version.sh --report >> "$GITHUB_OUTPUT"
+#     ./scripts/vox check vosk --report >> "$GITHUB_OUTPUT"
 #
-# Before this, every sync-*.yml carried its own copy of its script's detection logic in a `run:`
-# block. Four of the six pairs happened to agree; keeping them agreeing was manual, and the one that
-# drifted (PaddleOCR) drifted silently.
+# So no sync workflow carries a copy of its script's detection logic. A copy has to be kept in step
+# by hand, and one that drifts does so silently.
 #
-# Each script emits the key names its own workflow already consumes — has_update always, plus
+# Each script emits the key names its own workflow consumes, where it has one — has_update, plus
 # whatever identifies a version there (current/latest, current_tag/latest_tag, current_sha/…).
 #
 # has_update has one of three values: `true` for an update, `false` for none, and `unknown` when

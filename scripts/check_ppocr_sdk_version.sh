@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
@@ -11,10 +11,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
 # shellcheck source=scripts/lib/patches.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/patches.sh"
 
-# Must match STALENESS_FLOOR_DAYS in .github/workflows/sync-ppocr-sdk.yml. This is the only upstream
+# Must match STALENESS_FLOOR_DAYS in .github/workflows/sync-ppocr-sdk.yml: the workflow takes the
+# commit that this script reports, and states the floor in its PR from that copy. This upstream is
 # followed by default branch rather than by tag, so nobody upstream decides a commit is ready — the
-# wait stands in for that. Reporting the tip here while the bot takes a week-old commit would have
-# this script announce updates the bot will not act on.
+# wait stands in for that.
 STALENESS_FLOOR_DAYS=7
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,16 +22,16 @@ cd "$PROJECT_ROOT" || exit 1
 UPSTREAM_URL="https://github.com/PaddlePaddle/PaddleOCR.git"
 
 # Unlike Vosk (consumed as an unmodified binary artifact), the PaddleOCR Android SDK is vendored as
-# source into vendor/ppocr-sdk with a local patch (load models from raw bytes/files, not just APK
-# assets — see vendor/ppocr-sdk/NOTICE), maintained as a real diff at
-# vendor/ppocr-sdk/patches/0001-load-models-from-bytes.patch. This script checks whether upstream has
-# moved past our pinned commit on its default branch, and whether the stored patch would still apply
-# cleanly against the newer tree — non-destructively (the working tree is left untouched either way).
+# source into vendor/ppocr-sdk with local patches, each maintained as a real diff under
+# vendor/ppocr-sdk/patches/ (vendor/ppocr-sdk/NOTICE says what they change). This script checks
+# whether upstream has moved past our pinned commit on its default branch, and whether each stored
+# patch would still apply cleanly against the newer tree — non-destructively (the working tree is left
+# untouched either way).
 
 # Read the pin out of the repo tree, not out of the submodule working copy: detection has to work
 # where the submodule was never checked out — which is exactly how sync-ppocr-sdk.yml runs
-# (submodules: false, it clones the sparse upstream itself later). Gating the whole script on the
-# submodule made this report empty on the runner and silently retired the bot.
+# (submodules: false, it clones the sparse upstream itself later). Detection that needed the submodule
+# would find no update on that runner, and the sync would never open a PR.
 CURRENT_SHA=$(git -C "$PROJECT_ROOT" ls-tree HEAD vendor/paddleocr-upstream | awk '{print $3}')
 CURRENT_SHORT=${CURRENT_SHA:0:9}
 
@@ -39,13 +39,12 @@ log_blue "🔍 Checking PaddleOCR ppocr-android SDK version (submodule vs. upstr
 log_info "Current: $CURRENT_SHORT"
 
 # Deliberately NOT the tip: the newest commit at least STALENESS_FLOOR_DAYS old, which is what the
-# sync workflow will actually take. Unauthenticated GitHub API — 60 requests/hour is ample for a
-# manual check.
+# sync workflow will actually take.
 UNTIL=$(date -u -v-"${STALENESS_FLOOR_DAYS}"d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
         || date -u -d "${STALENESS_FLOOR_DAYS} days ago" +%Y-%m-%dT%H:%M:%SZ)
-# Authenticated when a token is around (CI always, a local `gh auth token` if you have one):
-# unauthenticated GitHub API calls from Actions runners share heavily rate-limited IPs, so a bare
-# curl there is a coin flip. 60/hour unauthenticated is still ample for a manual run.
+# Authenticated when a token is around (sync-ppocr-sdk.yml passes GH_TOKEN, a local `gh auth token`
+# counts if you have one): unauthenticated GitHub API calls from Actions runners share heavily
+# rate-limited IPs, so a bare curl there is a coin flip. Unauthenticated is ample for a manual run.
 GH_API_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-$(gh auth token 2>/dev/null || true)}}"
 AUTH_HEADER=()
 [ -n "$GH_API_TOKEN" ] && AUTH_HEADER=(-H "Authorization: Bearer $GH_API_TOKEN")

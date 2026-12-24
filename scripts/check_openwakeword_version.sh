@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
@@ -17,13 +17,12 @@ UPSTREAM_URL="https://github.com/Re-MENTIA/openwakeword-android-kt.git"
 SUBMODULE_PATH="vendor/openwakeword-android-kt"
 
 # Unlike Vosk (consumed as an unmodified binary artifact), OpenWakeWord is vendored as source into
-# core/wakeword with local patches (RMS silence gate + adaptive noise-floor margin in
-# AudioRecorder.kt, constructor-param forwarding in WakeWordEngine.kt — see core/wakeword/NOTICE),
-# each maintained as a real diff under core/wakeword/patches/. When a new upstream tag appears, the
-# scheduled CI workflow (.github/workflows/sync-openwakeword.yml) re-vendors the sources and tries
-# to auto-apply every patch — a PR arrives already merged/tested in the common case, and only needs
-# manual work if a patch genuinely conflicts. This script does the same "would it still apply?"
-# dry-run locally, non-destructively (the working tree is left untouched either way).
+# core/wakeword with local patches, each maintained as a real diff under core/wakeword/patches/
+# (core/wakeword/NOTICE says what they change). When a new upstream tag appears, the scheduled CI
+# workflow (.github/workflows/sync-openwakeword.yml) re-vendors the sources and tries to auto-apply
+# every patch — a PR arrives already merged/tested in the common case, and says so when a patch
+# conflicts or the build fails. This script does the same "would it still apply?" dry-run locally,
+# non-destructively (the working tree is left untouched either way).
 #
 # Only the dry-run reads the submodule. The rest is answered by the remote and by the commit that HEAD
 # pins, so it holds where the submodule is not initialized, or has another commit checked out.
