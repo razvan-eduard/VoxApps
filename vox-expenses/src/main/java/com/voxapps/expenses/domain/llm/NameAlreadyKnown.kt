@@ -22,10 +22,9 @@ object NameAlreadyKnown {
     /**
      * Names worth comparing against, drawn from records rather than from a list.
      *
-     * Only what someone has vouched for: a record they edited by hand, or one filed by a capture
-     * that resolved the field deterministically. The vendor column also holds whatever a looser rule
-     * once wrote there — a transfer sentence taken for a shop — and proposing to rename a real
-     * merchant to a sentence would be worse than proposing nothing.
+     * Only what someone has vouched for: a record they edited by hand. The vendor column also holds
+     * whatever a looser rule wrote there — a transfer sentence taken for a shop — and proposing to
+     * rename a real merchant to a sentence would be worse than proposing nothing.
      */
     fun vouchedNames(records: List<Expense>, of: (Expense) -> String?): List<String> =
         records.asSequence()

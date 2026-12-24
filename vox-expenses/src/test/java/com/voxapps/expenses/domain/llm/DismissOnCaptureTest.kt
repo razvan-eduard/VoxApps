@@ -8,8 +8,9 @@ import org.junit.Test
 /**
  * When a captured notification may be taken out of the shade.
  *
- * Clearing one removes the only copy of a message this app did not write, so the rule is stated
- * once and tested here rather than inferred at each of the two call sites that apply it.
+ * Clearing one removes the only copy of a message this app did not write, so the rule is written
+ * out and tested here. Each of the two call sites that apply it holds a copy of its own, which
+ * nothing here reads.
  */
 class DismissOnCaptureTest {
 

@@ -25,12 +25,13 @@ private const val TAG = "ExpenseVoiceFlow"
  * Unlike a note, a sentence is only half an expense: an amount can be spoken plainly, but which
  * merchant a name refers to and which category a purchase belongs to are judgements. So this flow
  * does have something to ask, and its question is written as a *template* rather than a sentence —
- * Commander hears the words and puts them in, which is why [promptTemplate] exists at all. The
- * sentence reaches [read] on both routes — this app's own queue holds it when this app asked, and
- * `VoxLlmResult.input` carries it back when Commander asked from a cached template.
+ * Commander hears the words and puts them in, which is why [promptTemplate] exists at all. The text
+ * that the model was asked about reaches [read] on both routes — this app's own queue holds the
+ * words when this app asked, and `VoxLlmResult.input` carries Commander's decomposition of them
+ * back when Commander asked from a cached template.
  *
- * Two rungs. At the full one the model answers, and the record carries the sentence in its
- * comments, so a misheard figure can be checked against what was said. At the offline one nothing
+ * Two rungs. At the full one the model answers, and the record carries that text in its comments,
+ * so a misheard figure can be checked against what the model was given. At the offline one nothing
  * is extracted, because no rule safely can: the one candidate is the amount, and a single
  * currency-marked figure is not the total — in "three loaves at ten each" the marked figure is the
  * per-unit price, and telling that from a cumulative one is the distributive/cumulative distinction
@@ -104,8 +105,12 @@ class ExpenseVoiceFlow(
     }
 
     /**
-     * The words, kept where a person will finish them: a stub expense whose comments carry the
-     * sentence. Reached from the offline rung at dispatch and from a reply that could not be read.
+     * The text of the reading, kept where a person will finish it: a stub expense whose comments
+     * carry it. Reached from the offline rung at dispatch, with the words that Commander sent, and
+     * from a reply that cannot be used, or that lands at a rung that accepts nothing back, with the
+     * text that the model was asked about: those words when this app composed the request, and
+     * Commander's decomposition of the sentence, label lines and all, when Commander filled the
+     * template that it has cached (see [com.voxapps.ipc.VoxLlmResult.input]).
      */
     override suspend fun queueForReview(
         reading: DeterministicReading<String>?,

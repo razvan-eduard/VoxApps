@@ -7,11 +7,13 @@ import com.voxapps.logging.Logger
 
 
 /**
- * The single reusable "fire the expense-deduplication request" call — used identically by the manual
- * "Find duplicate expenses" button and the scheduled WorkManager job (mirrors vox-notes'
- * NoteDeduplicationRequestSender). Routed through [VoxLlmRequestQueue] for durable, retryable
- * delivery; Commander replies later via [LlmResultReceiver], which stores the suggestion for review
- * rather than applying it.
+ * The single reusable "fire the expense-deduplication request" call (mirrors vox-notes'
+ * NoteDeduplicationRequestSender) — used by the manual "Find duplicate expenses" button, the
+ * scheduled WorkManager job and the check of a freshly inserted row. Routed through
+ * [VoxLlmRequestQueue] for durable, retryable delivery; Commander replies later via
+ * [LlmResultReceiver], which stores the suggestion for review. It applies the suggestion at once
+ * where [send] was told to, and for the check of an inserted row where the user accepts such merges
+ * unseen.
  */
 object ExpenseDeduplicationRequestSender {
 

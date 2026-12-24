@@ -15,9 +15,9 @@ class NotificationPreParseTest {
 
     @Test
     fun `the wallet purchase that came back inverted resolves every field`() {
-        // The real capture that produced an incoming transfer from "ING Card": Google Wallet puts
-        // the merchant in the title and the card in the text — the opposite of what the few-shot
-        // examples taught. Deterministic resolution makes the convention irrelevant.
+        // Google Wallet puts the merchant in the title and the card in the text — the opposite of
+        // what the prompt's few-shot examples show. Deterministic resolution makes the convention
+        // irrelevant.
         val r = NotificationPreParse.parse("BUJOR MITEL PFA", "63,00 RON with ING Card ••7046", vocabularies)
         assertEquals("BUJOR MITEL PFA", r.vendor)
         assertEquals("ING", r.bank)
@@ -226,7 +226,7 @@ class NotificationPreParseTest {
         assertNull(NotificationPreParse.parse("ALPHA", "BETA 10,00 RON", named).vendor)
     }
 
-    /** With no named shop matching, the two older rules are untouched. */
+    /** With no named shop matching, the company designator and the issuer decide. */
     @Test
     fun `the issuer rules still work when no shop is named`() {
         val r = NotificationPreParse.parse("BUJOR MITEL PFA", "63,00 RON with ING Card", withNamedShop)

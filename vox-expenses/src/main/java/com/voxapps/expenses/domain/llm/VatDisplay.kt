@@ -5,14 +5,14 @@ import com.voxapps.expenses.data.preferences.ExpensesSettings
 /**
  * Whether a record shows its tax breakdown, and whether it should offer to.
  *
- * The setting alone cannot answer this, which is why it stopped being a switch. Showing the columns
- * always leaves most receipts with three empty fields; never showing them hides a breakdown the scan
+ * The setting alone cannot answer this, which is why it is not a plain switch. Showing the columns
+ * always leaves most receipts with empty fields; never showing them hides a breakdown the scan
  * genuinely read off the page. So the middle setting asks the record instead of the user, and the
  * two questions here are the whole of it.
  *
  * The offer exists for the one combination that would otherwise lose something quietly: the columns
- * are switched off, and this particular document turned out to carry them. Saying so once, on the
- * record it applies to, is the difference between a preference and a silent discard.
+ * are switched off, and this particular document turned out to carry them. Saying so on the record
+ * it applies to is the difference between a preference and a silent discard.
  */
 object VatDisplay {
 

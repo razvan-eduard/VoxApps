@@ -10,12 +10,12 @@ package com.voxapps.expenses.domain.llm
  */
 object NotificationExpenseParsePromptBuilder {
     /**
-     * The fictional vendor name used in the few-shot examples below. Small (1-2B) local models are
-     * demonstrably unreliable at obeying "don't copy this" instructions (confirmed on-device: a real
-     * notification with a real, distinct merchant name still got this literal example value as its
-     * vendor). Since a prompt-level instruction can't be trusted to actually stop the leak, this
-     * constant lets [NotificationExpenseParseResultParser] deterministically strip it back out of the
-     * model's reply regardless of what the model does — a code-level backstop, not just wording.
+     * The fictional vendor name used in the few-shot examples below. A small local model can answer
+     * with it for a notification that names another merchant, and it does not reliably obey a
+     * "don't copy this" instruction. Since a prompt-level instruction can't be trusted to actually
+     * stop the leak, this constant lets [NotificationExpenseParseResultParser] deterministically
+     * strip it back out of the model's reply regardless of what the model does — a code-level
+     * backstop, not just wording.
      */
     const val EXAMPLE_VENDOR_PLACEHOLDER = "Acme Mart"
 
@@ -51,11 +51,11 @@ object NotificationExpenseParsePromptBuilder {
         } else {
             "Existing categories: ${existingCategories.joinToString(", ")}."
         }
-        // When the source app is already a known/starred bank, the bank name is deterministic —
-        // PaymentNotificationListenerService uses it directly rather than trusting the LLM to echo
-        // it back character-for-character (a real, observed failure mode: an otherwise-successful
-        // parse with an empty "bank" field). So the model is never even asked for it in that case —
-        // one less field to get wrong, and fewer output tokens either way.
+        // A bank that is known before the question — named in the message's own text, or the source
+        // app that the user starred as one — is not asked for. PaymentNotificationListenerService
+        // sends the name along beside the prompt and the flow writes that one, rather than trusting
+        // the LLM to echo it back character-for-character: one less field to get wrong, and fewer
+        // output tokens either way.
         val bankLine: String
         val bankJsonField: String
         if (knownBankName != null) {
@@ -72,24 +72,23 @@ object NotificationExpenseParsePromptBuilder {
             bankLine = ""
             bankJsonField = """, "bank": "..." (omit or use null if the bank isn't known)"""
         }
-        // Few-shot examples matter a lot more than prose rules for a small (1-2B parameter) local
-        // model — confirmed on-device: this task's original prose-only prompt reliably missed real
-        // transactions whose notification title didn't itself name the merchant (the amount/merchant
-        // living only in the body text), and separately misclassified an account top-up as "not a
-        // payment" despite the prose already saying top-ups count. Concrete examples anchor both of
-        // those cases directly instead of relying on the model to generalize from abstract wording.
-        // Kept intentionally short — confirmed on-device that growing this prompt further (a 4th
-        // example plus a longer anti-copy paragraph) pushed this 1.5B local model into degenerate,
-        // near-empty output for every request (rawJson dropping from ~150 real chars to ~12-47 chars
-        // of garbage), not just the specific case it was meant to fix. A small model's prompt budget
-        // is a real constraint, not just a token-count ceiling — literal example leakage is instead
-        // guarded deterministically in code, see [NotificationExpenseParseResultParser].
+        // Few-shot examples matter a lot more than prose rules for a small local model. On prose
+        // alone it can miss a transaction whose notification title doesn't itself name the merchant
+        // (the amount/merchant living only in the body text), and can take an account top-up for
+        // "not a payment" although the prose says that top-ups count. Concrete examples anchor both
+        // of those cases directly instead of relying on the model to generalize from abstract
+        // wording.
+        // Kept intentionally short: growing this prompt further can push a small model into
+        // degenerate, near-empty output for every request, not just for the case that an addition
+        // is meant to cover. A small model's prompt budget is a real constraint, not just a
+        // token-count ceiling — so literal example leakage is guarded deterministically in code and
+        // not by more wording, see [NotificationExpenseParseResultParser].
         //
-        // A cloud/remote engine (GPT-4o-mini, Gemini 1.5 Flash) doesn't share these failure modes —
-        // it reliably generalizes from the prose rules alone and has no observed tendency to copy
-        // example content verbatim — so for isLocalEngine=false this whole block is omitted rather
-        // than translated: a shorter, example-free prompt is simply the better prompt for a capable
-        // model, not a lesser version of the local one.
+        // A cloud/remote engine doesn't share these failure modes — it generalizes from the prose
+        // rules alone and does not tend to copy example content verbatim — so for
+        // isLocalEngine=false this whole block is omitted rather than translated: a shorter,
+        // example-free prompt is simply the better prompt for a capable model, not a lesser version
+        // of the local one.
         val examples = if (isLocalEngine) {
             """
             Example 1 (outgoing purchase, vendor only in the body text):
@@ -126,9 +125,9 @@ object NotificationExpenseParsePromptBuilder {
         val titleJsonField: String
         if (preParsedVendor != null) {
             // With the vendor certain, the title stops being the model's job too: a title invented
-            // from the remaining text names whatever is left in it — observed as a record titled
-            // after the card — while the vendor plus the model's own category is the title a person
-            // would write. Composed at record creation, not asked for.
+            // from the remaining text names whatever is left in it, such as the card, while the
+            // vendor plus the model's own category is the title a person would write. The flow
+            // composes that one from the reply, so no title is asked for.
             vendorClause = """. The vendor is already known with certainty — do NOT extract,
             guess, or include a vendor, and do NOT include a title"""
             vendorJsonField = ""
@@ -181,10 +180,9 @@ object NotificationExpenseParsePromptBuilder {
         }
 
         // The triage paragraphs exist to filter marketing and balance noise. When the template
-        // memory already knows this exact message shape is a transaction — two unanimous human
-        // confirmations — asking the model to re-decide reintroduces the failure the memory
-        // exists to remove: the unassisted model rejected 9 of 10 verbless purchases as
-        // non-payments in a 30-post baseline.
+        // memory already knows from human confirmations that this exact message shape is a
+        // transaction, asking the model to re-decide reintroduces the failure the memory exists to
+        // remove: an unassisted model can reject a purchase worded without a verb as a non-payment.
         val triageBlock = if (preKnownPayment) {
             """
             This notification is known with certainty to describe a real, completed transaction —

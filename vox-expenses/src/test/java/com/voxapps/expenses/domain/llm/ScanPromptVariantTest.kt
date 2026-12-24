@@ -6,10 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The scan prompt now has two shapes, chosen by what the configured engine says it can take. The
- * full one is the prompt that has been tuned against real receipts, so it must not drift while the
- * reduced one is being added — [GoldenScanPromptBuilder] is a copy of the builder as it stood
- * before the split, and the first test here is what pins that.
+ * The scan prompt has two shapes, with the line items and without, chosen by the level and by what
+ * the configured engine says it can take. The full one is tuned against real receipts, so it must
+ * not drift when the reduced one changes — [GoldenScanPromptBuilder] holds its text as a copy, and
+ * the first test here is what pins the two together.
  */
 class ScanPromptVariantTest {
 
@@ -30,7 +30,7 @@ class ScanPromptVariantTest {
 
     /** Trailing spaces at line ends are the one difference allowed: the editor strips them on save,
      *  and they cannot change what the model reads. Everything else must match character for
-     *  character — this prompt is tuned against real receipts and the split must not drift it. */
+     *  character — this prompt is tuned against real receipts, and a stray change is drift. */
     private fun String.ignoringLineEndSpace() = trimEnd().lines().joinToString("\n") { it.trimEnd() }
 
     @Test

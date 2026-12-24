@@ -8,12 +8,10 @@ import java.io.File
 /**
  * Every path that turns a scan into a request must honour the setting that stops one being sent.
  *
- * This is asserted against the source because that is where the failure lives. The setting was
- * honoured on one sending path and not on the other, the two paths were identical in every other
- * respect, and a fresh scan takes the unguarded one — so with "nothing" plainly selected the text
- * went to the model anyway, on a device, and only a log line gave it away. Nothing about the types
- * involved made that wrong, and no test of behaviour would have caught it without an Android
- * runtime, a database and a broadcast.
+ * This is asserted against the source because that is where the failure lives. Two sending paths
+ * can be identical in every other respect, and the one that does not ask the setting sends the text
+ * to the model with "nothing" plainly selected. Nothing about the types involved makes that wrong,
+ * and no test of behaviour catches it without an Android runtime, a database and a broadcast.
  *
  * One path is exempt on purpose: re-reading the items is asked for deliberately, from the expense
  * itself, and a button that quietly did nothing would be worse than one that asks. The exemption is
@@ -42,10 +40,9 @@ class ScanPathsHonourTheSettingTest {
 
     /**
      * Every capture path hands the page to the shared flow rather than composing a prompt of its
-     * own — a stronger guarantee than the one this used to make, which was that a prompt built here
-     * had checked the setting beforehand. Now there is no prompt built here to check: the only text
-     * that can be sent is what the flow produced, and it produces one only where the rung asked for
-     * it.
+     * own. So none of them builds one that would have to check the setting beforehand: the only
+     * prompt such a path can send is what the flow produced, and it produces one only where the
+     * rung asked for it.
      */
     @Test
     fun `every capture path goes through the shared flow`() {
@@ -70,16 +67,16 @@ class ScanPathsHonourTheSettingTest {
     }
 
     /**
-     * The reading is assembled in one place. It existed three times before, the copies drifted, and
-     * that drift is what let one path skip the check.
+     * The reading is assembled in one place. Copies of it can drift apart, and each path would then
+     * read the same page its own way.
      */
     @Test
     fun `the document is read through one shared function`() {
         val text = source()
 
         assertEquals(1, Regex("""ScanReading\.of\(""").findAll(text).count())
-        // Named rather than private now, because the flow reads the page through the same one — the
-        // point was never the visibility, it was that there is exactly one.
+        // Looked for without its visibility: the flow reads the page through the same function, so
+        // it cannot be private. What counts is that there is exactly one.
         assertTrue(text.contains("suspend fun readScanFor("))
     }
 

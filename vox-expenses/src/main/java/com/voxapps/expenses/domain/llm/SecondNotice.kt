@@ -9,17 +9,15 @@ import java.util.concurrent.TimeUnit
  *
  * A card scheme and the wallet carrying its card both notify, and a bank and its wallet do the same.
  * Nothing correlates them: the two messages arrive from different packages with different keys, so
- * each is read as an unrelated capture and each is judged worth filing. The second then reaches the
- * insert and is turned away by the duplicate check at the storage layer.
+ * each is read as an unrelated capture and each is judged worth filing.
  *
- * That check is a backstop against writing the same row twice, and it was doing a job it is wrong
- * for. It matches on coincidence — a figure and a clock — and it fires only after a record has been
- * built and offered, so which of the two announcements survives is decided by which arrived first
- * rather than by which said more. The one carrying the merchant is as likely to be second as first.
- *
- * Correlating here instead means one record is written, the announcements are folded into it in
- * either order, and the storage-layer check goes back to being what it should be: something that
- * never fires in ordinary use.
+ * The duplicate check at the insert does not settle that. It goes by rules the user edits, and
+ * those an install starts with ask for the same title or vendor, while of these two messages one
+ * can name the merchant and the other only the card. So a capture is held against the records that
+ * carry [ExpenseSource.NOTIFICATION] before it is filed or queued, by figure, currency and time
+ * (see [com.voxapps.expenses.data.ExpensesRepository.foldSecondNotice]). One that is another notice
+ * of such a record is merged into it and becomes no row of its own, and the merchant is kept
+ * whichever of the two names it.
  */
 object SecondNotice {
 

@@ -1,11 +1,10 @@
 package com.voxapps.expenses.domain.llm
 
 /**
- * Builds the prompt sent to Commander's generic LLM hook after Vision hands back raw OCR text from
- * the "Scan receipt" flow. Mirrors [ExpenseParsePromptBuilder]'s shape and category-verbatim
- * instruction; the difference is the source text is noisy OCR output from a receipt/invoice rather
- * than a clean spoken sentence, so the prompt calls out formatting noise explicitly (same framing
- * vox-notes' NoteScanCleanupPromptBuilder uses for its own OCR text).
+ * The full scan prompt for a page that proved nothing, or its date and time alone, as a text of its
+ * own, which [ScanPromptVariantTest] holds against the one of [ExpenseScanCleanupPromptBuilder]. A
+ * copy on purpose: a change of the builder that reaches that prompt fails the test, and belongs
+ * here only when it is meant.
  */
 object GoldenScanPromptBuilder {
     fun build(
@@ -23,7 +22,7 @@ object GoldenScanPromptBuilder {
         }
 
         // Branch 1: We already have deterministic metadata from local Regex.
-        // We DON'T even mention searching for date/time to the LLM to prevent hallucinations.
+        // The prompt tells the LLM to leave date and time alone, to prevent hallucinations.
         val bypassMetadata = preParsedDate != null && preParsedTime != null
         
         val instructionBlock = if (bypassMetadata) {

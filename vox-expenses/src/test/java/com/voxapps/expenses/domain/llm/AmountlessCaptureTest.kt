@@ -10,9 +10,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Some senders announce a payment and leave the sum out — "Plata acceptata" and its kind. Keeping
- * those means giving up the one thing that told a payment from an advertisement, so the rules around
- * it matter more than the feature does.
+ * Some senders announce a payment and leave the sum out. Keeping those means giving up the one
+ * thing that tells a payment from an advertisement, so the rules around it matter more than the
+ * feature does.
  */
 class AmountlessCaptureTest {
 
@@ -29,11 +29,11 @@ class AmountlessCaptureTest {
     }
 
     /**
-     * The setting decides whether the capture is kept at all. Without it, an amount is still the
-     * whole gate, which is what keeps a promotional message from becoming something to review.
-     * One more thing may widen it, and only one: the platform stating it withheld the body — the
-     * system's own fact, not this app's inference, and the only case where "no figure found" does
-     * not mean "no figure sent".
+     * Where no model is asked, the setting decides whether the capture is kept at all. Without it,
+     * an amount is the whole gate there, which is what keeps an advertisement that names no price
+     * from becoming something to review. One more thing may widen it, and only one: a message that
+     * reached the listener without its body, where a missing figure says nothing about what was
+     * sent.
      */
     @Test
     fun `an amount is what makes a capture usable, unless the setting says otherwise`() {

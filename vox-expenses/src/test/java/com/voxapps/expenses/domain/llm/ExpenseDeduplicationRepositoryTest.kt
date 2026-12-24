@@ -7,9 +7,9 @@ class ExpenseDeduplicationRepositoryTest {
 
     @Test
     fun `re-running the same check does not grow the pending list`() {
-        // Reproduces the reported bug: repeated taps of "Check for duplicates now" re-detected the
-        // same anchor expense every time, and each tap appended a fresh, structurally-identical group
-        // instead of recognizing it as the same suggestion already pending.
+        // Repeated taps of "Find duplicate expenses" can find the same anchor expense again. Its
+        // group has to be recognized as the suggestion already pending, not appended as a fresh,
+        // structurally-identical one.
         val first = listOf(DuplicateGroup(keepId = 1L, duplicateIds = listOf(2L, 3L)))
         val second = listOf(DuplicateGroup(keepId = 1L, duplicateIds = listOf(2L, 3L)))
 

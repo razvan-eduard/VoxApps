@@ -18,19 +18,20 @@ private const val TAG = "ExpenseScanCleanupRequestSender"
 /**
  * Builds and fires the generic-LLM-hook request that turns raw receipt OCR text into structured
  * expense fields (see [ExpenseScanCleanupPromptBuilder]). Shared by [com.voxapps.expenses.receiver.OcrResultReceiver]
- * (fresh scan) and the stub-expense "Retry cleanup" action (re-sends the already-staged raw text
- * without physically rescanning) — [retryOfExpenseId], when set, is embedded in the task metadata so
- * [com.voxapps.expenses.receiver.LlmResultReceiver] updates the existing stub row in place instead of
- * inserting a new one.
+ * (text that Vision has just read) and the stub-expense "Retry cleanup" action (re-sends a
+ * receipt's already-staged raw text without physically rescanning). [send] embeds the id of a
+ * retried expense in the task metadata beside the image name, so that
+ * [com.voxapps.expenses.receiver.LlmResultReceiver] updates the existing stub row in place instead
+ * of inserting a new one. A retry without an image name sends no id.
  */
 object ExpenseScanCleanupRequestSender {
     /**
-     * [attachmentUri] optionally attaches the staged receipt image alongside the OCR text — only
-     * meaningful when the caller already confirmed Commander's configured engine is multimodal (see
-     * [com.voxapps.ipc.VoxCapabilityClient.isMultimodal]) and has granted Commander read access to it
-     * (the caller's job; see [com.voxapps.expenses.receiver.OcrResultReceiver]). OCR always runs and
-     * is always sent regardless — this is additive, not a replacement (see the collapsed
-     * voice-command plan's multimodal section for why skipping OCR isn't done here).
+     * [attachmentUri] optionally attaches a staged photo of the document alongside the OCR text.
+     * The caller gets it from [MultimodalAttachmentResolver], which asks whether Commander's
+     * configured engine is multimodal (see [com.voxapps.ipc.VoxCapabilityClient.isMultimodal]) and
+     * grants Commander read access to the file. This is additive, not a replacement: the OCR text
+     * is in the prompt either way, and the date, the totals and the rows are read from it on this
+     * device.
      */
     suspend fun send(
         context: Context,
@@ -92,11 +93,12 @@ object ExpenseScanCleanupRequestSender {
      * instead of overwriting the record directly (unlike retry, which only ever targets a
      * never-reviewed stub). [attachmentUri] is optional and additive, same as everywhere else —
      * gated by the caller on `attachPhotoOnRetry`, not required for this to do anything useful.
+     *
+     * [sourceGroupId] is the attachment group (see `AttachmentEntity.groupId`) this rescan's
+     * photo(s) belong to, if any — embedded in the task string so
+     * [com.voxapps.expenses.receiver.LlmResultReceiver] can stamp it onto the suggestions it
+     * offers, letting a dismiss of the offered line items also remove the scan that produced them.
      */
-    /** [sourceGroupId] is the attachment group (see `AttachmentEntity.groupId`) this rescan's photo(s)
-     *  belong to, if any — embedded in the task string so [com.voxapps.expenses.receiver.LlmResultReceiver]
-     *  can stamp it onto the resulting [com.voxapps.expenses.data.PendingFieldSuggestion], letting a
-     *  dismiss of that suggestion also remove the scan that produced it. */
     suspend fun sendLineItemsRescan(context: Context, container: ExpensesContainer, expenseId: Long, rawText: String, attachmentUri: String? = null, sourceGroupId: String? = null) {
         val existingCategories = container.expensesRepository.categories.first().map { it.name }
         val settings = container.settingsRepository.getSnapshot()
@@ -211,11 +213,6 @@ object ExpenseScanCleanupRequestSender {
     }
 
     /**
-     * Holds what regex already established until the reply comes back. A field the prompt told the
-     * model to skip is absent from that reply by design, so the value has to survive the round trip
-     * somewhere; without this the record falls back as though nothing had been found.
-     */
-    /**
      * The card or account the document names, settled here rather than asked of the model.
      *
      * On the way out, where the page's own text is still in hand: the reply comes back without it,
@@ -239,6 +236,12 @@ object ExpenseScanCleanupRequestSender {
         )
     }
 
+    /**
+     * Holds the date, the time, the totals, the rows and the account that the page gave until the
+     * reply comes back. A field the prompt told the model to skip is absent from that reply by
+     * design, so its value has to survive the round trip somewhere; one that is not held here falls
+     * back as though nothing had been found.
+     */
     private suspend fun rememberPreParse(
         container: ExpensesContainer,
         requestId: String,
@@ -265,13 +268,10 @@ object ExpenseScanCleanupRequestSender {
     /**
      * Everything the document yields on its own, assembled the one way.
      *
-     * This existed three times, and the copies were not identical: the setting that stops a scan
-     * leaving the device was honoured on one of them, and a fresh scan takes a different one — so
-     * the text went to the model with the setting plainly off. Reading in one place is what keeps
-     * that from being possible to get wrong again.
+     * Also the reading step of [ExpenseScanFlow], so a page is read the one way whatever happens to
+     * it afterwards. A second copy could drift from this one, and the same page would then read
+     * differently from path to path.
      */
-    /** Also the reading step of [ExpenseScanFlow], so a page is read the one way whatever happens
-     *  to it afterwards. */
     internal suspend fun readScanFor(
         context: Context,
         rawText: String,
@@ -300,17 +300,16 @@ object ExpenseScanCleanupRequestSender {
 /**
  * Whether this scan's prompt should ask the engine to read the line items at all.
  *
- * A local engine is never asked. Line items are the one field where a wrong answer is expensive and
- * hard to notice — a vendor or a category that comes back wrong is visible at a glance, while a list
- * of plausible-looking rows with invented amounts reads as data. Measured on a real invoice, a local
- * engine returned two rows totalling 27.28 for a document whose rows come to 51.33, and on another
- * it returned single letters as descriptions. That is not a prompt that needs improving: the text a
- * dense form produces has the captions in one block and the figures in another, and a small model
- * asked to pair them will always pair something.
+ * A scan never asks a local engine for them. Line items are the one field where a wrong answer is
+ * expensive and hard to notice — a vendor or a category that comes back wrong is visible at a
+ * glance, while a list of plausible-looking rows with invented amounts reads as data. A better
+ * prompt does not help: the text a dense form produces has the captions in one block and the
+ * figures in another, and a small model asked to pair them will always pair something.
  *
- * So on a local engine the items come from the deterministic reader or they do not come at all, and
- * the model is left the fields it is actually good at. A remote engine keeps its existing behaviour,
- * still subject to whether it declared it can take the longer prompt.
+ * So on a local engine the items of a scan come from the deterministic reader or are not asked for
+ * at all, and the model is left the fields it is actually good at. A remote engine may be asked
+ * where it declared it can take the longer prompt. A rescan of the items does not come through here
+ * and asks any engine, see [ExpenseScanCleanupRequestSender.sendLineItemsRescan].
  *
  * Both flags fail safe towards asking for less: an unreachable Commander reports local and short.
  */

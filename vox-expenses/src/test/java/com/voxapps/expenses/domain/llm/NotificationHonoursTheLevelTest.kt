@@ -51,7 +51,8 @@ class NotificationHonoursTheLevelTest {
         assertTrue(flow.contains("suggestionStore.offer"))
     }
 
-    /** And the one thing never offered: a second opinion about a figure that was already legible. */
+    /** The answered amount is offered only beside one that the message proved, and only where the
+     *  level writes none of the answer: with the head applied, nothing is left to offer. */
     @Test
     fun `an amount is only offered where the message proved none`() {
         val at = flow.indexOf("private suspend fun offerWhatWasNotWritten")

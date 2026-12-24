@@ -103,10 +103,9 @@ class NotificationExpenseParsePromptBuilderTest {
 
     @Test
     fun `includes few-shot examples covering top-up and merchant-only-in-text cases`() {
-        // Confirmed on-device: a small local LLM reliably missed real transactions whose merchant
-        // name only appeared in the body text (not the title), and separately misclassified an
-        // account top-up as not-a-payment despite the prose already covering both cases — concrete
-        // examples were added specifically to anchor these two failure modes.
+        // On prose alone a small local LLM can miss a transaction whose merchant name only appears
+        // in the body text (not the title), and can take an account top-up for not-a-payment though
+        // the prose covers both cases — concrete examples anchor these two failure modes.
         val prompt = NotificationExpenseParsePromptBuilder.build("t", "x", emptyList(), "RON", "en")
         assertTrue(prompt.contains("Example 1"))
         assertTrue(prompt.contains("Example 2"))
@@ -117,11 +116,10 @@ class NotificationExpenseParsePromptBuilderTest {
 
     @Test
     fun `warns the model not to copy the example vendor name, briefly`() {
-        // Confirmed on-device: the model leaked the example vendor name into a real notification's
-        // parsed vendor. A longer instruction (plus a 4th example) was tried and made things worse —
-        // the added prompt length pushed this 1.5B local model into degenerate near-empty output for
-        // every request. This one short clause is the prompt-level nudge; the real enforcement is the
-        // deterministic strip in NotificationExpenseParseResultParserTest.
+        // A small local model can leak the example vendor name into the vendor it parses. This one
+        // short clause is the prompt-level nudge; the real enforcement is the deterministic strip
+        // that NotificationExpenseParseResultParserTest covers. It stays short because added prompt
+        // length can push a small model into degenerate near-empty output for every request.
         val prompt = NotificationExpenseParsePromptBuilder.build("t", "x", emptyList(), "RON", "en")
         assertTrue(prompt.contains("never copy \"${NotificationExpenseParsePromptBuilder.EXAMPLE_VENDOR_PLACEHOLDER}\""))
     }
@@ -134,8 +132,8 @@ class NotificationExpenseParsePromptBuilderTest {
 
     @Test
     fun `remote engine prompt omits the few-shot examples and the anti-copy clause`() {
-        // A cloud model (GPT-4o-mini, Gemini 1.5 Flash) doesn't share the small local model's failure
-        // modes these exist to work around — the examples and the anti-copy nudge are local-only.
+        // A cloud model doesn't share the small local model's failure modes these exist to work
+        // around — the examples and the anti-copy nudge are local-only.
         val prompt = NotificationExpenseParsePromptBuilder.build(
             "t", "x", emptyList(), "RON", "en", isLocalEngine = false
         )
@@ -187,8 +185,8 @@ class NotificationExpenseParsePromptBuilderTest {
             preParsedVendor = "BUJOR MITEL PFA"
         )
         assertFalse(prompt.contains(""""vendor": "...""""))
-        // With the vendor certain the title is composed at record creation, never asked for —
-        // a model-invented title names whatever text remained (observed: the card).
+        // With the vendor certain the title is composed by the flow, never asked for — a
+        // model-invented title names whatever text remains, such as the card.
         assertFalse(prompt.contains(""""title": "...""""))
     }
 

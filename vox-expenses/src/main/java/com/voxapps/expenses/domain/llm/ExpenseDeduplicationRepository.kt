@@ -36,8 +36,8 @@ class ExpenseDeduplicationRepository(context: Context) {
      *  check shouldn't erase suggestions still awaiting review from a previous run or an
      *  independently-arriving AI reply. Groups sharing the same [DuplicateGroup.keepId] are unioned
      *  rather than appended as separate entries — re-running the same check (e.g. repeated taps of
-     *  "Check for duplicates now") re-detects the same anchor expense every time, and appending a
-     *  fresh, structurally-identical group on every tap grew the pending list without bound. */
+     *  "Find duplicate expenses") can find the same anchor expense again, and appending a fresh,
+     *  structurally-identical group on every tap would grow the pending list without bound. */
     suspend fun mergePendingGroups(newGroups: List<DuplicateGroup>) {
         if (newGroups.isEmpty()) return
         dataStore.edit { prefs ->

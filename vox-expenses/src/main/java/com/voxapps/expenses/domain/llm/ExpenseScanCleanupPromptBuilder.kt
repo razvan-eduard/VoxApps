@@ -22,14 +22,17 @@ object ExpenseScanCleanupPromptBuilder {
         preParsedVendor: String? = null,
         preParsedBank: String? = null,
         /**
-         * Whether to ask for the product line items at all — set from the configured engine's
-         * `long_prompt` capability.
+         * Whether to ask for the product line items at all — for a scan, set from the level and
+         * from what the configured engine can take (see [askEngineForLineItems]); a rescan of the
+         * items always asks.
          *
          * Off, the whole item half of the prompt goes away rather than being asked for and ignored.
          * An engine that cannot hold the full prompt does not merely fail to return items: the reply
          * collapses into a fragment and the header fields are lost with it, so the record arrives as
-         * a stub. Everything not about items is asked identically either way, and the deterministic
-         * pre-parse still contributes items of its own where the printed total proves them.
+         * a stub. Everything not about items is asked for with them and without, except a total
+         * that the page proved: with the rows asked for it stays in the prompt, as the figure they
+         * must sum to. The deterministic pre-parse still contributes items of its own where the
+         * printed total proves them.
          */
         includeLineItems: Boolean = true
     ): String {
@@ -40,7 +43,7 @@ object ExpenseScanCleanupPromptBuilder {
         }
 
         // Branch 1: We already have deterministic metadata from local Regex.
-        // We DON'T even mention searching for date/time to the LLM to prevent hallucinations.
+        // The prompt tells the LLM to leave date and time alone, to prevent hallucinations.
         val bypassMetadata = preParsedDate != null && preParsedTime != null
 
         val instructionBlock = if (bypassMetadata) {
@@ -72,8 +75,8 @@ object ExpenseScanCleanupPromptBuilder {
             """.trimIndent()
         val ocrTextBlock = "\n\nOCR text: $rawText"
 
-        // Each of these expands to exactly the text that was always here when items are asked for,
-        // and to the item-free wording when they are not.
+        // Each of these expands to its part of the full prompt when items are asked for, and to the
+        // item-free wording when they are not.
         val itemsClause = if (includeLineItems) ITEMS_CLAUSE else "."
         val itemRules = if (includeLineItems) ITEM_RULES else ""
         // A figure the page proved is not a question. The one exception is a request that also asks
@@ -86,8 +89,8 @@ object ExpenseScanCleanupPromptBuilder {
         }
         val currencyJsonField = if (preParsedCurrency != null) "" else """"currency": "...", """
         val totalJsonField = if (preParsedTotal != null && !includeLineItems) "" else """"totalAmount": 12.5, """
-        // Written so that a page which proved nothing produces exactly the paragraph this prompt
-        // has always produced — it is tuned against real receipts, and a stray space is drift.
+        // Written so that a page which proved nothing gets the tuned paragraph word for word — the
+        // prompt is tuned against real receipts, and a stray space is drift.
         // The two the page states as plainly as its figures: a letterhead and a card slip's issuer.
         // Read from the same lists a message is read by — see CapturedNames — so once either is
         // settled it leaves the question exactly as the total does.
@@ -163,7 +166,7 @@ $itemRules$totalAmountRule
     }
 
     // The item-dependent fragments, carrying the indentation the surrounding template uses so the
-    // prompt reads exactly as it always did wherever items are still asked for.
+    // full prompt reads as one text wherever items are asked for.
 
     private const val ITEMS_CLAUSE = """, and the individual
             product line items (name, quantity — default 1 if not stated, unit price) if clearly present."""

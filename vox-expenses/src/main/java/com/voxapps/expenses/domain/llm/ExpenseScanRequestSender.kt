@@ -14,22 +14,23 @@ private const val TAG = "ExpenseScanRequestSender"
 
 /**
  * Headless (existing-image, no camera UI) Vision requests for Expenses — rescans/retries of a photo
- * already staged on disk, both triggered from Expenses' own foreground screen (the attachments
- * section's rescan icon / "Retry cleanup" banner). Live-camera captures for a new scan or an
- * attachment go through [com.voxapps.attachments.VisionAttachmentCapture]/
- * `rememberVisionCaptureLauncher` instead (see [com.voxapps.expenses.ui.ExpensesScreen]/
- * [com.voxapps.expenses.ui.ExpenseEditScreen]).
+ * already staged on disk, and a photo or PDF picked from local storage, all triggered from
+ * Expenses' own foreground screens (the attachments section's rescan icon and its automatic rescan
+ * of a first attachment, the "Retry cleanup" banner, the main list's file picker). Vision's
+ * live-camera captures for a new scan or an attachment go through
+ * [com.voxapps.attachments.VisionAttachmentCapture]/`rememberVisionCaptureLauncher` instead (see
+ * [com.voxapps.expenses.ui.ExpensesScreen]/[com.voxapps.expenses.ui.ExpenseEditScreen]).
  */
 object ExpenseScanRequestSender {
     /**
      * For a photo already attached to an already-saved expense (see [LlmTasks.EXPENSE_LINEITEMS_RESCAN])
-     * — unlike [send], there's no fresh photo to take, so Vision runs OCR directly against [imageUri]
-     * instead of opening its live camera (see [com.voxapps.ipc.VoxOcrRequest.imageUri]). [imageUri]'s
-     * permission grant is the caller's job: it travels as a plain JSON string field, not Intent
-     * data/ClipData, so Android's own URI-grant propagation never sees it — mirrors why
-     * [MultimodalAttachmentResolver] explicitly grants Commander access before attaching a photo to an
-     * LLM call. Always called from Expenses' own foreground screen (the attachments section), hence
-     * `returnToCallerOnComplete = true` unconditionally, unlike [send]'s widget-aware default.
+     * — there's no fresh photo to take, so Vision runs OCR directly against [imageUri] instead of
+     * opening its live camera (see [com.voxapps.ipc.VoxOcrRequest.imageUri]). [launchHeadlessOcr]
+     * grants Vision read access to [imageUri] explicitly: it travels as a plain JSON string field,
+     * not Intent data/ClipData, so Android's own URI-grant propagation never sees it — mirrors why
+     * [MultimodalAttachmentResolver] explicitly grants Commander access before attaching a photo to
+     * an LLM call. Always called from Expenses' own foreground screen (the attachments section),
+     * hence `returnToCallerOnComplete = true` unconditionally.
      *
      * [dirName]/[fileName] identify the exact attachment file [imageUri] resolves to — threaded through
      * the task string so [com.voxapps.expenses.receiver.OcrResultReceiver] can write the OCR result's
@@ -51,12 +52,11 @@ object ExpenseScanRequestSender {
      *
      * skipCrop, always: the members this path mostly carries are already flat — a picked PDF's
      * rendered pages by construction, stitch members and capture-reply copies because Vision cropped
-     * them before they were ever staged. Re-cropping a flat render is not just useless, it is the
-     * measured failure: edge detection over a white full-bleed page hands the OCR a degenerate
-     * region (native inference failure on one page; a 3-page sequential run ground an emulator into
-     * a watchdog reboot). The one member kind that genuinely arrives uncropped — a gallery
-     * multi-select photo — trades crop quality for that stability here; its single-file rescan keeps
-     * the crop.
+     * them before they were ever staged. Re-cropping a flat render is not just useless, it does
+     * harm: edge detection over a white full-bleed page can hand the OCR a degenerate region, on
+     * which native inference can fail. The one member kind that genuinely arrives uncropped — a
+     * gallery multi-select photo — trades crop quality for that stability here; its single-file
+     * rescan keeps the crop.
      */
     fun sendHeadlessGroupRescan(context: Context, expenseId: Long, dirName: String, fileNames: List<String>) {
         val uris = fileNames.map {
@@ -84,13 +84,12 @@ object ExpenseScanRequestSender {
     }
 
     /**
-     * For [com.voxapps.expenses.ui.ExpenseEditScreen]'s "Retry cleanup" banner, when the user picks a
-     * manually-added photo instead of the original scan — that photo has never been through Vision's
-     * OCR either (same situation as [sendHeadlessRescan]), so this runs the identical headless-OCR
-     * step. The difference is entirely on the receiving end: [com.voxapps.expenses.receiver.OcrResultReceiver]
-     * routes this task family into the same direct-overwrite retry path [imageName]-based retry
-     * already uses (a stub has nothing reviewed yet to protect, unlike [sendHeadlessRescan]'s target),
-     * not a review suggestion.
+     * For [com.voxapps.expenses.ui.ExpenseEditScreen]'s "Retry cleanup" banner on a stub that has
+     * attachments, one call for each photo. It runs the identical headless-OCR step as
+     * [sendHeadlessRescan]. The difference is entirely on the receiving end:
+     * [com.voxapps.expenses.receiver.OcrResultReceiver] combines the text of every attached photo
+     * and hands it to [ExpenseScanCleanupRequestSender.send], not to a review suggestion (a stub
+     * has nothing reviewed yet to protect, unlike [sendHeadlessRescan]'s target).
      */
     fun sendHeadlessRetryOcr(context: Context, expenseId: Long, dirName: String, fileName: String, imageUri: Uri) {
         launchHeadlessOcr(context, imageUri, task = "${LlmTasks.EXPENSE_SCAN_CLEANUP}:retry:$expenseId:$dirName:$fileName")
