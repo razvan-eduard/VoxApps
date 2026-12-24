@@ -59,7 +59,7 @@ vox_release_view() {
 # When the lookup fails it prints the message instead and returns non-zero.
 vox_release_assets() {
     local line=.name
-    [ "${2:-}" != digests ] || line='"\(.digest | ltrimstr("sha256:"))  \(.name)"'
+    [ "${2:-}" != digests ] || line='"\(.digest // "null" | ltrimstr("sha256:"))  \(.name)"'
     vox_release_view "$1" assets,isDraft "select(.isDraft == false) | .assets[] | $line" || [ $? -eq 1 ]
 }
 
