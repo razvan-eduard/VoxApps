@@ -19,8 +19,8 @@ plugins {
  * constant, they drift into an APK missing libs nothing fetches, or an APK carrying libs it
  * downloads again anyway.
  *
- * Whisper is unaffected. It is excluded in both modes because it is the one payload that is
- * genuinely optional: ~107MB that a Vosk or cloud user never needs.
+ * Whisper is unaffected. A release leaves it out in both modes: only Whisper STT needs it, and a
+ * Vosk or cloud user never does.
  */
 val dlcMode = (project.findProperty("voxDlc") as String?) ?: "minimal"
 require(dlcMode in setOf("minimal", "full")) { "voxDlc must be 'minimal' or 'full', got '$dlcMode'" }
@@ -54,7 +54,8 @@ val dlcLibs = listOf(
 )
 
 /**
- * Built into src/main/jniLibs by scripts/check_llama.sh; fetched on demand by LlamaEngineManager.
+ * Built into src/main/jniLibs by scripts/check_llama.sh. Inside the APK in `minimal`; left out of a
+ * `full` release, where LlamaEngineManager fetches it on demand.
  * One library: ggml is linked statically (BUILD_SHARED_LIBS OFF in src/main/cpp/llama-build) and
  * OpenMP is compiled out, so libllama.so has no non-platform DT_NEEDED at all.
  * Must stay in step with LlamaEngineManager.LLAMA_LIBS, publish_llama_libs.sh and
@@ -73,11 +74,12 @@ val llamaLibs = listOf(
 val unusedSherpaLibs = listOf("libsherpa-onnx-c-api.so", "libsherpa-onnx-cxx-api.so")
 
 /**
- * Two artifacts put a libonnxruntime.so at this path: sherpa-onnx's own AAR (~21MB, built by the
- * sherpa project) and onnxruntime-android (~28MB, Microsoft's). They are different binaries, not
- * two copies of one. The sherpa build is the one that must win — libsherpa-onnx-jni.so needs the
- * symbol version it exports (VERS_1.27.0, see core/wakeword/build.gradle.kts), and it is the copy
- * every published DLC asset so far has been.
+ * Two artifacts put a libonnxruntime.so at this path: sherpa-onnx's own AAR, built by the sherpa
+ * project, and onnxruntime-android, Microsoft's. They are different binaries, not two copies of
+ * one. A pickFirst packs the copy that AGP merges first, which is sherpa's, and collectDlcLibs
+ * stages sherpa's for a `full` release, by the artifact named below. libsherpa-onnx-jni.so and the
+ * JNI bridge of onnxruntime-android both resolve their symbols against that one file, so the two
+ * artifacts have to carry the same version of ONNX Runtime (see core/wakeword/build.gradle.kts).
  */
 val onnxRuntimePath = "lib/arm64-v8a/libonnxruntime.so"
 val onnxRuntimeArtifact = "sherpa-onnx"
@@ -120,7 +122,7 @@ android {
     buildFeatures {
         compose = true
         // NativeLibManager builds its DLC download URL from BuildConfig.VERSION_NAME — a
-        // compile-time constant that can't disagree with the running build (see its doc comment).
+        // compile-time constant that can't disagree with the running build.
         buildConfig = true
     }
 
@@ -169,28 +171,25 @@ android {
  * Which native libraries each variant packages.
  *
  * This is here, and not in the `buildTypes` blocks, because a `packaging {}` written inside a build
- * type is not scoped to that build type. AGP 9.6.1 applies it to every variant: an exclude added to
- * the release block alone also removes the file from mergeDebugNativeLibs' output (measured with a
- * marker library). Only the variant API below scopes for real.
+ * type is not scoped to that build type. A build type has no block of that name, so the call
+ * reaches the one of `android {}`, which AGP applies to every variant: an exclude added to the
+ * release block alone also removes the file from mergeDebugNativeLibs' output. Only the variant API
+ * below scopes for real.
  *
- * That is what made AGP's excludes look broken. The debug block carried a pickFirst for
- * libonnxruntime.so — needed there, because two artifacts provide that path — and it reached the
- * release variant, where a pickFirst for a path silently beats an exclude for the same path. So the
- * release excludes for the DLC libs did nothing, the conclusion drawn was that AGP could not be
- * trusted to exclude native libs at all, and the libs were instead stripped out of the built APK
- * zip afterwards by a shell script that then had to re-sign it. Scoped properly, the excludes work
- * on the first attempt: release drops all ten libraries, debug keeps every one.
+ * A variant that packs libonnxruntime.so needs a pickFirst, because two artifacts provide that
+ * path. A pickFirst for a path silently beats an exclude for the same path, so one that also
+ * reached a `full` release would keep the library in its APK, although the app downloads it.
  *
- * The remaining cost of the old approach was the bundle: a zip edit cannot reach an AAB, so the
- * published .aab carried ~37MB of libraries the APK did not.
+ * AGP applies the excludes where it merges the libraries, ahead of both the APK and the bundle, so
+ * the two leave out the same files.
  */
 androidComponents {
     onVariants { variant ->
         val jniLibs = variant.packaging.jniLibs
         if (variant.buildType == "release") {
-            // Whisper is the one payload always fetched on demand: ~88MB an optional engine that
-            // most installs never enable, and the F-Droid trust story for an explicit "download
-            // this extra engine" action is defensible in a way a silent core download is not.
+            // A release leaves Whisper out in both modes, and the app fetches it on demand: it is
+            // an optional engine, and the F-Droid trust story for an explicit "download this extra
+            // engine" action is defensible in a way a silent core download is not.
             jniLibs.excludes.addAll(whisperLibs.map { "lib/arm64-v8a/$it" })
             // Never loaded in any mode (see unusedSherpaLibs), so every release drops them.
             jniLibs.excludes.addAll(unusedSherpaLibs.map { "lib/arm64-v8a/$it" })
@@ -202,11 +201,11 @@ androidComponents {
                 // sources cannot collide here and no pickFirst is needed.
                 jniLibs.excludes.addAll(dlcLibs.map { "lib/arm64-v8a/$it" })
             } else {
-                // The default (and the from-source F-Droid build): the LLM runtime — the one
-                // engine an install cannot do without and the one whose download kept failing —
-                // is compiled from source into the APK. LlamaEngineManager finds it in
-                // nativeLibraryDir and never downloads. Costs ~39MB, buys an offline-ready engine
-                // and closes the runtime-download trust gap for the core.
+                // The default: the LLM runtime is compiled from source into the APK. That costs APK
+                // size and buys an offline-ready engine: LlamaEngineManager finds the library in
+                // nativeLibraryDir, so a load starts without a download. When the packed library
+                // does not load, LocalLlmInterpreter falls back to a downloaded one, which it
+                // fetches from the llama-libs release on an unmetered connection.
                 jniLibs.pickFirsts.add(onnxRuntimePath)
             }
         } else {
@@ -223,10 +222,11 @@ androidComponents {
         // alone: the Whisper libraries are excluded from every release build in both modes, so every
         // release downloads them and every release needs something to check them against.
         //
-        // Debug gets them too whenever the libraries are on disk to hash — without the assets a
-        // sideloaded debug APK falls back to the floating `whisper-libs` tag and unverified
-        // downloads. Gated on presence because a checkout without the compiled libraries (CI's
-        // -PvoxSkipNativePrep builds) must still assemble; its debug APK then records nothing.
+        // Debug gets them too when the libraries are on disk as Gradle configures the build —
+        // without the assets a sideloaded debug APK falls back to the floating `whisper-libs` tag
+        // and unverified downloads. Gated on presence because a checkout without the compiled
+        // libraries (CI's -PvoxSkipNativePrep builds) must still assemble; its debug APK then
+        // records nothing.
         val whisperLibsOnDisk = whisperLibs.all {
             File(projectDir, "src/main/jniLibs/arm64-v8a/$it").exists()
         }
@@ -234,9 +234,11 @@ androidComponents {
             variant.sources.assets?.addGeneratedSourceDirectory(hashWhisperLibs, HashEngineLibs::assetsDir)
         }
 
-        // Same rule for llama, for the same reasons: excluded from every release build, so every
-        // release needs digests to verify its downloads against; debug records them whenever the
-        // compiled library is on disk to hash.
+        // Same rule for llama: every release records the build pin and the digests, in both modes.
+        // Its app downloads libllama.so by that pin and checks it against them: in `full` since the
+        // APK has none, in `minimal` to replace a packed one that does not load. The release
+        // workflow looks for llama-libs.sha256 and llama-libs.commit in the APK of either mode.
+        // Debug records them when the compiled library is on disk as Gradle configures the build.
         val llamaLibsOnDisk = llamaLibs.all {
             File(projectDir, "src/main/jniLibs/arm64-v8a/$it").exists()
         }
@@ -263,15 +265,16 @@ tasks.named<StageDlcLibs>("collectDlcLibs") {
 }
 
 /*
- * Records what the Whisper libraries should hash to, for the app to check what it downloads.
+ * Records what an engine's libraries should hash to, for the app to check what it downloads.
+ * Registered once for Whisper and once for llama.
  *
  * Same reasoning as the DLC digests of voxapps.dlc-libs: the file lands in the APK, so the APK's
  * signature covers it, and a digest served from the release the library came from would prove
  * nothing.
  *
- * The inputs are the libraries this build produced — the same files publish_whisper_libs.sh uploads
- * — so the recorded digest describes the binary that build expects, not whatever the release happens
- * to hold later.
+ * The digests are those of the release that the build pin names, read while the APK is built: that
+ * release is what an install downloads. Where it gives no digest for a library, the compiled file
+ * in src/main/jniLibs is hashed, and without one the build fails.
  */
 abstract class HashEngineLibs : DefaultTask() {
 
@@ -285,7 +288,8 @@ abstract class HashEngineLibs : DefaultTask() {
     abstract val libs: ListProperty<String>
 
     /**
-     * The whisper.cpp commit these libraries were built from.
+     * The build pin of the engine: a hash over the sources and the build configuration its library
+     * is compiled from (scripts/lib/build_pin.sh).
      *
      * Written into the APK because it is what names the release the app downloads from. A single
      * reused tag would mean the app asking for "whatever is published now" — an address with no
@@ -311,9 +315,10 @@ abstract class HashEngineLibs : DefaultTask() {
 
     /**
      * The digests GitHub records for the published release's assets, or null when the release does
-     * not exist or cannot be asked.
+     * not exist or gh cannot ask for it, offline or without a login. Where Gradle finds no gh, the
+     * call throws and the build fails.
      *
-     * The published release is what every install downloads, and it is not this machine's compile:
+     * The published release is what an install downloads, and it is not this machine's compile:
      * whisper.cpp does not build reproducibly across toolchains, so hashing the locally built
      * libraries writes digests that describe a binary nobody will ever be served. The install then
      * verifies a correct download against them, fails, and Whisper cannot be enabled — an APK that
@@ -360,10 +365,11 @@ abstract class HashEngineLibs : DefaultTask() {
                 hex = fromRelease.lowercase()
                 logger.lifecycle("${tagPrefix.get()} digest ${hex.take(12)}… $lib (published release)")
             } else {
-                // No published release for this pin — a checkout mid-bump, or a machine without gh.
-                // The local compile is all there is to describe; an install of THIS build that
-                // downloads the (differently built) published set would fail verification, which is
-                // why the release workflow's whisper-published gate refuses to publish in that state.
+                // No digest from a release of this pin: none is published, as in a checkout
+                // mid-bump, or gh could not ask, offline or without a login. The local compile is
+                // all there is to describe; an install of THIS build that downloads the
+                // (differently built) published set would fail verification, which is why the
+                // release workflow's whisper-published gate refuses to publish in that state.
                 val source = available.firstOrNull { it.name == lib }
                     ?: throw GradleException(
                         "$lib is missing from src/main/jniLibs and ${tagPrefix.get()}-${commit.take(12)} " +
@@ -398,8 +404,9 @@ val hashWhisperLibs = tasks.register<HashEngineLibs>("recordWhisperDigests") {
     // By name: autoCompileWhisper is registered further down this file. The local libraries are the
     // fallback when no release exists for the pin, so they must exist before this runs — except
     // under -PvoxSkipNativePrep, which exists precisely to answer a question that does not need
-    // them. Without this guard the flag does not skip anything: this task is wired into asset
-    // generation, so it runs on every build and drags the compile back in behind it.
+    // them. Without this guard the flag would not skip the compile in a build that packs the
+    // digests, a release or a debug build with the libraries on disk: this task writes them and
+    // would drag the compile back in behind it.
     if (!skipNativePrep) dependsOn("autoCompileWhisper")
     // The whisper build pin, which is the same value publish_whisper_libs.sh names the release
     // after — one script owns the computation so recorder and publisher can never derive different
@@ -426,8 +433,8 @@ val hashLlamaLibs = tasks.register<HashEngineLibs>("recordLlamaDigests") {
     outputs.upToDateWhen { false }
     if (!skipNativePrep) dependsOn("autoCompileLlama")
     // The build fingerprint, not the submodule gitlink: libllama.so is submodule + JNI bridge +
-    // CMake config, and the published tag must move when any of them does. One script owns the
-    // computation so this task, the publish script, and the release gate can never derive
+    // CMake config + OpenCL shim, and the published tag must move when any of them does. One script
+    // owns the computation so this task, the publish script, and the release gate can never derive
     // different addresses for the same tree.
     engineCommit.set(
         providers.exec {
@@ -501,22 +508,17 @@ dependencies {
     // OpenWakeWord (fully open-source, ONNX-based wake word detection) — local fork with an RMS
     // silence gate patch (see core/wakeword/NOTICE); pristine upstream kept at
     // vendor/openwakeword-android-kt for sync (scripts/check_openwakeword_version.sh).
-    // core:wakeword already declares onnxruntime-android directly (pinned there, independent of
-    // vox-vision's own gradle/libs.versions.toml pin — see core/wakeword/build.gradle.kts for why
-    // it must match sherpa-onnx's bundled copy instead) — vox-commander's own source never imports
-    // ai.onnxruntime.* directly, so a second direct declaration here was a redundant duplicate
-    // dependency, not a real requirement. Two sources contributing the same native libs is exactly
-    // the kind of ambiguity that made libonnxruntime.so's arm64-v8a packaging/exclude behavior
-    // unreliable (see release excludes above) — removing the duplicate leaves a single Maven-
-    // resolved source (sherpa-onnx's AAR still separately bundles its own copy of the same path,
-    // and currently wins the merge — see the pickFirst comment above).
+    // vox-commander's own source never imports ai.onnxruntime.* directly, so onnxruntime-android
+    // is not declared here. core:wakeword declares it, in the version that sherpa-onnx bundles (see
+    // core/wakeword/build.gradle.kts for why the two must match). A higher version declared here
+    // would win the resolution and break that match.
     implementation(project(":core:wakeword"))
     implementation(project(":core:audio"))
     // Piper TTS via sherpa-onnx (on-device neural TTS)
     implementation("com.github.k2-fsa:sherpa-onnx:v1.13.4")
     // Apache Commons Compress for .tar.bz2 extraction (Piper voice models)
     implementation("org.apache.commons:commons-compress:1.28.0")
-    // NewPipe Extractor — YouTube search & video URL parsing (replaces Piped API dependency).
+    // NewPipe Extractor — YouTube search & video URL parsing.
     // JitPack coordinate — version pinned in gradle/libs.versions.toml, checked weekly
     // by scripts/check_newpipe_extractor_version.sh / .github/workflows/sync-newpipe-extractor.yml.
     implementation(libs.newpipe.extractor)
@@ -530,8 +532,8 @@ dependencies {
     testImplementation(project(":core:testing"))
     testImplementation(libs.junit)
     // Reflection-based contract tests (GsonDtoContractTest, CommanderExportHandlerTest) use
-    // kotlin.reflect.full; the retired Google SDKs used to carry kotlin-reflect transitively, so
-    // this was only ever satisfied by accident. Declared where it is actually used.
+    // kotlin.reflect.full, so kotlin-reflect is declared here and not left to whichever dependency
+    // brings it along.
     testImplementation(libs.kotlin.reflect)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -567,8 +569,8 @@ val autoCheckVosk = tasks.register<Exec>("autoCheckVosk") {
     group = "verification"
     description = "Check whether a newer Vosk has been published on Maven Central."
 
-    // bash, not sh: the script is a bash script (uses ==, [[ ]]) — same class of bug as the
-    // build_opencv_android.sh fix (sh on Ubuntu runners is dash, which doesn't support these).
+    // bash, not sh: scripts/vox is a bash script (it uses `source` and BASH_SOURCE), and on Ubuntu
+    // sh is dash, which has neither.
     commandLine("bash", "${project.rootDir}/scripts/vox", "check", "vosk")
 }
 
@@ -577,8 +579,7 @@ val autoCheckNewPipeExtractor = tasks.register<Exec>("autoCheckNewPipeExtractor"
     group = "verification"
     description = "Check whether a newer NewPipeExtractor has been published on JitPack."
 
-    // bash, not sh: the script uses [[ ]] (same class of bug as the build_opencv_android.sh fix —
-    // sh on Ubuntu runners is dash, which doesn't support bashisms like [[ ]]).
+    // bash, not sh: see autoCheckVosk.
     commandLine("bash", "${project.rootDir}/scripts/vox", "check", "newpipe-extractor")
 }
 
@@ -587,14 +588,12 @@ val autoCheckOpenWakeWord = tasks.register<Exec>("autoCheckOpenWakeWord") {
     group = "verification"
     description = "Check whether the OpenWakeWord submodule has fallen behind a newer upstream tag."
 
-    // bash, not sh: the script uses a bash array (PATCHES=(...)) — same class of bug as the
-    // build_opencv_android.sh fix (sh on Ubuntu runners is dash, which doesn't support this).
+    // bash, not sh: see autoCheckVosk.
     commandLine("bash", "${project.rootDir}/scripts/vox", "check", "openwakeword")
 }
 
-// Every schema the family ships lives in one folder at the repo root, and the whole folder is
-// copied into assets at build time. A list of file names used to live here, and adding a schema
-// meant remembering to add it — the folder is the list now. The task is a Sync, so a schema that
+// The folder of schemas published for this app, copied whole into the assets at build time, so a
+// schema added to the folder ships without an edit here. The task is a Sync, so a schema that
 // leaves the folder leaves the assets too.
 val copyShippedSchemas = tasks.register<Sync>("copyShippedSchemas") {
     group = "build"
@@ -610,48 +609,45 @@ val copyShippedSchemas = tasks.register<Sync>("copyShippedSchemas") {
     outputs.upToDateWhen { false }
 }
 
-// One command for "has anything upstream moved?", across every vendored and pinned dependency —
-// not just Commander's three. Same scripts the sync workflows call.
+// One command for "has anything upstream moved?", across every upstream that
+// scripts/check_upstream.sh lists — not just the ones checked above. The sync workflows call the
+// same scripts, all but docquad's, which has no workflow.
 //
 //     ./gradlew :vox-commander:checkUpstream
 //
 // On demand only, for the reason spelled out below.
 tasks.register<Exec>("checkUpstream") {
     group = "verification"
-    description = "Ask every upstream (Vosk, NewPipe, OpenWakeWord, OpenCV, PaddleOCR, whisper) whether it has moved."
+    description = "Ask each upstream that scripts/check_upstream.sh lists whether it has moved."
     commandLine("bash", "${project.rootDir}/scripts/vox", "check")
 }
 
-// The three autoCheck* tasks above are deliberately NOT wired into preBuild.
+// The autoCheck* tasks above are deliberately NOT wired into preBuild.
 //
-// "A newer Vosk exists" is a maintenance fact, not a build fact, and it already has a home: the
-// weekly sync-*.yml workflows open a PR when an upstream actually moves. Delivering it a second
-// time as a warning in every build bought nothing and cost three network round-trips per build,
-// builds that behave differently offline, and — the one that mattered — a version check that
-// overwrites vendored source files to dry-run a patch against upstream while the build is running.
-// Nothing attached to a compile should be writing to the source tree.
+// "A newer Vosk exists" is a maintenance fact, not a build fact, and it already has a home: a
+// weekly sync-*.yml workflow for each of these upstreams opens a PR when it actually moves. In
+// preBuild the tasks would add network round-trips to every build and make a build behave
+// differently offline.
 //
-// They remain runnable on demand, which is how a maintenance task should be reached:
+// They run on demand, which is how a maintenance task should be reached:
 //     ./gradlew :vox-commander:autoCheckVosk
 //     ./scripts/check_openwakeword_version.sh
 
-// `assembleRelease` now produces exactly the APK that ships. It used to not: the DLC libs were
-// stripped out of the built zip afterwards by a script that then re-signed it, so a locally built
-// release APK bundled every library and the DLC download path could not be exercised on a device at
-// all — which is how two bugs in it reached users. The packaging is done by AGP now (see the
-// androidComponents block), in both modes, for the APK and the bundle alike, so there is nothing
-// left to do afterwards and nothing left to drift.
+// `assembleRelease` produces the APK that ships: the release workflow runs the same task and adds
+// no packaging step of its own. AGP does the packaging (see the androidComponents block), in both
+// modes, for the APK and the bundle alike, so a locally built `full` release exercises the same DLC
+// download path on a device as the published one.
 //
 //     ./gradlew :vox-commander:assembleRelease -PvoxDlc=full
 //
 // Set RELEASE_KEYSTORE_PATH and RELEASE_KEYSTORE_PASSWORD and Gradle signs it; leave them unset and
-// it is left unsigned, exactly as before.
+// it is left unsigned.
 
 tasks.named("preBuild") {
-    // Whisper stays: unlike the checks, it produces build output — the .so files this app links.
-    // `-PvoxSkipNativePrep` drops it for a verification build that only needs to know whether the
-    // Kotlin compiles, and would otherwise need the submodule, the NDK, shaderc and an SDK symlink
-    // to reach the same answer.
+    // The native compiles belong here: unlike the checks, they produce build output — the .so files
+    // of Whisper and llama in src/main/jniLibs. `-PvoxSkipNativePrep` drops them for a verification
+    // build that only needs to know whether the Kotlin compiles, and would otherwise need the
+    // submodules, the NDK and CMake to reach the same answer.
     if (!skipNativePrep) {
         dependsOn(autoCompileWhisper)
         dependsOn(autoCompileLlama)
@@ -661,11 +657,11 @@ tasks.named("preBuild") {
     dependsOn(copyShippedSchemas)
 }
 
-// A handful of ViewModel tests use viewModelScope.launch{} (not tied to the test's own TestScope),
-// so a coroutine can still be in flight when that test's own @After tears down Dispatchers.Main —
-// then resume later during a DIFFERENT test class sharing the same JVM and blow up there instead
-// (surfaces as "UncaughtExceptionsBeforeTest" on an unrelated test). Forking a fresh JVM per test
-// class eliminates this whole category of cross-class leakage without auditing every test file.
+// The view models launch coroutines in viewModelScope, which is not tied to a test's own TestScope.
+// Such a coroutine can be in flight when the test's @After tears down Dispatchers.Main, resume
+// during a DIFFERENT test class that shares the JVM, and surface there as
+// "UncaughtExceptionsBeforeTest" on an unrelated test. A fresh JVM per test class keeps it from
+// reaching another class.
 tasks.withType<Test> {
     forkEvery = 1
 }

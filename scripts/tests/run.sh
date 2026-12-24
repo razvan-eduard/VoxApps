@@ -4714,9 +4714,8 @@ else
 fi
 
 log_blue "── the LLM runtime ships inside the default APK ───────────"
-# The local LLM is the one engine an install cannot do without, so the default (and F-Droid)
-# build compiles it in: no first-run download to fail, and nothing executed that this build did
-# not produce. The lean `full` variant still strips it out to a release asset. Asserted as
+# The default mode compiles the llama runtime into the APK, where the app looks for it first, so it
+# is there without a download. The lean `full` variant strips it out to a release asset. Asserted as
 # placement, not prose: the llama exclusion must live inside the full-mode branch, never beside
 # whisper's unconditional one.
 #

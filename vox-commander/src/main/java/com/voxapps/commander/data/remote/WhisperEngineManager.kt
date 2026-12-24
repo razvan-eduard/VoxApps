@@ -123,7 +123,8 @@ class WhisperEngineManager(
     /**
      * True when the load path should bring the directory in line with this build before loading:
      * the commit marker names another build, or a listed file is missing or empty. False when the
-     * APK carries the libraries itself — the directory is never consulted then.
+     * APK carries the libraries itself, whatever the directory holds: the loader tries those first,
+     * and looks in the directory only when they do not load.
      */
     fun needsRefresh(): Boolean {
         val systemDir = File(context.applicationInfo.nativeLibraryDir)

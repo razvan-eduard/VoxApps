@@ -22,7 +22,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     // Paired-device store: Keystore-backed EncryptedSharedPreferences, same pattern as vox-hub's
-    // SyncPeerStore / each satellite's DbKey.
+    // SyncPeerStore and :core:preferences' VoxDbKey.
     implementation(libs.androidx.security.crypto)
 
     // Embedded HTTP+WebSocket server the bridge runs inside vox-hub's process. CIO over Netty for a

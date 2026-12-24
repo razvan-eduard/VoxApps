@@ -24,10 +24,10 @@ android {
     }
 
     // OpenCV is built from source (scripts/build_opencv_android.sh) rather than depending on the
-    // stale, unmaintained com.quickbirdstudios:opencv Maven artifact (last published 2021-09-15,
-    // whose prebuilt libopencv_java4.so fails to dlopen on modern Android — missing Bionic libc
-    // symbol __sfp_handle_exceptions). The build script drops its output directly here: the native
-    // lib under opencv/libs/, the Java bindings source under opencv/java/.
+    // com.quickbirdstudios:opencv Maven artifact, whose prebuilt libopencv_java4.so fails to dlopen
+    // on modern Android (missing Bionic libc symbol __sfp_handle_exceptions). The build script
+    // drops its output directly here: the native libraries under opencv/libs/, the Java bindings
+    // source under opencv/java/.
     sourceSets {
         named("main") {
             jniLibs.directories += "opencv/libs"
@@ -41,7 +41,7 @@ android {
 // dependency this repo builds itself rather than trusting a stale prebuilt).
 val autoCompileOpenCv = tasks.register<Exec>("autoCompileOpenCv") {
     group = "build"
-    description = "Builds OpenCV (core, imgproc, imgcodecs; arm64-v8a) from source if not already built."
+    description = "Builds OpenCV (arm64-v8a) from source when its inputs or its output have changed."
     // Must run under bash, not sh — CI runners' /bin/sh is dash, which doesn't support the
     // script's "set -o pipefail" and fails immediately with "Illegal option -o pipefail".
     commandLine("bash", "${project.rootDir}/scripts/vox", "native", "opencv")
