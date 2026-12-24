@@ -7,11 +7,11 @@ import org.junit.Test
 /**
  * Column detection against the heading rows of two scans.
  *
- * Both are verbatim recognition output, with the damage that implies: one prints its heading row
- * wrapped over two printed lines, so its later columns are read before its earlier ones, and the
- * other has its headings scattered the length of a pre-printed form. Neither is a case where reading
- * the headings left to right gives the right answer, which is the point — the layout is a proposal,
- * and the route that does not depend on order is preferred where it exists.
+ * Both are recognition output, layout and OCR errors kept, the names, addresses and numbers of
+ * persons invented. One prints its heading row wrapped over two printed lines, so its later columns
+ * are read before its earlier ones, and the other has its headings scattered the length of a
+ * pre-printed form. In neither does reading the headings left to right give the right answer: the
+ * layout is a proposal, and the route that does not depend on order is preferred where it exists.
  */
 class ColumnHeaderDetectorTest {
 

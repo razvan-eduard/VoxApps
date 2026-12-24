@@ -3118,9 +3118,9 @@ so a correction is not shadowed by the version it corrects.
 
 ### Fixtures
 
-`core/docread/src/test/resources/` holds verbatim OCR of real documents, kept as it came — misread
-characters, stray markers and all. They existed before the code that reads them, which is the point:
-a constructed fixture can be shaped, unconsciously, to fit the code it exercises.
+`core/docread/src/test/resources/` holds OCR text of documents, misread characters, stray markers and
+layout kept, the names, addresses and numbers of persons invented: a text made up for a test can be
+shaped, unconsciously, to fit the code it exercises. `scan-bank-slip.txt` alone is made up whole.
 
 ---
 

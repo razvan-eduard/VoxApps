@@ -89,7 +89,7 @@ class HeaderReaderTest {
     /**
      * Two things about it defeat a reading built on captions alone: the word introducing the
      * supplier is damaged, and the person being billed is named on the page in the same shape as
-     * the company billing them.
+     * the company billing them. The person's name in it is invented.
      */
     private val realLetterhead = """
         umnizor SC BIN GO SOLUTIONS SRL

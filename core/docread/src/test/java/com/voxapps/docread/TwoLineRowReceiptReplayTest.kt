@@ -13,8 +13,8 @@ import org.junit.Test
  * courtesy table whose row captioned "Total" prints one figure per suggested tip, each of them
  * above what was actually charged, so a document that states one total in fact states four.
  *
- * The fixture is the text that recognition gives for that bill, kept as it came: letters read as
- * digits, and the geometric reconstruction below the marker interleaving names from adjacent rows.
+ * The fixture is the text that recognition gives for that bill, layout and OCR errors kept and the
+ * waiter's name invented: letters read as digits, and dish names interleaved in the reconstruction.
  *
  * Its column rules are worth reading closely, because they are why the row pattern is shaped the way
  * it is. The same bar, printed the same way down one page, survives recognition three different ways:

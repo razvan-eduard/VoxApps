@@ -53,7 +53,7 @@ class ScannedPageIdentifiersTest {
         listOf(
             "CARD ************7046",
             "CARD **** **** **** 7046",
-            "Card xxxx4535",
+            "Card xxxx7046",
             "CARD ••7046",
             "CARD ....7046",
             "CARD ####7046"

@@ -5,12 +5,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * A scan, replayed byte for byte.
+ * A scan, replayed whole.
  *
- * The fixture is not written by hand and not tidied: it is the text that recognition gives for a
- * utility invoice, behind the tag of a log line, markers and misreadings included — descriptions
- * mangled, a header remnant standing where a row should be, and the quantities of most rows lost
- * from the table or stranded on another line than their values.
+ * The fixture is the text that recognition gives for a utility invoice, behind the tag of a log
+ * line. The names, addresses and numbers of persons in it are invented; the layout, the markers and
+ * the misreadings are kept — descriptions mangled, a header remnant standing where a row should be,
+ * and the quantities of most rows lost from the table or stranded on a line without their values.
  *
  * Constructed fixtures can be shaped, unconsciously, to fit the code they exercise. This one is the
  * whole document rather than the part that suits. What it pins is that the deterministic path
@@ -68,7 +68,7 @@ class ScannedInvoiceReplayTest {
         assertTrue(items.none { it.name.trim() == "2 4" })
     }
 
-    // --- The shipped template library, run over the same real scan ---------------------------
+    // --- The shipped template library, run over the same scan --------------------------------
 
     /** The library exactly as it is bundled in the APK, parsed the way the app parses it. */
     private fun shippedLibrary(): ReceiptTemplates.Compiled {
@@ -107,7 +107,7 @@ class ScannedInvoiceReplayTest {
     }
 
     /**
-     * The combination search, over the whole shipped library, on the real scan: one of the footer
+     * The combination search, over the whole shipped library, on the scan: one of the footer
      * patterns and one of the row patterns have to meet on this document and prove each other.
      */
     @Test
