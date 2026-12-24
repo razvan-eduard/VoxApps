@@ -970,6 +970,7 @@ Immutable data class containing all persisted settings but the credentials, whic
 
 - **Sync reads** — `getSettingsSnapshot()` answers from a cache that `settingsFlow` keeps warm, and blocks in `runBlocking` until it is. It also blocks when the cached snapshot names no intent engine although the model registry can name one by then. Of the `getXxxSync()` getters some read that snapshot, some the encrypted store, and the rest use `runBlocking { dataStore.data.first() }`. They serve code that cannot suspend; suspending code reads the snapshot too.
 - **Async setters** (`suspend fun setXxx()`) — Use `dataStore.edit { }`, or the encrypted store for a credential. Called from coroutines.
+- **Read dispatcher** — `VoxDataStore` (`:core:preferences`) builds the store of every app and runs the read path of its `data` flow on `Dispatchers.IO`. A collector receives the values in its own context, and the store's init lock is held only by coroutines of that dispatcher, so a `runBlocking` read on the main thread never waits behind a collector of the main dispatcher.
 
 ---
 
