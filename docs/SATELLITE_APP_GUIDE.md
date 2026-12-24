@@ -29,8 +29,9 @@ handful of constants, and the small durable-delivery queue (§7).
   `<meta-data>` tags off that receiver to learn your domain/actions/label — zero code on
   VoxCommander's side needs to know your app exists in advance.
 - **Two ways to turn a voice command into structured data**, per satellite:
-  1. **Simple** (`needsExtractionPass = false`): your `OP_CREATE` handler receives raw text and
-     does whatever it wants with it (e.g. Notes just stores the sentence verbatim).
+  1. **Simple** (`needsExtractionPass = false`): your `OP_CREATE` handler receives the content that
+     VoxCommander took out of the sentence and does whatever it wants with it (e.g. Notes, at its
+     default voice setting, stores it as the note).
   2. **Collapsed extraction** (`needsExtractionPass = true`): you hand VoxCommander a prompt
      template; it runs that prompt through its own LLM (one call, in its process) and delivers you
      back structured JSON to parse. Use this when your data model needs real field extraction
@@ -39,15 +40,15 @@ handful of constants, and the small durable-delivery queue (§7).
   an arbitrary prompt at VoxCommander's LLM and get an async JSON reply, for use cases that aren't
   "the user just spoke a command" (e.g. cleaning up OCR text from a scanned receipt, deduplicating
   categories). See §7. **Route it through `VoxLlmRequestQueue`, not a raw broadcast** — a plain
-  `sendBroadcast` to a stopped/OEM-killed Commander is silently dropped with no error, which is exactly
-  what happened to a real production notification-capture flow before this queue existed.
+  `sendBroadcast` to a stopped/OEM-killed Commander is silently dropped with no error, and what it
+  carried is lost.
 - **However the answer arrives, the record is made the same way.** Voice, a scan and a captured
   notification differ in what carries the text, not in what happens to it: read what the device can
   prove, decide who answers the rest, then write it, keep it for a person, or ask. That shape is
   `:core:recordflow`, and a satellite implements it rather than re-deriving it — which is also what
   makes the model *optional* rather than a second code path. See §12.
 - **TTS is VoxCommander's job, not yours.** For `OP_READ`, you return text; VoxCommander decides to
-  speak it. Your app never calls a "speak" hook itself.
+  speak it. Your app calls no "speak" hook for that.
 - **`:core:datahygiene`** gives every satellite a shared way to clean garbage out of a record before
   it hits the database — auto-clean for LLM-derived saves, untouched for Hub import, confirm-first
   for manual UI edits (§6.6) — plus a generic, user-configurable duplicate-rule engine (§6.7).
@@ -56,8 +57,8 @@ handful of constants, and the small durable-delivery queue (§7).
 
 ## 2. Quickstart: minimal satellite from scratch
 
-This walks through the *simple* path (`needsExtractionPass = false`) end to end, using the real
-shape of `vox-notes` (the canonical minimal example) as the template.
+This walks through the *simple* path (`needsExtractionPass = false`) end to end, the path that
+`vox-notes` takes at its default voice setting.
 
 ### 2.1 Register the module
 
@@ -72,12 +73,15 @@ Create `vox-yourapp/build.gradle.kts`:
 ```kotlin
 plugins {
     alias(libs.plugins.android.application)
+    // After the Android plugin, whose extension it configures.
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
+    // The release makes your app's SBOM with it.
+    alias(libs.plugins.cyclonedx)
 }
 
 android {
     namespace = "com.voxapps.yourapp"
-    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.voxapps.yourapp"
@@ -87,26 +91,6 @@ android {
         versionName = "0.1"
     }
 
-    // Copy this block byte-for-byte from any existing vox-* app's build.gradle.kts.
-    // keyAlias MUST be exactly "vox-apps" — see §8 (Security model) for why.
-    val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
-    signingConfigs {
-        if (releaseKeystorePath != null) {
-            create("release") {
-                storeFile = file(releaseKeystorePath)
-                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-                keyAlias = "vox-apps"
-                keyPassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-            }
-        }
-    }
-    buildTypes {
-        release {
-            if (releaseKeystorePath != null) {
-                signingConfig = signingConfigs.getByName("release")
-            }
-        }
-    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
@@ -120,9 +104,14 @@ dependencies {
 }
 ```
 
+`voxapps.android` is the convention plugin of this repo (`build-logic/`): it sets `compileSdk` and the
+NDK of every Android module, and it signs the release build of every app. Write none of the three in
+your build file — see §8 for the signing.
+
 That single `implementation(project(":core:ipc"))` line is doing more than it looks: it pulls in
-the Kotlin DTO classes **and**, via Android's manifest merger, six `signature`-level `<permission>`
-+ matching `<uses-permission>` declarations. You do not write any `<permission>` XML yourself.
+the Kotlin DTO classes **and**, via Android's manifest merger, the `signature`-level `<permission>`
++ matching `<uses-permission>` declarations of the shared permissions in §3. You do not write any
+`<permission>` XML yourself.
 
 ### 2.1b Shared modules a satellite usually wants
 
@@ -131,13 +120,13 @@ and taking them is cheaper than re-solving what they cover:
 
 | Module | What you get |
 |---|---|
-| `:core:design` | `VoxTheme` (dark × colored/Material You), the picklist family (`Picklist`, `GroupedPicklist`, `ServicePicklist`), `VoxColorPicker`, `VoxIconPicker`, `VoxCategoryFields`, `VoxFilterButton`/`VoxRangeBuckets` (a narrowed list saying what it is narrowed to), `VoxSemanticColors` (the colours kept out of the theme on purpose), `PaperTapField`, shared settings sections |
-| `:core:preferences` | The settings plumbing every app repeats |
+| `:core:design` | `VoxTheme` (dark × colored/Material You), the picklist family (`Picklist`, `GroupedPicklist`, `ServicePicklist`), `VoxColorSwatchPicker`, `VoxIconPickerDialog`, `VoxCategoryFields`, `VoxFilterButton`/`VoxRangeBuckets` (a narrowed list saying what it is narrowed to), `VoxSemanticColors` (the colours kept out of the theme on purpose), `PaperTapField`, shared settings sections |
+| `:core:preferences` | The settings store of an app (`VoxDataStore`) and the passphrase of its encrypted database (`VoxDbKey`) |
 | `:core:backup` | Export/import, the biometric gate, snapshot-replace import, attachment zips |
 | `:core:services` | `ServiceEntry`/`ProbeSpec` for anything with an API key or endpoint, and `SchemaRepo`/`RemoteSchema` if your app ships schemas |
 | `:core:datahygiene` | Normalisation, duplicate rules, the WHEN/THEN re-map engine, merge-quality scoring (§6.6, §6.7) |
 | `:core:textmatch` | Deterministic extraction (template skeletons, date/amount extractors, vocabulary classification, the two-field pre-parse a machine-sent message yields, and `AccountIdentifiers` — IBAN/card/masked-tail reading, the one extractor needing no vocabulary at all) plus fuzzy name matching |
-| `:core:fieldmemory` | Two memories, both taught only by a human: learned field corrections over `:core:textmatch`'s diff, and a verdict per message template — two unanimous confirmations before it answers, permanent quarantine on the first disagreement. The verdict is an opaque string, so the app that owns the meaning maps it |
+| `:core:fieldmemory` | Two memories, both taught only by a human: learned field corrections over `:core:textmatch`'s diff, and a verdict per message template — two unanimous confirmations before it answers, and quarantine on the first disagreement, until a person re-teaches or forgets the template. The verdict is an opaque string, so the app that owns the meaning maps it |
 | `:core:recordflow` | The shape every record-creation path takes, and the ladder that makes the model optional (§12) |
 | `:core:suggestions` | A proposal a record can hold until someone accepts it — the "offer it, don't apply it" half of that ladder. A target declares whether accepting *writes* to the record or *stages* into the screen's draft; the store refuses to write on a staging target rather than trusting each screen to remember |
 | `:core:docread` | Reading a scanned document deterministically: rows and totals that prove each other before any model is asked |
@@ -152,31 +141,51 @@ draws each part only when the selected entry declares it. See
 
 Adding the module is not the same as being built and released. In order:
 
-1. **CI needs nothing.** `.github/workflows/ci.yml` runs `./gradlew test` and `assembleDebug` across
-   the whole project, so a newly included module is verified on the next push. Dependabot likewise
-   covers it, since it reads the version catalogue.
-2. **Release workflow** — copy any `release-<app>.yml` and change the app prefix, the module path and
-   the `paths:` filter (`vox-yourapp/build.gradle.kts`). Three places must agree on the prefix: the
-   workflow's `on.push.tags` pattern, the `app-prefix` input to `.github/actions/compute-release-tag`,
-   and — if your app downloads DLC native libs — the `tagPrefix` it passes to `:core:nativelibs`'
-   `NativeLibs`.
+1. **CI needs one number.** `.github/workflows/ci.yml` runs `./gradlew test` and `assembleDebug` across
+   the whole project, so a newly included module is verified on the next push to `main` or pull
+   request against it. Its step "Native libraries satisfy each other" fails on any other number of
+   debug APKs than the one it expects: raise that number. Dependabot covers the module as it is, since
+   it reads the version catalogue.
+2. **Release workflow** — copy `release-notes.yml`. Each `release-<app>.yml` only calls
+   `reusable-release.yml`, which holds the steps of every release. Change the workflow's `name`, the
+   `on.push.tags` pattern (`yourapp-v[0-9]*`), the `paths:` filter (`vox-yourapp/build.gradle.kts`),
+   the `concurrency` group, and the inputs `app` (`yourapp`) and `artifact` (`VoxYourapp`). `app` is
+   the prefix of the tag, the module name without `vox-` and the last part of the package
+   `com.voxapps.yourapp`. `artifact` is `Vox` and that name with its first letter alone in upper case:
+   `scripts/generate_sbom.sh` names the SBOM so, and `./scripts/vox test` fails on another name. The tag
+   pattern has to agree with `app`, and so does — if your app downloads DLC native libs — the
+   `tagPrefix` it passes to `:core:nativelibs`' `NativeLibs`; such an app also passes the input
+   `dlc-mode`, as `release-vision.yml` does.
 3. **Add it to the two follower workflows' trigger lists**, by workflow *name*:
-   `deploy-fdroid.yml` and `update-readme-releases.yml` each enumerate the six release workflows
-   under `workflow_run.workflows`. A new app that is not in those lists releases fine and is simply
-   never mirrored to F-Droid nor added to the README table — a silent omission, so do it at the same
-   time.
-4. **Fastlane metadata** — `vox-yourapp/fastlane/metadata/android/en-US/` with
+   `deploy-fdroid.yml` and `update-readme-releases.yml` each enumerate the release workflows
+   under `workflow_run.workflows`. The release of an app that is not in those lists starts neither the
+   F-Droid deploy nor the update of the README table. `./scripts/vox test` fails while a name is
+   missing.
+4. **Name it in the scripts**, each of which has its own list of the apps: `scripts/generate_sbom.sh`,
+   without which the release stops at its SBOM; `scripts/sync_fdroid_metadata.sh`;
+   `scripts/update_release_readme_links.sh`. `scripts/tests/run.sh` counts the release workflows, so
+   its numbers go up too.
+5. **Fastlane metadata** — `vox-yourapp/fastlane/metadata/android/en-US/` with
    `short_description.txt`, `full_description.txt` and `images/phoneScreenshots/`. F-Droid metadata is
    generated from these by `scripts/sync_fdroid_metadata.sh`.
-5. **Schemas, if any** — create `remote-schemas/yourapp/`, add a `copyShippedSchemas` task copying
-   `<yours>/*.json` + `shared/*.json` into `src/main/assets/schemas/`, wire it into `preBuild`, and
-   set `SchemaRepo.appFolder` in your `Application` before any registry starts. The folder is the
-   list; never name individual files in the build script.
-6. **Signing** — the `keyAlias = "vox-apps"` block above, byte-for-byte. See §8.
+6. **Schemas, if any** — create `remote-schemas/yourapp/` and take three blocks over from
+   `vox-expenses/build.gradle.kts`, with your folder in them. `copyShippedSchemas` is a `Sync` that runs
+   in every build: it copies `<yours>/*.json` and the signed `manifest.json` into
+   `src/main/assets/schemas/` and removes what has left the folder. `preBuild` depends on it. The `Test`
+   tasks take `remote-schemas` as an input, so that a changed schema runs your tests again; leave out
+   the line on `proguard-rules.pro` when your app has no such file. Set `SchemaRepo.appFolder` in your
+   `Application` before any registry starts. Sign the folder with `./scripts/vox schemas sign`, then
+   build, and commit `src/main/assets/schemas/` after that build, since the manifest is copied with the
+   schemas. `./scripts/vox test` checks the three blocks of the apps that have this folder of assets, and
+   of no other. The folder in `remote-schemas/` is the list; never name individual files in the build
+   script.
+7. **Signing** needs nothing: `voxapps.android` in the template above does it. See §8.
 
-Bump `versionCode`/`versionName` and push a change to `vox-yourapp/build.gradle.kts` to cut the first
-release. See [`BUILD_AND_RELEASE.md`](BUILD_AND_RELEASE.md) for what happens next, including the one
-rule worth knowing in advance: don't edit workflow files while a release is building.
+The push to `main` that brings in `vox-yourapp/build.gradle.kts` together with its release workflow cuts
+the first release, under the `versionName` that the file has. For each later one, bump
+`versionCode`/`versionName` there and push. See [`BUILD_AND_RELEASE.md`](BUILD_AND_RELEASE.md) for what
+happens next, including the one rule worth knowing in advance: don't edit workflow files while a
+release is building.
 
 ### 2.2 Manifest
 
@@ -230,10 +239,10 @@ rule worth knowing in advance: don't edit workflow files while a release is buil
 `android:permission="com.voxapps.vox.permission.COMMAND"` is the entire authentication story for
 this receiver: Android refuses to deliver the broadcast unless the sender holds a permission with
 `protectionLevel="signature"` matching your app's signing certificate — which VoxCommander does,
-*provided* you both used `keyAlias = "vox-apps"` in a release build (§8).
+*provided* the release builds of both are signed with the one shared key (§8).
 
 `android:exported="true"` looks alarming but is safe specifically *because* of the permission guard
-— any app, first- or third-party, can send you an `ACTION_VOX_COMMAND` broadcast, but only ones
+— any app, first- or third-party, can send you an `ACTION_COMMAND` broadcast, but only ones
 signed with your same key ever get past the permission check on delivery.
 
 ### 2.3 Implement `VoxCommandReceiver`
@@ -296,8 +305,9 @@ class VoxCommandReceiver : BroadcastReceiver() {
             }
 
             // VoxCommander fetches this once (not per voice command) and caches it. Returning
-            // needsExtractionPass=false here means OP_CREATE above receives the raw utterance
-            // as-is — no LLM extraction pass happens for this satellite. See §6 to opt into that.
+            // needsExtractionPass=false here means OP_CREATE above receives the content that
+            // VoxCommander took out of the utterance — no LLM extraction pass happens for this
+            // satellite. See §6 to opt into that.
             VoxIpc.OP_GET_SCHEMA -> {
                 val schema = VoxSatelliteSchema(needsExtractionPass = false)
                 setResult(android.app.Activity.RESULT_OK, VoxResult(ok = true, text = schema.toJson()).toJson(), null)
@@ -309,25 +319,31 @@ class VoxCommandReceiver : BroadcastReceiver() {
 
 Register it in the manifest exactly as shown in §2.2. That's a complete, working satellite: install
 both apps (signed with the same `vox-apps` alias, or both debug builds sharing Android Studio's
-default debug keystore), open VoxCommander's Integrations screen, hit Refresh, and your app should
-appear with a green "first-party" indicator.
+default debug keystore), open Settings → Integrations → Connected apps in VoxCommander, the
+"Integrations screen" of this guide, which scans for apps each time it opens, and your app should
+appear with a "First-party" badge and, once it has answered the ping, a green dot. Then tap Refresh in
+its row, which fetches and caches the schema.
 
 ### 2.4 Verify it manually without VoxCommander
 
 You can exercise your receiver directly with `adb shell am broadcast` while developing, without
-VoxCommander installed at all — useful for isolating bugs to your side of the contract:
+VoxCommander installed at all — useful for isolating bugs to your side of the contract. It takes a
+device on which adb can run as root, such as an emulator image without the Play Store. The command for
+the device stands in double quotes as a whole, since the shell there reads it again and would take the
+quotes of the JSON away:
 
 ```bash
-adb shell am broadcast \
+adb root
+adb shell "am broadcast \
   -a com.voxapps.action.VOX_COMMAND \
   -p com.voxapps.yourapp \
-  --es com.voxapps.extra.PAYLOAD '{"op":"create","text":"test note"}'
+  --es com.voxapps.extra.PAYLOAD '{\"op\":\"create\",\"text\":\"test note\"}'"
 ```
 
-Note this bypasses the permission check (a shell-issued broadcast isn't signature-checked the same
-way), so it proves your JSON parsing/dispatch logic works but not the cross-app signature story —
-for that, you need a real second app (VoxCommander or a throwaway test sender) installed with a
-matching signature.
+Note this bypasses the permission check: Android lets root past the permission that guards a receiver,
+and refuses the same broadcast from the plain adb shell, which does not hold that permission. So it
+proves your JSON parsing/dispatch logic works but not the cross-app signature story — for that, you
+need a real second app (VoxCommander or a throwaway test sender) installed with a matching signature.
 
 ---
 
@@ -342,7 +358,7 @@ import the constants.
 | Constant | Value | Direction |
 |---|---|---|
 | `ACTION_COMMAND` | `com.voxapps.action.VOX_COMMAND` | Commander → satellite |
-| `ACTION_SPEAK` | `com.voxapps.action.SPEAK` | any app → Commander (TTS) |
+| `ACTION_SPEAK` | `com.voxapps.action.SPEAK` | any first-party app → Commander (TTS) |
 | `ACTION_LLM_PROCESS` | `com.voxapps.action.LLM_PROCESS` | satellite → Commander |
 | `ACTION_LLM_RESULT` | `com.voxapps.action.LLM_RESULT` | Commander → satellite |
 | `ACTION_OCR_RESULT` | `com.voxapps.action.OCR_RESULT` | Vision → satellite |
@@ -354,13 +370,12 @@ import the constants.
 | Constant | Value | Carries |
 |---|---|---|
 | `EXTRA_PAYLOAD` | `com.voxapps.extra.PAYLOAD` | `VoxCommand`/`VoxResult` JSON |
-| `EXTRA_RESULT` | `com.voxapps.extra.RESULT` | (result-envelope alias, ordered-broadcast paths) |
 | `EXTRA_QUERY` | `com.voxapps.extra.QUERY` | text to speak, for `ACTION_SPEAK` |
 | `EXTRA_LLM_PAYLOAD` | `com.voxapps.extra.LLM_PAYLOAD` | `VoxLlmRequest`/`VoxLlmResult` JSON |
 | `EXTRA_OCR_PAYLOAD` | `com.voxapps.extra.OCR_PAYLOAD` | `VoxOcrRequest`/`VoxOcrResult` JSON |
 | `EXTRA_SCHEMA_PAYLOAD` | `com.voxapps.extra.SCHEMA_PAYLOAD` | `VoxSatelliteSchema` JSON (push path) |
 | `EXTRA_SOURCE_PACKAGE` | `com.voxapps.extra.SOURCE_PACKAGE` | sender's own package name (self-declared, then verified) |
-| `EXTRA_SELECTED_DATE` | `com.voxapps.extra.SELECTED_DATE` | (Calendar-specific day-scoped read) |
+| `EXTRA_SELECTED_DATE` | `com.voxapps.extra.SELECTED_DATE` | (the day that Calendar has Notes or Expenses open on) |
 | `EXTRA_EXPENSE_ID` | `com.voxapps.extra.EXPENSE_ID` | (Expenses-specific deep-link extra) |
 | `EXTRA_EDIT_NOTE_ID` | `com.voxapps.notes.EXTRA_EDIT_NOTE_ID` | (Notes-specific deep-link extra) |
 
@@ -373,13 +388,14 @@ import the constants.
 | `OP_PING` | `ping` | Handshake — discovery/health-check |
 | `OP_GET_SCHEMA` | `get_schema` | Request-response: return your `VoxSatelliteSchema` |
 | `OP_EXPORT` | `export` | Request-response: return your data as JSON (Vox Hub backup) |
-| `OP_IMPORT` | `import` | Fire/request-response: restore data from JSON (Vox Hub restore) |
+| `OP_IMPORT` | `import` | Request-response: restore data from JSON (Vox Hub restore) |
 | `OP_SYNC_EXPORT` / `OP_SYNC_MERGE` | `sync_export` / `sync_merge` | Request-response: P2P device-sync delta out / delta in (Vox Hub) |
+| `OP_LIST_SYNC_PEERS` / `OP_ENQUEUE_PUSH` | `list_sync_peers` / `enqueue_sync_push` | Request-response, satellite → Hub: the paired phones / push these records to one of them |
 | `OP_GET_FIELD_SCHEMA` | `get_field_schema` | Request-response: return your editable-field form schema (VoxConnect Bridge) |
 | `OP_MEDIA_CONTROL` | `media_control` | Request-response: media-session relay, Hub → Commander only |
 
-The sync/media ops carry their parameters in `VoxCommand` fields (`since`/`scopeNames`/`mediaAction`
-— see §4); their full semantics live in
+The sync/media ops carry their parameters in `VoxCommand` fields of their own
+(`since`/`scopeNames`/`uids`/`mediaAction` and more — see §4); their full semantics live in
 [`TECHNICAL_DOCUMENTATION.md`](TECHNICAL_DOCUMENTATION.md) and the `VoxIpc` doc comments.
 
 `VoxCommand.exportScope` values (only relevant for `OP_EXPORT`): `EXPORT_SCOPE_SETTINGS = "settings"`,
@@ -388,7 +404,8 @@ relevant for `OP_IMPORT`): `IMPORT_MODE_FULL_OVERRIDE = "full_override"`, `IMPOR
 "merge"`, `IMPORT_MODE_ADDITIVE = "additive"` — null defaults to merge on the receiving end. The
 receiving-end semantics (`VoxSnapshotReplaceImporter`): `FULL_OVERRIDE` deletes every pre-existing
 item; `MERGE` deletes only pre-existing items created at or before the export's `exportedAt`
-cutoff; `ADDITIVE` deletes nothing.
+cutoff; `ADDITIVE` deletes nothing. In each mode the satellites match by `uid` first: an item that the
+file holds is updated in place and not deleted.
 
 ### Manifest meta-data keys (capability advertising)
 
@@ -410,11 +427,12 @@ cutoff; `ADDITIVE` deletes nothing.
 | `PERMISSION_LLM_PROCESS` | `com.voxapps.vox.permission.LLM_PROCESS` | `:core:ipc` (shared) | Commander's `LlmHookReceiver` |
 | `PERMISSION_SCHEMA_CHANGED` | `com.voxapps.vox.permission.SCHEMA_CHANGED` | `:core:ipc` (shared) | Commander's `SchemaChangedReceiver` |
 | `PERMISSION_CAPABILITY_QUERY` | `com.voxapps.vox.permission.CAPABILITY_QUERY` | `:core:ipc` (shared) | Commander's `CapabilityQueryReceiver` |
-| `SPEAK_PERMISSION` | `com.voxapps.commander.permission.SPEAK` | VoxCommander's own manifest (not shared) | Commander's TTS receiver |
+| `SPEAK_PERMISSION` | `com.voxapps.commander.permission.SPEAK` | VoxCommander's own manifest (`:core:ipc` requests it for you) | Commander's TTS receiver |
 
-All six `PERMISSION_*` above are `protectionLevel="signature"` — granted only to apps signed with an
-identical certificate. They are declared once in `core/ipc/src/main/AndroidManifest.xml` and folded
-into your app automatically by manifest merger the moment you add `implementation(project(":core:ipc"))`.
+All of them are `protectionLevel="signature"` — granted only to apps signed with an
+identical certificate. The shared ones are declared once in `core/ipc/src/main/AndroidManifest.xml` and
+folded into your app automatically by manifest merger the moment you add
+`implementation(project(":core:ipc"))`.
 You never write a `<permission>` tag yourself for any of these.
 
 ### Well-known package/class constants
@@ -455,8 +473,16 @@ data class VoxCommand(
     val dateTo: Long? = null,
     val since: Long? = null,              // OP_SYNC_EXPORT: only entries changed after this;
                                           // null/0 = everything (first-ever sync with a peer)
-    val scopeNames: List<String>? = null, // OP_SYNC_EXPORT: category/layer *names* (not ids —
-                                          // ids aren't stable across devices) to restrict to
+    val scopeNames: List<String>? = null, // OP_SYNC_EXPORT: the *names* (not ids — ids aren't stable
+                                          // across devices) of the bank accounts, categories or
+                                          // calendars to restrict to; null = all, empty = none
+    val uids: List<String>? = null,       // OP_SYNC_EXPORT: records to include whatever the scope;
+                                          // OP_ENQUEUE_PUSH: the records to push
+    val cursor: String? = null,           // OP_SYNC_EXPORT: where the next page starts
+    val sourceDeviceId: String? = null,   // OP_SYNC_MERGE: the phone that the delta comes from
+    val sourceDeviceName: String? = null,
+    val peerId: String? = null,           // OP_ENQUEUE_PUSH: the paired phone to push to
+    val sourcePackage: String? = null,    // OP_ENQUEUE_PUSH: the satellite that owns the records
     val mediaAction: String? = null,      // OP_MEDIA_CONTROL: "status"/"play"/"pause"/"next"/"prev"
     val importMode: String? = null        // OP_IMPORT: IMPORT_MODE_FULL_OVERRIDE/MERGE/ADDITIVE;
                                           // null defaults to "merge" on the receiving end
@@ -508,7 +534,11 @@ data class VoxOcrRequest(
     val returnToCallerOnComplete: Boolean = false,  // relaunch the caller's own task when Vision finishes
     val imageUri: String? = null,        // headless: OCR this existing content:// URI, no camera UI —
                                          // caller must grantUriPermission(VISION_PACKAGE, ...) first
-    val produceOCR: Boolean = true,      // false = capture/crop only, rawText comes back null
+    val imageUris: List<String> = emptyList(),  // headless, several sources, ONE reply in the shape of
+                                         // a batch; wins over imageUri, each needs its own grant
+    val skipCrop: Boolean = false,       // headless: OCR the pixels as they are, no document crop
+    val produceOCR: Boolean = true,      // false = capture/crop only, rawText holds no recognized
+                                         // text (null when headless, else a fixed placeholder)
     val captureMode: String = CAPTURE_MODE_SINGLE,  // CAPTURE_MODE_SINGLE | CAPTURE_MODE_BATCH
                                          // (several shots, one record each) | CAPTURE_MODE_STITCH
                                          // (several shots, ONE record, live per-shot OCR with a
@@ -527,10 +557,11 @@ data class VoxOcrResult(
                                          // carrying a literal "--- [photo stitch seam …] ---" marker;
                                          // table mode: ends with the "--- [table reconstruction] ---"
                                          // section — consumers that regex the plain text must cut at
-                                         // the marker; Batch: always null
+                                         // the marker; Batch, or a request with imageUris: always null
     val imageUris: List<String> = emptyList(),  // full-res photo(s) — one element for a single shot,
                                                 // several for Batch/Stitch
-    val rawTexts: List<String> = emptyList(),   // Batch: per-photo OCR text, same index as imageUris
+    val rawTexts: List<String> = emptyList(),   // Batch: per-photo OCR text, same index as imageUris;
+                                                // a request with imageUris: same index as the request
     val aiImageUri: String? = null,      // separately downscaled copy for LLM attachment, or null
     val error: String? = null
 )
@@ -558,8 +589,8 @@ Domain-specific extraction:
 
 This is read from the **already-refreshed** `VoxSatelliteRegistry` in-memory snapshot, not a fresh
 scan — a hint only shows up in the prompt after VoxCommander has refreshed its registry at least
-once since your app was installed (happens automatically at VoxCommander startup, or via the
-Integrations screen's Refresh button).
+once since your app was installed (happens automatically at VoxCommander startup, and each time its
+Integrations screen opens).
 
 Keep the hint to one line and genuinely domain-specific — this string is appended to *every* voice
 command's prompt regardless of domain, so it costs a little prompt size for every user, every time,
@@ -570,9 +601,9 @@ whether or not they're actually talking to your app.
 ## 6. Collapsed extraction: `needsExtractionPass = true`
 
 Use this when your data model needs real field extraction from a spoken sentence — amounts, dates,
-categories, line items — rather than just storing the raw text. Instead of your app writing a second
-LLM call itself, you hand VoxCommander a prompt template; it runs the extraction in its own process
-(one LLM call total, not two) and delivers you back JSON to parse.
+categories, line items — rather than just storing the raw text. Instead of your app sending the text
+back for an LLM call of its own, you hand VoxCommander a prompt template; it runs the extraction in its
+own process, right after it has classified the command, and delivers you back JSON to parse.
 
 ### 6.1 Declare the schema
 
@@ -599,7 +630,8 @@ VoxIpc.OP_GET_SCHEMA -> {
 VoxCommander fetches and caches this once (not per voice command) — via its Integrations screen's
 Refresh button, or proactively if you push a change (§6.5). `promptTemplate` must contain the
 literal string `{{INPUT}}` (`VoxSatelliteSchema.INPUT_PLACEHOLDER`) exactly once, at the point where
-the user's utterance should be substituted.
+VoxCommander puts its decomposition of the sentence: a line each for `action:`, `subject:`,
+`modifiers:`, `context:` and `target:`, as far as it found them, and not the words as spoken.
 
 **Important nuance**: `promptTemplate` is a hand-written prompt string — reasoning rules, examples,
 your field-format description — not something auto-generated from an annotation. The KSP mechanism
@@ -665,6 +697,9 @@ own LLM (`container.llmHookEngineSelector.run(prompt)`) in its own process — y
 handler is **not** invoked for this path at all. The result is delivered back to you as a
 `VoxLlmResult` stamped with `task = schema.taskId`, over the exact same wire shape as the generic
 LLM hook (§7) — so the receiver you'd write to consume it is identical either way.
+
+While VoxCommander has no schema of your app cached, as before the first Refresh or push, it sends you
+`OP_CREATE` instead, so keep a handler that can deal with the plain text.
 
 ### 6.4 Consuming the result
 
@@ -861,6 +896,7 @@ rules exist with one global AND/OR. `RuleBasedDuplicateChecker<T>` (a `Duplicate
 it; an empty-fields rule or an empty rule list never matches, rather than throwing.
 
 ```kotlin
+import com.voxapps.datahygiene.FuzzyMatcher
 import com.voxapps.datahygiene.RuleField
 import com.voxapps.datahygiene.DuplicateRule
 import com.voxapps.datahygiene.RuleBasedDuplicateChecker
@@ -868,10 +904,13 @@ import com.voxapps.datahygiene.RuleCombinator
 import com.voxapps.datahygiene.stringField   // FieldCleaner-normalized, optional fuzzy matching
 import com.voxapps.datahygiene.exactField    // null-safe ==
 import com.voxapps.datahygiene.timeWindowField // abs(delta) <= windowMillis
+import com.voxapps.textmatch.FuzzyNameMatcher   // :core:textmatch
 
 class YourEntityRuleFields(fuzzyMatchEnabled: Boolean, timeWindowMillis: Long) {
+    private val fuzzyMatcher = FuzzyMatcher(FuzzyNameMatcher::namesMatch)
+
     val all: List<RuleField<YourEntity>> = listOf(
-        stringField("title", "field_title", fuzzyMatchEnabled, ::FuzzyNameMatcher) { it.title },
+        stringField("title", "field_title", fuzzyMatchEnabled, fuzzyMatcher) { it.title },
         exactField("amount", "field_amount") { it.amount },
         timeWindowField("dateTime", "field_date_time", timeWindowMillis) { it.dateTime }
     )
@@ -879,23 +918,21 @@ class YourEntityRuleFields(fuzzyMatchEnabled: Boolean, timeWindowMillis: Long) {
 ```
 
 Everything entity-specific — the field registry, where rules are persisted (vox-expenses uses a Room
-entity/DAO, migrated in with default rules seeded to reproduce whatever hardcoded behavior it's
-replacing), and the rule-list/edit UI — is your app's own responsibility; the core module only supplies
-the field/rule/evaluation contracts. See `vox-expenses/.../data/ExpenseRuleFields.kt`,
-`DuplicateRuleEntity.kt`/`DuplicateRuleDao.kt`, and `ui/settings/DuplicateRulesSection.kt` for a
-complete worked example, including a Room migration that seeds defaults on both upgrade and fresh
-install.
+entity/DAO, seeded with default rules), and the rule-list/edit UI — is your app's own responsibility;
+the core module only supplies the field/rule/evaluation contracts. See
+`vox-expenses/.../data/ExpenseRuleFields.kt`, `DuplicateRuleEntity.kt`/`DuplicateRuleDao.kt`, and
+`ui/settings/DuplicateRulesSection.kt` for a complete worked example, and `ExpensesDatabase.kt` for
+the seed of the default rules, which a migration and a fresh install both run.
 
 **Keep genuinely-invariant fields out of the opt-in rule list.** A rule's fields are entirely
 user-selectable — nothing stops a user (or a hand-edited default rule) from building a rule that
 doesn't check a field your domain considers non-negotiable. If two records can *never* be duplicates
 when some field differs (e.g. vox-expenses' `direction` — an incoming top-up and an outgoing payment of
-the same amount are two different real transactions, not a duplicate, confirmed by a real on-device
-report), enforce that as an unconditional check in your own wrapper around
-`RuleBasedDuplicateChecker.isDuplicateOf` — before consulting the rules at all — rather than trusting
-every rule to remember to include it.
+the same amount are two different real transactions, not a duplicate), enforce that as an
+unconditional check in your own wrapper around `RuleBasedDuplicateChecker.isDuplicateOf` — before
+consulting the rules at all — rather than trusting every rule to remember to include it.
 
-**Picking a merge winner** (`recordScore` / `RecordProvenance`, same file) — a second, independent
+**Picking a merge winner** (`recordScore` / `RecordProvenance`, same module) — a second, independent
 building block for *which* record's data wins once two are confirmed duplicates, instead of always
 preferring whichever arrived first: `recordScore(manuallyEdited, provenance, completenessFields)`
 scores `10_000` for a human-edited record (an unconditional pin), plus your entity's own
@@ -915,10 +952,9 @@ For anything that isn't "the user just spoke a command to me" — e.g. cleaning 
 deduplicating a list your app already has — fire an arbitrary prompt at VoxCommander directly. **Route
 this through `VoxLlmRequestQueue` (`:core:ipc`), not a raw `sendBroadcast`** — a plain broadcast to a
 "stopped" Commander (force-stopped, or killed by an OEM background-management feature) is silently
-dropped by the OS before its receiver ever runs, with no crash and no error to catch; this bit a real
-production notification-capture flow (see
+dropped by the OS before its receiver ever runs, with no crash and no error to catch (see
 [Durable delivery: the pending-request queue](TECHNICAL_DOCUMENTATION.md#durable-delivery-the-pending-request-queue-voxllmrequestqueue)
-for the full "why"). The queue fixes it two ways: it sets `FLAG_INCLUDE_STOPPED_PACKAGES` so the
+for the full "why"). The queue covers that two ways: it sets `FLAG_INCLUDE_STOPPED_PACKAGES` so the
 broadcast wakes a stopped Commander, and it persists the request first so a periodic worker can retry
 it if no reply ever comes. It also dedupes: there is only ever one pending row per
 (source, target, task), so a capture path that rediscovers the same work — a listener reconnect, a
@@ -927,7 +963,7 @@ instead of minting a duplicate request:
 
 ```kotlin
 // One-time setup: add the entity/DAO to your own @Database, then construct the queue once
-// (e.g. in your DI container) — see §1's file pointers below for a concrete example.
+// (e.g. in your DI container) — see §11's file pointers below for a concrete example.
 @Database(entities = [/* your entities */, PendingLlmRequestEntity::class], version = N, ...)
 abstract class YourDatabase : RoomDatabase() {
     abstract fun pendingLlmRequestDao(): PendingLlmRequestDao
@@ -947,8 +983,9 @@ pendingLlmRequestQueue.enqueueAndSend(
 ```
 
 The reply lands in your `LlmResultReceiver` (§6.4's dispatch pattern) whenever VoxCommander's process
-next gets to it; if your app was killed in between, the reply just arrives the next time your process
-is running. Two additions to that receiver, both at the top of `onReceive` before your existing
+next gets to it; if your app was killed in between, the reply starts its process again. A force-stopped
+app misses the reply, and the stored request goes out again on a run of the retry worker after somebody
+has opened the app. Two additions to that receiver, both at the top of `onReceive` before your existing
 per-task dispatch:
 
 ```kotlin
@@ -1014,25 +1051,28 @@ this way.
 
 There is no API key, no token exchange, no server. `protectionLevel="signature"` means Android
 itself refuses to deliver a permission-guarded broadcast unless the sender is signed with the
-**identical certificate** as the receiver. This is why the shared keystore alias matters so much:
+**identical certificate** as the receiver. This is why the shared key matters so much. The convention
+plugin `voxapps.android` (`build-logic/src/main/kotlin/voxapps.android.gradle.kts`) signs the release
+of every app with the one alias `vox-apps` (v2 and v3) when `RELEASE_KEYSTORE_PATH` is set, and your
+app takes part by applying it:
 
 ```kotlin
-keyAlias = "vox-apps"   // must be this exact string, in every vox-* app's release signing config
+// In the plugins block, after the Android plugin.
+id("voxapps.android")
 ```
 
 A different alias — even one stored in the *same* keystore file — is a cryptographically unrelated
-key. If your satellite's release build uses a different alias than VoxCommander's, the permission
-checks silently fail: your receiver never gets called, `checkSignatures()` never matches, and (per
-this repo's own experience) the *first* visible symptom can be as late as
-`INSTALL_FAILED_DUPLICATE_PERMISSION` when installing release builds of two apps side by side —
-long after the actual mismatch happened. Copy the signing block from an existing app's
-`build.gradle.kts` verbatim; don't hand-type it.
+key. If your satellite's release build is signed with another key than VoxCommander's, the permission
+checks silently fail: your receiver never gets called, `checkSignatures()` never matches, and the
+*first* visible symptom can be as late as `INSTALL_FAILED_DUPLICATE_PERMISSION` when installing release
+builds of two apps side by side — long after the actual mismatch happened. So write no signing block
+in your own `build.gradle.kts`: `./scripts/vox test` fails on one.
 
 Debug builds aren't subject to this concern the same way — AGP's default debug keystore is
 typically shared across every module in one Android Studio checkout, so debug-to-debug testing
-"just works" without the explicit signing config. Only release builds need `keyAlias = "vox-apps"`
-to actually be exercised (CI sets `RELEASE_KEYSTORE_PATH`/`RELEASE_KEYSTORE_PASSWORD`; without them,
-local `./gradlew assembleRelease` still produces a normal *unsigned* APK, same as always).
+"just works" without the shared key. Only release builds are signed with it (the release workflow sets
+`RELEASE_KEYSTORE_PATH` and `RELEASE_KEYSTORE_PASSWORD`; without the path, a local
+`./gradlew assembleRelease` produces an *unsigned* APK).
 
 ### 8.2 Defense in depth: `checkSignatures()` on top of the manifest permission
 
@@ -1071,12 +1111,13 @@ understanding it helps when debugging "my app doesn't show up" or "the wrong app
 
 - `VoxAppsDiscovery.discover(context)` calls
   `pm.queryBroadcastReceivers(Intent(VoxIpc.ACTION_COMMAND), PackageManager.GET_META_DATA)` — your
-  receiver only shows up here if the `<intent-filter>` for `ACTION_COMMAND` and the `<meta-data>`
-  tags are both present and correctly spelled. A typo in the action string or a missing `META_DOMAIN`
-  tag means silent non-discovery, not an error.
+  receiver only shows up here if the `<intent-filter>` for `ACTION_COMMAND` is present and correctly
+  spelled. Without the `META_DOMAIN` tag your app is listed and gets no voice command, since routing
+  goes by the domain. Neither is reported as an error.
 - `VoxSatelliteRegistry` (VoxCommander-side) wraps discovery in a `StateFlow`, refreshed at
-  VoxCommander startup and from the Integrations screen's Refresh button — plus a schema cache
-  (DataStore-backed, survives process death) for `OP_GET_SCHEMA` results, keyed by package name.
+  VoxCommander startup and each time the Integrations screen opens — plus a schema cache
+  (DataStore-backed, survives process death) for `OP_GET_SCHEMA` results, keyed by package name, which
+  the Refresh button of your app's row fills.
 - `SatelliteRouting.pick(candidates, starredPkg, explicitPkg)` is a pure function (no Android deps,
   fully unit-tested) implementing the priority order from §8.3.
 - `SatelliteHandler` is the `IntentHandler` that actually dispatches a resolved voice command to
@@ -1087,31 +1128,35 @@ understanding it helps when debugging "my app doesn't show up" or "the wrong app
 
 ## 10. Debugging checklist
 
-- **App doesn't appear in Integrations after Refresh**: check your `<intent-filter>` action string
-  is exactly `com.voxapps.action.VOX_COMMAND` and `META_DOMAIN`/`META_ACTIONS`/`META_LABEL` are all
-  present with the exact key strings from §3 (typos fail silently — there's no discovery error to
-  surface).
+- **App doesn't appear in Integrations**: check your `<intent-filter>` action string is exactly
+  `com.voxapps.action.VOX_COMMAND` (typos fail silently — there's no discovery error to surface).
+- **App is listed, but gets no voice command or has no Refresh button**: check that `META_DOMAIN` and
+  `META_ACTIONS` are present with the exact key strings from §3. The button is there only while
+  `META_ACTIONS` names `get_schema`.
 - **Receiver never fires**: confirm both apps are signed with `keyAlias = "vox-apps"` in release
   builds (§8.1), or are both plain debug builds sharing the default debug keystore.
 - **`setResult()` throws `"Call while result is not pending"`**: you called `goAsync()` and are then
   calling the inherited `setResult()` instead of `pending.setResultData(...)` — see §2.3's `OP_READ`
   example.
 - **Voice command creates the wrong thing / extraction fields are wrong**: if `needsExtractionPass =
-  true`, remember your `OP_CREATE` handler is never invoked for voice-originated creates — the whole
-  shape is decided by your `promptTemplate` + `LlmResultReceiver`'s parser, not your `VoxCommandReceiver`.
+  true`, remember your `OP_CREATE` handler is not invoked for voice-originated creates once
+  VoxCommander has cached your schema (§6.3) — the whole shape is decided by your `promptTemplate` +
+  `LlmResultReceiver`'s parser, not your `VoxCommandReceiver`.
 - **Schema seems stale after you changed your prompt/fields**: either bump `fieldSchemaVersion`
   (via the `@VoxExtractionSchema(version = N)` argument) as a visible marker, or push the change
   proactively with `VoxDataTransferClient.pushSchemaChanged(...)` (§6.5) instead of waiting for the
   next manual Refresh.
 - **`nluHint` doesn't seem to affect NLU behavior**: it only takes effect after VoxCommander's
-  registry has refreshed since your app was installed/updated — trigger Integrations → Refresh.
+  registry has refreshed since your app was installed/updated — open Settings → Integrations →
+  Connected apps.
 
 ---
 
 ## 11. Reference: complete real examples in this repo
 
-- **Simple path** (`needsExtractionPass = false`): `vox-notes/src/main/java/com/voxapps/notes/receiver/`
-  — `VoxCommandReceiver.kt`, `LlmResultReceiver.kt` (category dedup + scan cleanup), `OcrResultReceiver.kt`.
+- **Simple path** (`needsExtractionPass = false`, which `vox-notes` declares at its default voice
+  setting): `vox-notes/src/main/java/com/voxapps/notes/receiver/` — `VoxCommandReceiver.kt`,
+  `LlmResultReceiver.kt` (category dedup, scan cleanup, spoken notes), `OcrResultReceiver.kt`.
 - **Collapsed extraction** (`needsExtractionPass = true`): `vox-expenses/src/main/java/com/voxapps/expenses/receiver/VoxCommandReceiver.kt`
   and `vox-calendar/src/main/java/com/voxapps/calendarapp/receiver/VoxCommandReceiver.kt`, plus their
   respective `domain/llm/*ParsePromptBuilder.kt` / `*ParseResultParser.kt` pairs.
@@ -1120,12 +1165,14 @@ understanding it helps when debugging "my app doesn't show up" or "the wrong app
 - **Data hygiene** (§6.6): `core/datahygiene/src/main/java/com/voxapps/datahygiene/` (`FieldCleaner.kt`,
   `JsonExtensions.kt`, `RecordSanitizer.kt`). Per-app `RecordSanitizer` implementations:
   `vox-expenses/.../data/ExpenseSanitizer.kt`, `vox-calendar/.../data/CalendarEntrySanitizer.kt`,
-  `vox-notes/.../data/NoteSanitizer.kt` — and their wiring into each app's `LlmResultReceiver.kt` (LLM
-  path) and edit screen (`ExpenseEditScreen.kt` / `EntryEditScreen.kt` / `NotesScreen.kt`, manual-UI path).
+  `vox-notes/.../data/NoteSanitizer.kt` — and their wiring into each app's edit screen
+  (`ExpenseEditScreen.kt` / `EntryEditScreen.kt` / `NotesScreen.kt`, manual-UI path). The LLM path calls
+  `FieldCleaner` field by field instead: in `LlmResultReceiver.kt` of vox-expenses and vox-calendar, and
+  in `NoteScanFlow.kt` / `NoteVoiceFlow.kt` of vox-notes.
 - **Duplicate-rule engine** (§6.7): `core/datahygiene/src/main/java/com/voxapps/datahygiene/RuleBasedDuplicateChecker.kt`.
   vox-expenses' concrete wiring: `data/ExpenseRuleFields.kt` (field registry), `data/DuplicateRuleEntity.kt`/
-  `DuplicateRuleDao.kt` (Room storage, migrated + default-seeded), `ui/settings/DuplicateRulesSection.kt`
-  (rule list/edit UI).
+  `DuplicateRuleDao.kt` (Room storage, seeded with default rules),
+  `ui/settings/DuplicateRulesSection.kt` (rule list/edit UI).
 - **Merge-quality scoring** (§6.7): `core/datahygiene/src/main/java/com/voxapps/datahygiene/RecordScore.kt`
   (`RecordProvenance`, `recordScore()`). vox-expenses' concrete wiring: `data/ExpenseDataScore.kt`
   (`ExpenseSource`, `Expense.dataScore()`), consumed by `data/ExpenseNearDuplicateDetector.kt`
@@ -1152,10 +1199,8 @@ understanding it helps when debugging "my app doesn't show up" or "the wrong app
 back. This section is about what a satellite does with what arrives, and the answer is the same
 whether the text was spoken, photographed, or captured from a notification.
 
-Three flows existed independently before this module, in three apps, and the disagreements between
-them were never decisions anybody made: one created a record whenever it had a total, another queued
-or created depending on a setting, a third had no offline path at all. `:core:recordflow` is that
-shape written once.
+`:core:recordflow` is that shape written once, so that a record is created, kept for a person or asked
+about by the same rules in every app that uses it.
 
 ### 12.1 The two halves, and why there are two
 
@@ -1189,13 +1234,14 @@ interface RecordFlowSpec<I, T, P> {
     suspend fun commit(reading: DeterministicReading<T>?, parsed: P?,
                        applies: (FieldWeight) -> Boolean = { true }): Long?
     suspend fun queueForReview(reading: DeterministicReading<T>?, parsed: P?)
-    fun autoAcceptWhenProven(): Boolean = true
+    suspend fun autoAcceptWhenProven(): Boolean = true
 }
 ```
 
 `DeterministicReading(fields, usable, complete)` is the honest statement of what a rule settled:
-`usable` means there is something worth keeping, `complete` means nothing needs asking. A page of
-figures that reconciles is complete; a spoken sentence never is.
+`usable` means there is something worth keeping, `complete` means nothing needs asking. A scanned
+receipt whose total and vendor were read is complete, and so is a spoken note; a spoken expense never
+is.
 
 `reading` is nullable on `commit`/`queueForReview` because the bus carries the *answer* back, not the
 question — see §6.4 for the two ways to recover the input when you need it.
@@ -1214,9 +1260,9 @@ in* — rather than eight names to memorise:
 `FieldWeight` splits a record into `HEAD` (the fields that identify it — amount, vendor, title) and
 `BODY` (the fine detail — line items, per-hour figures), because those fail differently: a wrong
 vendor is visible at a glance, while a list of plausible rows with invented amounts reads as data.
-`AskScope` is what leaves the device; `applies(weight)` is what lands on the record without being
-accepted first. A rung that asks but does not apply *offers* — which is what `:core:suggestions` is
-for.
+`AskScope` is what is sent to a model, and with an on-device engine that stays on the phone at every
+rung; `applies(weight)` is what lands on the record without being accepted first. A rung that asks
+but does not apply *offers* — which is what `:core:suggestions` is for.
 
 `RecordFlowPolicy.decide` switches on `level.asks` alone, so the offline behaviour is not a reduced
 copy of anything: it is the same call with a level that asks nothing.
@@ -1235,46 +1281,51 @@ val SCAN_FLOW_SUPPORT = FlowSupport(
 
 Declare only what you can actually keep. A satellite with nowhere to hold a proposal cannot offer the
 rungs that make one, and a flow with no fine detail declares `weights = setOf(FieldWeight.HEAD)` so
-its settings card draws one checkbox rather than two. A stored level the flow cannot honour falls
-back to its declared default and says so loudly in the log — that only happens when a rung is
-withdrawn from under a saved setting, which somebody should see rather than have accommodated
-quietly.
+its settings card draws one checkbox rather than two. A level that the flow cannot honour is answered
+with its declared default, and `RecordFlow` says so loudly in the log — that only happens when a stored
+setting names a rung that the flow does not declare, which somebody should see rather than have
+accommodated quietly.
 
-`ui/RecordFlowLevelCard` renders the two questions as checkboxes rather than eight compound labels,
-and draws only what the passed `FlowSupport` admits.
+`ui/RecordFlowLevelCard` renders the first question as a list of choices and the second as checkboxes
+rather than eight compound labels, and draws only what the passed `FlowSupport` admits.
 
 ### 12.5 A worked example
 
-`vox-notes`' voice flow is the shortest honest implementation — a note's text *is* the record, so
-nothing has to be extracted and `NotesSettings.VOICE_FLOW_SUPPORT` offers exactly one rung:
+`vox-notes`' voice flow is a short one — a note's text *is* the record, so nothing has to be extracted
+and `NotesSettings.VOICE_FLOW_SUPPORT` offers the two ends of the ladder: `NONE`, the default, and
+`FULL`, where a model tidies the text and suggests a title and a category:
 
 ```kotlin
-class NoteVoiceFlow(private val container: NotesContainer) : RecordFlowSpec<VoxCommand, SpokenNote, Unit> {
+class NoteVoiceFlow(private val container: NotesContainer, ...) :
+    RecordFlowSpec<VoxCommand, SpokenNote, NoteScanCleanupResultParser.Cleaned> {
     override val source = RecordSource.VOICE
     override val support = NotesSettings.VOICE_FLOW_SUPPORT
-    override val taskId = ""                       // nothing is ever asked
+    override val taskId = LlmTasks.NOTE_PARSE
 
     override suspend fun read(input: VoxCommand) = DeterministicReading(
         fields = SpokenNote(input.title, input.text.orEmpty().trim(), input.category),
         usable = ..., complete = ...               // whole on arrival
     )
-    override suspend fun prompt(reading: ..., asks: AskScope): String? = null
-    override suspend fun parse(reply: String): Unit? = null
-    override suspend fun commit(reading: ..., parsed: Unit?, applies: ...): Long? { ... }
-    override suspend fun queueForReview(reading: ..., parsed: Unit?) = Unit
+    override suspend fun prompt(reading: ..., asks: AskScope) =
+        buildTemplate().replace(VoxSatelliteSchema.INPUT_PLACEHOLDER, reading.fields.text)
+    override suspend fun promptTemplate(asks: AskScope) = buildTemplate()   // VoxCommander fills it
+    override suspend fun parse(reply: String) = NoteScanCleanupResultParser.parse(reply)
+    override suspend fun commit(reading: ..., parsed: ..., applies: ...): Long? { ... }
+    override suspend fun queueForReview(reading: ..., parsed: ...) { ... }  // an unusable reply: the text is the note
 }
 ```
 
-Written as a flow even though it never asks anything, because the shape is what is shared rather than
-the work: a reader looking for where a spoken note becomes a note should find it in the same place as
-its equivalents in the other apps.
+At `NONE` it asks nothing, and it is written as a flow all the same, because the shape is what is shared
+rather than the work: a reader looking for where a spoken note becomes a note should find it in the same
+place as its equivalents in the other apps.
 
 ### 12.6 Scanning: `:core:docread`
 
 A scan's `read` step is where `:core:docread` belongs. It reads a document's rows and totals as
 **combinations** rather than in sequence: a footer pattern proposes what the totals are, an items
-pattern proposes what the rows are, and the pair is accepted only when the rows sum to one of those
-totals to the cent. Neither half can be checked alone.
+pattern proposes what the rows are, and the pair is accepted only when the rows sum, to within two cents
+of rounding, to one of those totals or to another amount that the document prints in its foot or on a
+totals row. Neither half can be checked alone.
 
 Two consequences worth knowing before you use it. Where no combination closes, the reading yields no
 items at all — an empty list is a record a person completes, an invented one is a record they must
@@ -1289,6 +1340,6 @@ schema, tried before the compiled-in battery, which follows rather than being re
   `FieldSuggestion`, `SuggestableField` (each app declares what of its own record may be suggested).
 - **Document reading**: `core/docread/src/main/java/com/voxapps/docread/` — `ScanReading.of` is the
   entry point; `LineItemBattery`, `InvoiceTotalsReconciler`, `ReceiptTemplates` are the parts.
-- **The seven implementations**: `NoteScanFlow`, `NoteVoiceFlow` (`vox-notes`), `CalendarScanFlow`,
+- **The implementations**: `NoteScanFlow`, `NoteVoiceFlow` (`vox-notes`), `CalendarScanFlow`,
   `CalendarVoiceFlow` (`vox-calendar`), `ExpenseScanFlow`, `ExpenseVoiceFlow`,
   `NotificationExpenseFlow` (`vox-expenses`) — all under each app's `domain/llm/`.

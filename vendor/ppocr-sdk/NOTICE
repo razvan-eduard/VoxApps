@@ -5,42 +5,41 @@ Copyright (c) PaddlePaddle Authors
 https://github.com/PaddlePaddle/PaddleOCR (Apache License, Version 2.0)
 Path: deploy/ppocr-android/ppocr-sdk
 
-Vendored at commit 211989f046cc1878460f9e65574690c00a127a1a (2026-06-26) into
-vendor/ppocr-sdk/src/main: a straight copy of the non-UI OCR pipeline (ONNX Runtime session
-management, detection/recognition preprocessing, DB postprocessing (NMS/box-sort), perspective crop,
-CTC decode). The pristine upstream source is kept as a git submodule at vendor/paddleocr-upstream,
-sparse-checked-out to just deploy/ppocr-android/ppocr-sdk (PaddleOCR itself is a large monorepo we
-otherwise have no use for).
+vendor/ppocr-sdk/src/main is upstream's src/main at the commit that the submodule
+vendor/paddleocr-upstream pins, with local patches on top: the non-UI OCR pipeline (ONNX Runtime
+session management, detection/recognition preprocessing, DB postprocessing (NMS/box-sort),
+perspective crop, CTC decode). The submodule is sparse-checked-out to just
+deploy/ppocr-android/ppocr-sdk (PaddleOCR itself is a large monorepo we otherwise have no use for).
 
-Local patch 1 of 4: load models from raw bytes/files, not just APK assets. Upstream's
+Local patch 0001: load models from raw bytes/files, not just APK assets. Upstream's
 `ORTSessionManager`/`ModelConfig`/`OCREngine`/`PaddleOCR` only ever read model/config files from
 `context.assets`, but Vision's models are downloaded at runtime into app-internal storage (never
-bundled in the APK or committed to git — see vox-vision/src/main/java/com/voxapps/vision/ocr/). Added
-purely-additive overloads (`ORTSessionManager.loadModels(ByteArray, ByteArray)`,
+bundled in the APK or committed to git — see vox-vision/src/main/java/com/voxapps/vision/ocr/). The
+patch adds overloads (`ORTSessionManager.loadModels(ByteArray, ByteArray)`,
 `ModelConfig.parse(String, String)`, `OCREngine`'s `detModelBytes`/`recModelBytes`/`recConfigContent`
 constructor params, `PaddleOCR.create(..., detModelFile: File, recModelFile: File, recConfigFile:
-File)`) — every original asset-path-based method/constructor is untouched and still works.
+File)`). The asset-path `loadModels` and `parse` share their code with the new overloads, and every
+original asset-path-based method/constructor still works.
 
-Local patch 2 of 4: the OpenCV 5 geometry API. Upstream targets OpenCV 4.x, where `minAreaRect` and
+Local patch 0002: the OpenCV 5 geometry API. Upstream targets OpenCV 4.x, where `minAreaRect` and
 `getPerspectiveTransform` live on `Imgproc`; we build OpenCV 5.0, which moved both into
-`org.opencv.geometry.Geometry`. `DBPostProcessor` and `QuadTextCrop` are rewritten to call them
-there. The failure this prevents is deceptive: with `Imgproc.minAreaRect` unresolved, the
-`RotatedRect` it returns has no type either, so `.size` and `.points` fail too and one missing symbol
-reads as a dozen unrelated errors in files nobody touched.
+`org.opencv.geometry.Geometry`. `DBPostProcessor` and `QuadTextCrop` call them there; without the
+patch neither file compiles.
 
-Local patch 3 of 4: resize without `Imgproc.resize`. That routine has a confirmed native SIGSEGV in
-the vendored libopencv_imgproc.so build (SEGV_ACCERR at a tagged-pointer address — Scudo catching an
-out-of-bounds native read), reproduced on-device across call sites and unaffected by
-`Core.setUseOptimized(false)`. `ImageUtils` does the same spatial resize by hand over the Mat's raw
-bytes instead, so it never enters that kernel.
+Local patch 0003: resize without `Imgproc.resize`. That routine of the libopencv_imgproc.so built here
+can read out of bounds and end the process with a native SIGSEGV, and `Core.setUseOptimized(false)`
+does not prevent it. `ImageUtils` copies the nearest source pixel by hand over the Mat's raw bytes
+instead, where upstream interpolates, so it never enters that kernel.
 
-Local patch 4 of 4: `System.loadLibrary("opencv_java5")`, not `opencv_java4`. The .so name encodes
+Local patch 0004: `System.loadLibrary("opencv_java5")`, not `opencv_java4`. The .so name encodes
 OpenCV's major version, and we build 5.0 (see scripts/build_opencv_android.sh).
 
-Patches 3 and 4 are why the verification below exists: neither would fail to compile if a re-vendor
-dropped it. They would ship as an intermittent native crash and a failure to initialise OpenCV.
+Patches 0003 and 0004 are why the verification below exists: neither would fail to compile if a
+re-vendor dropped it. Without 0003 an intermittent native crash would ship. Without 0004
+`OpenCVUtils.init` would ask for a library that is not there; Vision does not call it, since its splash
+loads the library.
 
-All four are maintained as real, storable diffs under patches/ (regenerate with
+All of them are maintained as real, storable diffs under patches/ (regenerate with
 scripts/regen_ppocr_sdk_patch.sh whenever a patch changes). Which files belong to which patch is read
 out of the patch itself, so adding one to that folder is the whole of adding a patch — nothing else
 lists them. scripts/check_ppocr_sdk_version.sh checks whether upstream has moved past the pinned

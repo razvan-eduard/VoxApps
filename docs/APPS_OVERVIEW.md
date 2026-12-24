@@ -1,11 +1,10 @@
 # Vox Apps — Feature Reference
 
-Detailed feature-level documentation for every app in the VoxApps monorepo — Vox Commander and its five
-companion apps — moved out of the top-level [`README.md`](../README.md) to keep that file a short,
-non-technical overview. For the architecture behind how these apps talk to Commander and each other (the
-cross-app contract, `:core:ipc`, discovery, routing, day-linking, etc.), see
-[`TECHNICAL_DOCUMENTATION.md`'s §19 Vox Apps Ecosystem](TECHNICAL_DOCUMENTATION.md#19-vox-apps-ecosystem-cross-app-contract).
-For building a new satellite app from scratch, see [`SATELLITE_APP_GUIDE.md`](SATELLITE_APP_GUIDE.md).
+Detailed feature-level documentation for every app in the VoxApps monorepo — Vox Commander and its
+companion apps. The top-level [`README.md`](../README.md) is the short, non-technical overview. For
+the architecture behind how these apps talk to Commander and each other (the cross-app contract,
+`:core:ipc`, discovery, routing, day-linking, etc.), see
+[`TECHNICAL_DOCUMENTATION.md`'s §19 Vox Apps Ecosystem](TECHNICAL_DOCUMENTATION.md#19-vox-apps-ecosystem-cross-app-contract). For building a new satellite app from scratch, see [`SATELLITE_APP_GUIDE.md`](SATELLITE_APP_GUIDE.md).
 
 ## Vox Commander
 
@@ -13,13 +12,15 @@ Standalone, on-device voice assistant (`com.voxapps.commander`) — the "core" a
 ecosystem plugs into, though it works completely on its own with no companion apps installed.
 
 - **Wake word** — always-on listening via Vosk, Picovoice Porcupine, or the fully open-source
-  OpenWakeWord (ONNX-based); an **External Trigger** toggle also lets automation apps (MacroDroid,
+  OpenWakeWord (ONNX-based); an **External Trigger** toggle also lets an automation app (MacroDroid,
   Tasker) start a listen without the wake word at all, via the broadcast action
-  `com.voxapps.commander.TRIGGER_VOICE` (Settings → App Manager).
-- **On-device Whisper STT** (Whisper.cpp/GGML) with multilingual model downloads, and **Piper TTS**
-  (on-device neural voices) alongside standard Android TextToSpeech — both configurable in Settings →
-  Service, which also has speech rate/pitch sliders and an audio-focus choice for what happens to other
-  media while Commander talks (ignore it, lower its volume, or pause it).
+  `com.voxapps.commander.TRIGGER_VOICE` (Settings → App Manager), provided that app holds the
+  permission `com.voxapps.commander.permission.TRIGGER_VOICE`; Android refuses the broadcast of any other.
+- **On-device Whisper STT** (Whisper.cpp/GGML) with multilingual model downloads, set up in Settings →
+  AI & Models → Voice Engines, and **Piper TTS** (on-device neural voices) alongside standard Android
+  TextToSpeech, set up in Settings → Service, which also has speech rate/pitch sliders and an
+  audio-focus choice for what happens to other media while Commander talks (ignore it, lower its
+  volume, or pause it).
 - **Command pipeline** — every spoken command is processed in this order:
   1. **FastMap rules** (see below) — instant, free, entirely offline pattern matches you define
      yourself. Plain keyword/regex matching, not AI. If one fires, nothing else runs.
@@ -30,10 +31,11 @@ ecosystem plugs into, though it works completely on its own with no companion ap
      constrained decoding, and is Google-built software running entirely on the phone — so it stays
      out of reach until *Google on-device support* (Settings → Advanced) is switched on, and it is
      never the default. Which runtime serves an engine is declared in the schema, so a model file
-     always reaches the runtime that can read it. Both runtimes ship inside the APK; the models
-     themselves (Qwen 2.5 0.5B–3B, Qwen 3 0.6B, Gemma 3 1B, in several quantizations and formats)
-     download on demand from the signed schema catalog, and a download whose bytes don't match the
-     schema's declared sha256 is refused.
+     always reaches the runtime that can read it. LiteRT-LM ships inside the APK, and so does llama.cpp
+     unless the release was built in `full` mode, which fetches its library when a llama.cpp model
+     loads; the models themselves (Qwen 2.5 0.5B–3B, Qwen 3 0.6B, Gemma 3 1B, SmolLM3 3B, in several
+     quantizations and formats) download on demand from the signed schema catalog, and a download
+     whose bytes don't match the schema's declared sha256 is refused.
   3. **Offline fallback** — a *separately*-configured backup engine+model used only if the AI step
      above fails or is unreachable (skipped automatically if it'd be identical to it).
 
@@ -59,8 +61,8 @@ ecosystem plugs into, though it works completely on its own with no companion ap
   <img width="388" height="850" alt="Rules Manager: building a rule with the mode selector" src="../vox-commander/fastlane/metadata/android/en-US/images/phoneScreenshots/21_rules_manager_mode_selector.png" />
 
   A rule can either **launch an app** (pick a target app + one of its supported intent actions — play a
-  search, open the camera, dial a number, etc.) or fire a **system command**. System commands cover 11
-  actions: Volume Up/Down, WiFi/Bluetooth/GPS/Airplane-Mode/NFC (each a simple toggle — Android doesn't
+  search, open the camera, dial a number, etc.) or fire a **system command**. System commands cover
+  Volume Up/Down, WiFi/Bluetooth/GPS/Airplane-Mode/NFC (each a simple toggle — Android doesn't
   allow third-party apps to flip these silently, so the rule opens the relevant system settings panel),
   and **Flashlight/Do Not Disturb/Auto-Rotate/Silent Mode**, each with explicit **on / off / toggle**
   actions (matching the existing Volume Up/Down pattern) rather than one ambiguous action that has to
@@ -81,21 +83,24 @@ ecosystem plugs into, though it works completely on its own with no companion ap
   - **Default apps per category** — Audio/Maps/Messaging plus any custom category you add; check every
     candidate app, then star one as the default used when a command doesn't name a specific app (e.g.
     "play some music").
-  - **App Aliases** — define a nickname that always routes to one specific installed app regardless of
-    its real name (e.g. saying "youtube" launches a YouTube-frontend app like LibreTube instead). An
+  - **App Aliases** — define a nickname that routes to one specific installed app regardless of
+    its real name (e.g. saying "youtube" launches a YouTube-frontend app like LibreTube, on a phone where
+    no app answers to that word itself). An installed app whose name contains what you said, or whose
+    package name ends in it, comes first. An
     alias is resolved *before* category defaults, so it always wins over whatever's starred.
 
   <img width="388" height="850" alt="App Manager: default apps and App Aliases" src="../vox-commander/fastlane/metadata/android/en-US/images/phoneScreenshots/36_app_manager_page.png" />
 
   The same tab also has a Media Session permission switch (needed to control playback in apps like
-  Spotify), a "Return to previous app after action" app list, and the External Trigger toggle mentioned
-  above.
+  Spotify), a "Return to previous app" app list, and the External Trigger toggle mentioned
+  above. The app that a command returns to is Commander itself, and only when the command was given on
+  Commander's own screen; after a command given over another app the launched one stays in front.
 - **Settings** — a menu of entries grouped under section bands (General / Engines & Models / Apps &
   Integrations / System / Data), each opening its own page: General (language, schema-repository
   options, and Theme — dark/light/system + a colored-surface option shared with the companion apps),
   AI & Models (Voice Engines + Intent Engines sub-tabs), Service (Wake Word + TTS sub-tabs), App
   Manager, Integrations (Spotify, discovered Vox Apps with per-app contract test, Piped/YouTube media,
-  Search provider config), Permissions, Advanced (engine benchmark, download preference, the Engine &
+  Search provider config), Permissions, Advanced (download preference, offline fallback, the Engine &
   Model Management card — including two privacy gates, both **off by default**, "Cloud AI engines" and
   "Google on-device support", each restricting whatever engines the schema declares as cloud/Google-
   backed and, when switched off, clearing every engine/model selection it gated back to schema
@@ -103,9 +108,9 @@ ecosystem plugs into, though it works completely on its own with no companion ap
   LLM), both **off by default** — enabling one runs a per-device compatibility test in a sandboxed
   process, and an incompatible device stays on the CPU; GPU execution runs on OpenCL with
   Adreno-tuned kernels, the driver is resolved at runtime (a device without one simply stays on the
-  CPU), and the GPU reports its memory budget so a model too large for it stays on the CPU too; plus delete-unused-models cleanup — system
-  maintenance, tutorial replay, and Logging last), and Backup & Diagnostics (one page: the backup
-  card above the diagnostics list).
+  CPU), and the GPU reports its memory budget so a language model too large for it stays on the CPU
+  too; plus delete-unused-models cleanup — then system maintenance and tutorial replay), Logs, Backup,
+  and Diagnostics (engine benchmark and the native library inventory).
 
   <img width="388" height="850" alt="Settings: the menu page" src="../vox-commander/fastlane/metadata/android/en-US/images/phoneScreenshots/30_settings_sections.png" />
   <img width="388" height="850" alt="NLU model manager: the downloadable GGUF lineup with the on-device selection" src="../vox-commander/fastlane/metadata/android/en-US/images/phoneScreenshots/29_model_manager_gpu.png" />
@@ -117,8 +122,8 @@ ecosystem plugs into, though it works completely on its own with no companion ap
   list — any messaging app assigned to that category works, using its own share/deep-link format where
   one exists); **search** across DuckDuckGo, Wikipedia, Google News, GNews, Currents API, NewsAPI,
   WeatherAPI, Open-Meteo, and OpenAI itself as a general/knowledge fallback.
-- **Vox Apps ecosystem** — companion apps (Notes, Vision, Expenses, Calendar, Hub) are discovered
-  automatically once installed and controllable by voice with no extra setup; Settings → Integrations has
+- **Vox Apps ecosystem** — companion apps are discovered automatically once installed, and Notes,
+  Expenses and Calendar are controllable by voice with no extra setup; Settings → Integrations has
   a live panel listing discovered apps with a per-app contract-verification test.
 - **Location** (Settings → Integrations, shared `:core:location` module also used by Vox Expenses) — a
   cached last-known location with a configurable expiry (None/1 day/1 week/1 month/Forever), a **Home
@@ -128,24 +133,28 @@ ecosystem plugs into, though it works completely on its own with no companion ap
 
   <img width="388" height="850" alt="Location settings — Home town, cache duration, Always use this location" src="../vox-commander/fastlane/metadata/android/en-US/images/phoneScreenshots/26_location_hometown_cache.png" />
 
-- **Bring your own model** — any engine that reads a model file accepts files you supply — import as
-  many as you like; each appears as its own row under its filename beside the downloadable ones,
-  selected the same way, deleted by the same affordance, and shown with its real size. The file
-  picker is filtered to the kind that engine expects, vendor archives are
+- **Bring your own model** — Whisper, Vosk, OpenWakeWord and llama.cpp accept files you supply —
+  import as many as you like; each appears as its own row, marked as imported, beside the downloadable
+  ones, selected the same way, deleted by the same affordance, and shown with its real size. The voice
+  and wake word lists call it "Imported model", with its language if it has one, unless the model lies in
+  a folder of its own inside the import: then they show the name of that folder. The intent list shows
+  the name of the copied file. An imported wake word model can be selected, but no engine starts with it.
+  The file picker is filtered where the engine expects an archive, vendor archives are
   unpacked for you, and a file that isn't what the engine needs is refused *with the reason* rather
-  than failing later — after which you're offered the deletion of the archive it came from. For
-  engines that keep a model per language (Vosk), the language is asked at import.
+  than failing later. After an accepted import you're offered the deletion of the archive it came
+  from. For engines that keep a model per language (Vosk), the language is asked at import.
 
   <img width="388" height="850" alt="Import confirmation: the file becomes the engine's model under its own name" src="../vox-commander/fastlane/metadata/android/en-US/images/phoneScreenshots/31_named_imports.png" />
 
 - **Schemas are served from a repository, and signed** — the JSON that defines engines, search
-  providers, intents and normalisation is fetched at launch while *Check for updates* is on, so
-  corrections arrive without an app update. Because those files say where requests go, a change from
-  the official repository is only adopted if it carries a valid signature; the app ships a public key
-  and refuses anything else. Every downloadable model URL in the schema carries its sha256; a
-  downloaded artefact that doesn't match is refused. Point the app at your own fork and your schemas are still used — marked
-  *unverified*, since only the maintainer can sign. The bundled copies are always one tap away.
-- **Backup & Restore** (Settings → Backup & Diagnostics) — back up FastMap rules and portable settings to a
+  providers, intents and normalisation is fetched at launch while *Use schemas from the repository*
+  is on, so corrections arrive without an app update. Because those files say where requests go, a
+  change from the official repository is only adopted if it carries a valid signature; the app ships
+  a public key and refuses anything else. Every downloadable model URL in the schema carries its
+  sha256; a downloaded artefact that doesn't match is refused. Point the app at your own fork and
+  your schemas are still used, unverified, since only the maintainer can sign. The bundled copies are
+  always one tap away.
+- **Backup & Restore** (Settings → Backup) — back up FastMap rules and portable settings to a
   file you pick, or restore from one, using the same zip format Vox Hub's own export/import produces;
   restoring offers a choice of **Full override**, **Merge**, or **Additive** reconciliation (see
   [Vox Hub](#vox-hub) below for the full explanation, shared by every app in the family).
@@ -164,14 +173,14 @@ through Commander (`create`/`read`) or used entirely on its own.
 - Both triggers are available **on-demand** and on a **schedule** (off/daily/weekly/monthly)
 - **Rich text editing** — the note editor is a rich text field (Compose Rich Editor,
   `com.mohamedrejeb.richeditor`, stored as HTML in `Note.textHtml` beside the plain `text` that
-  search, previews, widgets, voice and IPC keep reading). A compact formatting bar offers bold /
+  previews, widgets, voice and IPC read). A compact formatting bar offers bold /
   italic / underline / strikethrough, bullet and numbered lists (paragraph-level, mutually
   exclusive), stepped text sizes, three font families and ink colors. The editor card carries a
   **drag handle** on its bottom edge — drag to grow the writing room, tap to jump to most of the
   screen and back to the size the drag had set — and the arrow at the top switches to a
   **fullscreen editor** (inverse arrow returns; delete is deliberately absent there — only exit,
-  close-without-saving and save). The top action strip is the same in both modes: delete alone at
-  the left, X to leave without writing, check to save.
+  close-without-saving and save). The top action strip is otherwise the same in both modes: delete alone
+  at the left of the card's, X to leave without writing, check to save.
 
   <img width="388" height="850" alt="Rich text editor card: formatting bar and resize handle" src="../vox-notes/fastlane/metadata/android/en-US/images/phoneScreenshots/6_rich_editor.png" />
   <img width="388" height="850" alt="Fullscreen editing mode" src="../vox-notes/fastlane/metadata/android/en-US/images/phoneScreenshots/7_fullscreen_editor.png" />
@@ -182,15 +191,15 @@ through Commander (`create`/`read`) or used entirely on its own.
   while editing and on the note's card in the list. Media are stored as ordinary attachment files;
   the note's HTML carries one marker per item (`att://` images, `voice://` links) and is the source
   of truth — attachment rows are reconciled from the markers on save, and the plain `text` carries
-  `📷` / `🎤 m:ss` placeholder lines so search, widgets and IPC previews stay honest. Inline media
+  `📷` / `🎤 m:ss` placeholder lines so widgets and IPC previews stay honest. Inline media
   ride backup/restore with the rest of the attachments; peer-to-peer sync transfers the note's rows
   only, so a synced journal entry shows a "media not on this device" row where the files stayed
   behind. Deleting the media row in the editor (✕) removes the marker; the file follows on save.
 
 - **Scan-to-note** — receives raw OCR text from Vox Vision, sends it through the LLM hook to get a
-  clean title/body and a suggested category, then creates the note
-- Editor UI: tap a note's title to expand/collapse it in place (collapse via a dedicated chevron
-  above the title, separated from the body by a shaded header)
+  clean title/body and a suggested category, then creates the note; at the level that asks no model the
+  note holds the text as it was read
+- Editor UI: tap a note's card to edit it in place; X or the check closes the editor again
 - **Calendar view** (optional, off by default) — a month-paged agenda view (shared `:core:calendar`
   module) instead of the plain chronological list, with a peek into the tail/head of adjacent months
   and a "Today" button; month/weekday names follow the app's own language setting, not the device locale
@@ -198,24 +207,26 @@ through Commander (`create`/`read`) or used entirely on its own.
   <img width="388" height="850" alt="Notes' shared month-paged Calendar view" src="../vox-notes/fastlane/metadata/android/en-US/images/phoneScreenshots/5_calendar_split_view.png" />
 
 - **Category color picker** — shared `:core:design` component (also used by Vox Expenses/Vox
-  Calendar): a scrollable preset row with a clear ring around the selected swatch, plus a "Custom…"
-  entry opening a full-screen color screen (Hue/Saturation/Value sliders, live preview, the same
+  Calendar): a scrollable preset row with a clear ring around the selected swatch, plus a pencil
+  entry opening a custom-color sheet (Hue/Saturation/Value sliders, live preview, the same
   presets for a quick pick). Auto-generated presets sit at evenly-spaced hues so they're never visually
   close to each other. The note editor's category coverflow has a trailing "+" entry that opens this
   same picker inline, creating and immediately selecting the new category without leaving the note.
-- **Attach photo on scan** (Settings, off by default) — sends the scanned photo to the AI alongside
-  the OCR text when Vision provided one and the configured engine supports images; Notes has no
-  retry/stub mechanism, so unlike Vox Expenses there's no separate on-retry toggle
-- **Attachments** — a collapsible thumbnail strip on every note for extra photos beyond whatever scan
-  (if any) created it; tap a thumbnail for a full-screen zoomable view (pan/zoom disabled on the
-  thumbnail itself, enabled in the full view), with an inline add/remove. **Scan image retention**
+- **Process photo with AI on scan** (Settings, off by default) — sends the scanned photo to the AI
+  alongside the OCR text when Vision provided one and the configured engine supports images. A cleanup
+  that came back failed is not asked again: Notes makes a note to finish by hand that holds the photo, or,
+  with **Keep scanned photo** below on "Never", only says that the scan failed. So unlike Vox Expenses
+  there's no separate on-retry toggle
+- **Attachments** — a collapsible thumbnail strip on a note that holds photos beside its text, as a scan
+  leaves them; tap a thumbnail for a full-screen zoomable view (pan/zoom disabled on the
+  thumbnail itself, enabled in the full view), with an inline add/remove. **Keep scanned photo**
   (Settings, default "on failure") independently controls whether the original scanned photo itself
-  survives as an attachment: off, only when Commander's cleanup pass fails outright (so an otherwise
-  unusable "Unclear Document" scan becomes a raw note holding just the photo instead of being lost),
-  or always. Adding an attachment offers **"Choose from gallery"** alongside the camera, plus the
-  same **Single / Stitch / Batch** capture-mode chooser Vox Vision uses (see
-  [Vox Vision](#vox-vision) below). A note with at least one attachment shows a small paperclip icon
-  right after its title, in both the in-app list and the home-screen widget (shared across Notes,
+  survives as an attachment: never, only when Commander's cleanup pass fails outright (so an otherwise
+  unusable scan becomes a "Manual review required" note holding just the photo instead of being lost),
+  or always. Adding an attachment offers **"From gallery"** alongside the camera, plus Vox Vision's
+  **Single** and **Batch** capture modes while Vision is installed (see
+  [Vox Vision](#vox-vision) below). A note that has a title and at least one attachment shows a small
+  paperclip icon right after the title, in both the in-app list and the home-screen widget (shared across Notes,
   Expenses, and Calendar — see [Vox Expenses](#vox-expenses)'s screenshot below).
 - **Backup & Restore** (Settings → Data → Backup & Restore) — back up notes/categories/settings to a
   file you pick, or restore from one, using the same zip format Vox Hub's own export/import produces;
@@ -233,8 +244,9 @@ through Commander (`create`/`read`) or used entirely on its own.
   note to edit it in place, plus Add/Scan actions — reads the same reactive state as the in-app UI, so
   a biometric-locked session shows locked here too
 - **Peer-to-peer device sync** (paired from Vox Hub, see [Vox Hub](#vox-hub) below) — genuinely
-  bidirectional sync with another phone over NFC + Bluetooth, no cloud; category-scoped, last-write-wins
-  on a conflicting edit, deletions propagate via tombstones
+  bidirectional sync with another phone over NFC + Bluetooth, no cloud; how much of it runs by itself is
+  a setting: nothing but what you push by hand (the default), shared categories, or all notes.
+  Last-write-wins on a conflicting edit; deletions propagate via tombstones, except at the default level
 - Multi-language UI (English, Romanian, German, French)
 
 ## Vox Vision
@@ -246,12 +258,15 @@ same activity whose component name selects a separate reading mode; a satellite'
 lands in the scan flow whichever icon was used last.
 
 - **Camera capture** (CameraX) with a live overlay of the detected document bounds
-- **Auto-capture** — a throttled `ImageAnalysis` pass runs Otsu-threshold brightness-blob detection
-  (deliberately not the stricter quad detection used for the final crop, since a document extending
-  past the frame edge can't close into a 4-sided contour) and auto-triggers a capture once the bounds
-  are stable; sensitivity is user-configurable (low/medium/high). The final crop quad comes from a
-  dedicated on-device ML model (**DocQuadNet-256**), which handles cluttered backgrounds and skewed
-  angles that pure-OpenCV heuristics cannot.
+- **Auto-capture** — a throttled `ImageAnalysis` pass looks for the document with the detectors of the
+  final crop, the ML model first, and with an Otsu-threshold brightness blob last, since a document
+  extending past the frame edge can't close into a 4-sided contour. In a single scan it auto-triggers a
+  capture once the bounds have held still for the auto-capture delay, unless that is set to manual; a
+  batch or a stitch is captured by the button alone. Sensitivity is user-configurable
+  (low/medium/high). The final crop quad comes
+  from a dedicated on-device ML model (**DocQuadNet-256**), trained to find the corners of a document;
+  where it is not loaded or finds none, the classical OpenCV detection takes over, which a cluttered or
+  low-contrast background misleads more easily.
 - **Edge cropping** — the final captured frame is cropped to the detected document quad via OpenCV
   (`DocumentCropper.kt`), built from source against a vendored OpenCV (see
   [`BUILD_TIME_DEPENDENCIES.md`](BUILD_TIME_DEPENDENCIES.md))
@@ -292,9 +307,12 @@ lands in the scan flow whichever icon was used last.
   print, so it is tried last. The judge inside Vision uses the built-in patterns only — deliberately
   stricter than the acceptance gate in the app that asked for the scan, since OCR and that gate live
   in different modules on purpose.
-- Recognized text is cleaned up and titled via Commander's generic LLM hook, then forwarded to Vox
-  Notes as a new note (see [Vox Vision's scan-to-note flow](TECHNICAL_DOCUMENTATION.md#vox-vision-ocr-satellite))
-- Works fully standalone (its own launcher icon) or as a **pending-request target** launched directly
+- Recognized text goes as it was read to the app that asked for the scan, or to the installed app you
+  picked in Vision, and that app has it cleaned up via Commander's generic LLM hook, unless its own
+  setting for scans asks no model (see
+  [Vox Vision's scan-to-note flow](TECHNICAL_DOCUMENTATION.md#vox-vision-ocr-satellite))
+- LiveView works fully standalone. The scan flow opens from its own launcher icon, where it needs
+  Commander and an app to send the text to, or as a **pending-request target** launched directly
   by another satellite for a hands-free "scan → auto-submit" flow
 - **"Send photo to AI" + "Photo detail for AI"** (Settings, off by default) — opt-in multimodal photo
   attachment for satellites that support it; resolution (Low/Medium/High, 768/1024/1536px) is the only
@@ -319,11 +337,11 @@ bank/payment notifications, or entered by hand.
   (`ExpenseScanCleanupPromptBuilder` — one focused cleanup pass extracting vendor, bank, and per-item
   net/VAT/gross when printed), and notification
   capture (`NotificationExpenseParsePromptBuilder` — a deliberately narrower extraction: title/amount/
-  currency/vendor/category plus an `isPayment` triage flag, since notification text isn't guaranteed to
-  even be a transaction) — all three route through Commander's generic LLM hook, just with different
-  `task` IDs and prompts suited to how much structure each source actually has. All three enter and
-  leave through the same shared template (`:core:recordflow`) — what differs is the question asked,
-  not what happens to the answer
+  currency/vendor/category/direction, the bank where it is unknown, plus an `isPayment` triage flag,
+  since notification text isn't guaranteed to even be a transaction) — all three route through
+  Commander's generic LLM hook, just with different `task` IDs and prompts suited to how much
+  structure each source actually has. All three enter and leave through the same shared template
+  (`:core:recordflow`) — what differs is the question asked, not what happens to the answer
 - **How much the model is asked to do is a setting, per path** — two questions rather than a list of
   names: how much of the capture is sent, and how much of the reply fills itself in versus waiting to
   be accepted. At the offline end nothing leaves the device and the record is made from what the page
@@ -332,8 +350,8 @@ bank/payment notifications, or entered by hand.
   is indistinguishable from a right one — so they can be offered rather than written. Each app draws
   only the rungs it can honestly keep
 - **A scanned page is read before it is sent** (`:core:docread`) — the rows and the totals have to
-  prove each other: a set of rows is accepted only when it sums, to the cent, to a figure the document
-  itself prints. Where nothing closes, no items are emitted at all, because an empty list is a record
+  prove each other: a set of rows is accepted only when it sums, to within two cents, to a figure the
+  document itself prints. Where nothing closes, no items are emitted at all, because an empty list is a record
   you complete and an invented one is a record you must first notice is wrong. A document that prints
   several honest totals — a restaurant bill labels every suggested-tip column "Total", each above what
   was actually charged — is settled by that arithmetic rather than by taking the largest. An invoice's
@@ -342,24 +360,25 @@ bank/payment notifications, or entered by hand.
   a clearer photo) never overwrites fields silently: each field the rescan corrected shows up as its
   own dismissible suggestion chip next to the current value, so you approve or reject them individually
   instead of trusting the whole rewrite at once. An **auto-rescan on first attachment** setting
-  (Settings, off by default) triggers this automatically the moment a stub expense gets its first photo.
+  (Settings, off by default) triggers this automatically the moment a saved expense gets its first
+  photo.
 
   <img width="388" height="850" alt="Rescan suggestions, applied field by field" src="../vox-expenses/fastlane/metadata/android/en-US/images/phoneScreenshots/22_rescan_field_suggestions.png" />
 
 - **Many records at once** — long-press starts a selection; a checklist button in the bar flips
   between select-all and select-none, and the pencil opens the same edit layout over every selected
   record: fields that differ across the selection read "Multiple values" and only what you touch is
-  written. The other two bar actions are archive — records leave every list, total and budget until
-  restored, with a retention picklist and a red, five-second-armed permanent delete on the archive
-  screen — and delete, behind the same countdown confirmation. The filter chip the list carries sits
-  on Reports and the budget screen too, reading the same state.
+  written. The other bar actions are a push to another paired phone, archive — records leave every
+  list, total and budget until restored, with a retention picklist and a red, five-second-armed
+  permanent delete on the archive screen — and delete, behind the same countdown confirmation. The
+  filter chip the list carries sits on Reports and the budget screen too, reading the same state.
 
   <img width="388" height="850" alt="Selection bar with select-all, edit, archive, delete" src="../vox-expenses/fastlane/metadata/android/en-US/images/phoneScreenshots/32_multi_select.png" />
   <img width="388" height="850" alt="One edit over three records — untouched fields stay per-record" src="../vox-expenses/fastlane/metadata/android/en-US/images/phoneScreenshots/33_bulk_edit.png" />
   <img width="388" height="850" alt="The archive: retention picklist and restore" src="../vox-expenses/fastlane/metadata/android/en-US/images/phoneScreenshots/34_archive.png" />
 
 - **Notification capture** — an opt-in `NotificationListenerService` inspects notifications only from
-  apps the user explicitly allowlists (Settings → Notification capture); a matched notification is a
+  apps the user explicitly allowlists (Settings → From Notifications); a matched notification is a
   **pending suggestion** the user must approve or dismiss unless "Auto-accept" is enabled, in which case
   it's inserted directly (still a normal, editable expense row afterward, and still subject to the
   duplicate-rule engine below). The parsing prompt itself adapts to whichever LLM engine is currently
@@ -375,17 +394,19 @@ bank/payment notifications, or entered by hand.
   `QUERY_ALL_PACKAGES` being granted, and a deep link into that OEM's own app-launch-management screen —
   independent of stock battery-optimization exemption — since it can otherwise block the listener from
   ever rebinding after the process is killed). Before any model runs, a deterministic pre-parse resolves what the notification's text already
-  proves — amount (only when exactly one currency-marked figure exists), vendor (legal-form tokens),
+  proves — amount (one currency-marked figure, or the first of two, where the second is read as the
+  balance), vendor (legal-form tokens),
   and bank (schema-served vocabularies) — and every field it resolves is removed from what the model
   is asked for. Independently, a learned **notification template** memory keys on the notification's
-  byte-shape skeleton: once a human confirms what a template means (direction, is-it-a-payment),
-  later notifications matching that exact shape reuse the verdict and skip the is-this-a-payment
-  triage; a record teaches its template once, however often it's re-saved, and one contradicting
-  confirmation quarantines the template for good. Learned templates are listed in Settings (Expense
-  cleanup and rules → Notification templates), each with its skeleton text, status, confirmation
-  count, and per-template Forget and Re-teach. The request to Commander is durably queued — see
-  [Durable delivery: the pending-request queue](TECHNICAL_DOCUMENTATION.md#durable-delivery-the-pending-request-queue-voxllmrequestqueue)
-  — so a notification is recovered automatically even if Commander was killed/stopped at capture time.
+  byte-shape skeleton: once a human has confirmed twice what a template means (direction,
+  is-it-a-payment), later notifications matching that exact shape reuse the verdict and skip the
+  is-this-a-payment triage; a record teaches its template once, however often it's re-saved, and one
+  contradicting confirmation quarantines the template until you re-teach or forget it. Only a capture that
+  no model answered carries its template, so approving or editing any other teaches nothing. Learned
+  templates are listed in Settings (Expense cleanup and rules → Notification templates), each with
+  its skeleton text, status, confirmation count, a Forget, and a Re-teach while it is quarantined.
+  The request to Commander is durably queued — see
+  [Durable delivery: the pending-request queue](TECHNICAL_DOCUMENTATION.md#durable-delivery-the-pending-request-queue-voxllmrequestqueue) — so a notification is recovered automatically even if Commander was killed/stopped at capture time.
 - **What a capture is allowed to do to the notification, and to itself** — a capture that resolves
   cleanly can dismiss the notification it came from (Settings, off by default). A message announcing a
   payment without a figure is normally nothing to keep, since an amount is what tells a payment from an
@@ -393,19 +414,19 @@ bank/payment notifications, or entered by hand.
   entries with the one missing figure asked for there. Where a template has taught nothing yet, an
   assumed direction can be chosen rather than waiting: it is safe to offer only because it is not final,
   since correcting the direction once is the confirmation that shape never had. A second announcement of
-  a payment already filed is folded into the existing record upstream — same source, same currency,
-  amount equal to the cent, within three minutes, and not hand-edited — rather than arriving as a
-  duplicate to reconcile afterwards
-- **Editable vocabularies** (Settings → Notification capture) — the banks, legal forms and merchants the
-  deterministic pre-parse matches on. What the app supplies is listed apart from what this device added,
-  either side can be switched off a term at a time or all at once, and a term switched off stays off
-  across list reloads because the blacklist is keyed by the word rather than by its position. A term may
-  not sit in two lists at once, which is the mutual-exclusion contract the pre-parse rules depend on.
-  A name that is another spelling of one already accepted — matched against both the lists and the names
-  on records you edited by hand — is offered as a *rename* rather than as a second list entry, shown as
-  an amber chip because the app is asking rather than offering; accepting it writes an enabled re-map
-  rule, so the spelling resolves by itself from then on and the record in front of you takes the
-  accepted name too
+  a payment that you already approved from the review list is folded into that record upstream — same
+  currency, amount equal to the cent, within three minutes, and not hand-edited — rather than arriving as
+  a duplicate to reconcile afterwards; a payment filed without your review takes none
+- **Editable vocabularies** (Settings → Shops, banks and designators) — the banks, legal forms and
+  merchants the deterministic pre-parse matches on. What the app supplies is listed apart from what
+  this device added, either side can be switched off a term at a time or all at once, and a term
+  switched off stays off across list reloads because the blacklist is keyed by the word rather than
+  by its position. A term may not sit in two lists at once, which is the mutual-exclusion contract
+  the pre-parse rules depend on. A name that is another spelling of one already accepted — matched
+  against both the lists and the names on records you edited by hand — is offered as a *rename*
+  rather than as a second list entry, shown as an amber chip because the app is asking rather than
+  offering; accepting it writes an enabled re-map rule, so the spelling resolves by itself from then
+  on and the record in front of you takes the accepted name too
 - **Notification-parse prompt tuning** — the notification-capture prompt (`NotificationExpenseParsePromptBuilder`)
   branches on whether Commander's currently-active engine is local or cloud (queried once per capture
   via `VoxCapabilityClient.isLocalEngine`): a local engine gets the few-shot examples and a short
@@ -423,102 +444,117 @@ bank/payment notifications, or entered by hand.
   email-client filters: any expense field (title, vendor, bank, location, comments, amount, currency,
   category, direction, date/time) can be added to a named rule with its own AND/OR, multiple rules
   combine via one global AND/OR, and each rule independently chooses exact-vs-fuzzy string matching and
-  a shared time window (1–15 min). Two default rules are pre-seeded reproducing the app's original
-  behavior (same amount+currency+direction+time, plus title OR vendor).
+  a shared time window (1–15 min). Two default rules are pre-seeded: same
+  amount+currency+direction+time, plus the title in one and the vendor in the other.
   - **Automatic protection** (what runs on every insert) has four modes: **Off**, **Local** (silently
     merges an obvious rule match), **Local + AI** (local merge plus a small AI-scoped confirmation
-    check queued for review), and **AI** (review-only, no local merge). A per-rule "applies
-    automatically at save" toggle scopes which rules participate here vs. review-only contexts. The
+    check queued for review), and **AI** (review-only, no local merge). With **Auto-accept AI-confirmed
+    merges** on (off by default), what the AI confirms at save is merged at once in both AI modes. A
+    per-rule "applies automatically at save" toggle scopes which rules participate here vs. review-only
+    contexts. For a capture that you approve from the notification review list, a match by the rules that
+    apply at save is merged at once in every mode but **AI**, **Off** included, whatever **Review at save**
+    says. The
     AI-scoped recall step for **Local + AI** (both automatic and manual/scheduled) uses the same
     configured rules to decide what's worth showing the AI, respecting your time window and field
     choices; pure **AI** mode has no local component and deliberately never consults the rules at all,
-    recalling by a fixed amount/currency/direction match instead.
-  - **Manual review** (only shown for Local/Local + AI) — when on, an insert-time local-rule match is
-    added to the same pending-review list "Check for duplicates now" produces, instead of merging
+    recalling at save by a fixed amount/currency/direction match instead, and sending every expense in a
+    manual or scheduled check.
+  - **Review at save** (only shown for Local/Local + AI) — when on, an insert-time local-rule match is
+    added to the same pending-review list "Find duplicate expenses" produces, instead of merging
     silently, so nothing changes without a look first.
   - One rule engine covers both exact and near duplicates — see the technical doc link for the full
     evaluation model.
 - **Data-quality scoring for merges** — when two duplicates merge (silently, or approved from the
   review list), which record's data wins per field is decided by a score rather than arrival order: each
   expense is scored on how it was captured (Manual > Scan > Notification > Voice — manual entry is the
-  most trustworthy, voice the most error-prone for proper nouns like vendor names) plus how many
+  most trustworthy, voice the most error-prone for proper nouns like vendor names; a notification filed
+  without your review counts as voice) plus how many
   optional fields it actually has filled in, and a manually-edited record always outranks everything
   else. The review list's "keep" selection defaults to whichever group member scores highest (still
   overridable via the radio buttons) and shows each candidate's capture-source tag alongside its
-  total/bank/vendor/date-time, so the default is explainable rather than a black box. Approving a
-  review group backfills the kept row's blank fields from its higher-scoring duplicates before
-  deleting them, instead of discarding that data outright.
-- **Uncategorised, and how a category names itself** — records nothing classified fall back to a
-  category that says so, seeded and starred rather than landing on whichever category happened to sort
-  first: every capture with no opinion takes the fallback, so whatever holds that role is stamped on a
-  great many records, and afterwards a stamped record cannot be told from one that genuinely belongs
-  there. The starred category sits at the top of the settings list above a divider. Category names take
-  one shape on the way in (`:core:datahygiene`'s `NameCasing`, cased against `Locale.ROOT` so a name
-  syncs identically across devices), and a category may carry an icon — stored as text, which is why it
-  survives into the widget, which renders no vectors of its own, and into a backup. The icon shows
-  wherever a category names itself; where a row already has a slot for it — an expense card, a picklist
-  entry, a widget line — it takes the coloured dot's place rather than sitting beside it
-- **Category color adjacency + merchant category memory** — a freshly auto-created category's color is
-  chosen to visibly differ from the most-recently-added expense's category (not just from the aggregate
-  palette), and repeatedly correcting the same vendor to the same category (configurable 1×/3×/5×/10×
-  streak, off by default) makes that mapping auto-apply to future captures for that vendor, overriding
-  whatever the LLM/default would otherwise suggest — see **Category cleanup** below for the streak
-  toggle's exact location.
+  title/total/vendor/date-time, so the default is explainable rather than a black box. Approving a
+  review group folds the title, vendor, account, location, comments, category and receipt of the others
+  into the kept row before deleting them: where both sides filled one of these the higher score wins, and
+  a blank one takes what the other side has. Anything else stays as the kept row has it, and what only a
+  deleted record held, its line items included, goes with it.
+- **Uncategorised, and how a category names itself** — a category that says so is seeded and starred, as
+  the fallback for a notification that no model gave a category, and for a scan at a level that writes no
+  answer of a model: whatever holds that role is stamped on many records, and afterwards a stamped record
+  cannot be told from one that genuinely belongs there. A spoken expense, and a scan whose answer is
+  written, take the setting **Default category for new expenses** where no category was named, and none
+  while that is not set; the stub of a scan whose reply failed has none. The starred category sits at the top
+  of the settings list above a divider. Category names take one shape on the way in
+  (`:core:datahygiene`'s `NameCasing`, cased against `Locale.ROOT` so a name syncs identically across
+  devices), and a category may carry an icon — stored as text, which is why it survives into the
+  widget, which renders no vectors of its own, and into a backup. The icon shows wherever a category
+  names itself; on an expense card it takes the coloured dot's place, while a picklist entry shows both
+- **Category color adjacency + rules proposed from your edits** — a freshly auto-created category's
+  color is chosen to visibly differ from the most-recently-added expense's category (not just from
+  the aggregate palette), and repeatedly correcting the same vendor to the same category (at a
+  configurable learning speed, off by default) drafts a disabled rule for that vendor. Once you
+  enable it, it overrides whatever the LLM/default would otherwise suggest — see **Rules** below.
 - **Inline category creation** — the category dropdown on the expense-edit screen has a
   "+ New category..." entry that opens the picker described below without leaving the screen; the new
   category is selected immediately on save.
-- **Line items & VAT** — optional per-item net/VAT/gross breakdown, shown only when enabled (most
-  receipts don't carry this detail); a red warning banner appears if the total doesn't match the sum of
-  line items, without blocking editing. Invoice records additionally carry two optional totals — the
-  invoice's own charges and the previous balance — kept apart from the headline amount; both are null
-  on every non-invoice record
+- **Line items & VAT** — optional per-item net/VAT/gross breakdown, shown by default where the record
+  carries one (most receipts don't), or always, or never; a red warning banner appears if the total
+  doesn't match the sum of line items, without blocking editing. Invoice records additionally carry
+  two optional totals — the invoice's own charges and the previous balance — kept apart from the
+  headline amount; both are null on every non-invoice record
 - **Currency & exchange rates** — a default currency for new expenses, a separate home currency reports
   convert *into* when expenses mix currencies, and a locale-independent decimal separator setting (comma
   vs. period) so typed amounts round-trip correctly regardless of device locale
-- **Cards and accounts** (Settings → Notification capture → Cards and accounts) — the card or account a
+- **Cards and accounts** (Settings → From Notifications → Cards and accounts) — the card or account a
   record went through, read from the text itself rather than learned: an IBAN (ISO 7064 mod-97 verified),
   a full card number (Luhn verified), or a masked ending such as `••7046` or `**00`, which is what a
   payment notification usually carries. Both checksums are enforced because a receipt is full of digit
-  runs that happen to be the right length — an order number, a till id. Nothing here is guessed,
+  runs that happen to be the right length — an order number, a till id. A number is not guessed,
   matched against a list or asked of a model, so unlike the bank and merchant vocabularies there is no
   supplied list, nothing to switch off term by term, and no proposal to accept: the format matches or
-  it does not. A card is stored by its last four digits so the two a notification shows and the sixteen
-  a receipt shows reach one account, and a card first met as a masked ending is *widened* rather than
-  duplicated once a fuller reading arrives. A message naming two accounts — a transfer between your own
-  — claims neither. Cards may sit under an account, one level deep and only where a person says so
-  (never inferred: a document naming both is as likely a payment between them as a statement listing
-  both), and each carries one currency, a name and an icon. Two independent switches decide whether an
-  unfamiliar account may be added without being asked, one per source, because a scan is something you
-  photographed and a notification arrives on its own
+  it does not. A scan is read for its number at each level. A notification is read for it only where it is
+  filed without a model and without your review; one that a model answered, or that you approve from the
+  review list, goes by the name of its bank alone. A capture that ends on no account by a number but names
+  a bank goes to your account at that bank, where exactly one is in use. With none or several there, one
+  that is filed by itself gets a new account if the switches below allow it; otherwise it has none. A card
+  is stored by its last four digits so the two a notification shows and the
+  sixteen a receipt shows reach one account, and a card first met as a masked ending is *widened* rather
+  than duplicated once a fuller reading arrives. A message naming two accounts — a transfer between your
+  own — claims neither by its number. Cards may sit under an account, one level deep: where a person says
+  so, and for a new card
+  of a bank at which you keep exactly one account. A document naming both settles nothing, since it
+  is as likely a payment between them as a statement listing both. Each carries one currency, a name
+  and an icon. Two independent switches decide whether an unfamiliar account may be added without
+  being asked, one per source, because a scan is something you photographed and a notification arrives on its own
 - **Recurring payments** (Settings → Recurring payments) — payments to the same vendor that keep coming
   back are counted, and an arrangement seen often enough is *proposed* rather than declared; how many
   sightings that takes is a setting. A confirmed arrangement shows its next expected payment as a dotted
   predicted row in the list, and a daily `WorkManager` job counts the cycles that went by and delivers
   reminders through the same `:core:design` notification card every other reminder in the suite uses.
-  Predictions appear only in an unfiltered list — a filtered list is a question about what happened, and
-  a payment that has not happened is not an answer to it
+  Predictions disappear while the list is narrowed by date, bank, vendor, location or category — a
+  filtered list is a question about what happened, and a payment that has not happened is not an answer
+  to it
 - **Spending limits** — per-category/per-period budget alerts, checked by a scheduled `WorkManager` job
   (`SpendingLimitCheckWorker`) and delivered as a system notification
-- **Category cleanup** (Settings → Categories) — "Remember merchant categories" toggle + 1×/3×/5×/10×
-  threshold chips (see above), plus the same Commander LLM-hook pattern as Vox Notes: auto-merge finds
-  and merges near-duplicate categories, on-demand or on a schedule
+- **Category cleanup** (Settings → Categories) — the same Commander LLM-hook pattern as Vox Notes finds
+  near-duplicate categories, on-demand or on a schedule, and proposes the merge for you to approve
 - **Expense cleanup and rules** (Settings) — a sectioned submenu of four pages, each opening with a
   how-it-works card whose key words are colored by consequence (green = by your hand, amber =
   automatic, red = destructive):
   - **Duplicates** — automatic protection and the duplicate-rule engine (see **Duplicate detection**
-    above), plus an on-demand **"Check for duplicates now"** button and a **scheduled** equivalent,
-    both of which stage matches into the same pending-review list regardless of trigger — the
-    Commander LLM-hook pattern, reviewed and approved per group before anything merges or deletes.
-    Deleting a rule asks for confirmation first.
+    above), plus an on-demand **"Find duplicate expenses"** button and a **scheduled** equivalent.
+    Both work locally by default, or with Commander's LLM hook. While **Review manual & scheduled
+    matches** is on they stage matches into the same pending-review list, approved per group before
+    anything merges or deletes; while it is off they merge at once. Deleting a rule asks for
+    confirmation first.
   - **Spelling corrections** — a field-correction memory (shared `:core:fieldmemory`) learns
     recurring one-word spelling fixes from your edits and re-applies them to future captures, either
     automatically or as dismissible suggestions (your choice), at a configurable learning speed; a
     word that ever receives two different fixes is treated as ambiguous and never touched again.
-  - **Re-map rules** — WHEN/THEN rules over expense fields (shared `:core:datahygiene` engine): WHEN
+  - **Rules** — WHEN/THEN rules over expense fields (shared `:core:datahygiene` engine): WHEN
     the fields you chose match a rule — each WHEN field with its own three-step fuzziness, colored by
-    risk — THEN its other fields are set. Rules are authored by hand or proposed from your repeated
-    edits and confirmed before they apply; your own rules always outrank learned ones, and deleting
-    one asks first.
+    risk, the amount with a comparison instead — THEN its other fields are set. Rules are authored by
+    hand or proposed from your repeated edits and confirmed before they apply; the rule that asks for
+    more goes first, whoever wrote it, and deleting one asks first.
   - **Notification templates** — the learned template list described under **Notification capture**
     above.
 - **Calendar view** (optional, off by default) — same shared `:core:calendar` module as Vox Notes, plus
@@ -542,18 +578,19 @@ bank/payment notifications, or entered by hand.
   the records in front of you and must not quietly widen it back out. The period chips are the report's
   own question and stay separate
 - **Category color picker** — shared `:core:design` component (also used by Vox Notes/Vox Calendar):
-  a scrollable preset row with a clear ring around the selected swatch, plus a "Custom…" entry opening a
-  full-screen color screen (Hue/Saturation/Value sliders, live preview, the same presets for a quick
+  a scrollable preset row with a clear ring around the selected swatch, plus a pencil entry opening a
+  custom-color sheet (Hue/Saturation/Value sliders, live preview, the same presets for a quick
   pick). Auto-generated presets sit at evenly-spaced hues so they're never visually close to each other.
-- **Attach photo on scan / on retry** (Settings, off by default, independent toggles) — sends the
-  receipt photo to the AI alongside the OCR text when Vision provided one and the configured engine
-  supports images; retry (re-sending already-staged OCR text after a failed parse) is a separate
-  toggle since it's a distinct, less frequent path
+- **Process photo with AI on scan / on retry** (Settings, off by default, independent toggles) — sends
+  the photo that Expenses keeps of the receipt to the AI alongside the OCR text when the configured
+  engine supports images; retry (re-sending already-staged OCR text after a failed parse, or reading an
+  attachment again) is a separate toggle since it's a distinct, less frequent path
 - **Attachments** — a collapsible thumbnail strip on every expense for extra photos beyond the
   original receipt scan (e.g. a warranty card, a second page); tap a thumbnail for a full-screen
   zoomable view, with an inline add/remove — same shared component as Vox Notes/Vox Calendar. Adding one
-  offers **"Choose from gallery"** alongside the camera, plus the same **Single / Stitch / Batch**
-  capture-mode chooser Vox Vision uses (see [Vox Vision](#vox-vision) above); removing one asks for
+  offers **"From gallery"** alongside the camera, plus Vox Vision's capture modes while Vision is
+  installed: **Single**, with **Stitch** for the first attachment and **Batch** for later ones (see
+  [Vox Vision](#vox-vision) above); removing one asks for
   confirmation first instead of deleting on the first tap. An expense with at least one attachment (the
   original scan or a manually-added one) shows a small paperclip icon right after its title, in both the
   in-app list and the home-screen widget.
@@ -574,20 +611,21 @@ bank/payment notifications, or entered by hand.
 
 - **Home-screen widget** (Jetpack Glance) — recent expenses grouped by day, category-colored rows,
   tap an expense to edit it in place, plus Add/Scan actions
-- **Battery-optimization exemption prompt** — Settings → Notification Capture and first-launch
-  onboarding both offer a direct button into the OS's "ignore battery optimizations" dialog, since some
+- **Battery-optimization exemption prompt** — Settings → From Notifications offers a direct button into
+  the OS's "ignore battery optimizations" dialog, since some
   OEMs' aggressive background-process killers can silently unbind the notification listener otherwise
 - **"Today" particle-effect theming** and **custom notification controls** (Settings, shared `:core:design`
   components also used by Vox Notes/Vox Calendar) — see [Vox Calendar](#vox-calendar) below for what
   each does and a screenshot.
-- Settings is grouped into labeled section banners (General/Appearance/Notifications/Data/Advanced),
+- Settings is grouped into labeled section banners (General/Appearance/Expense creation/Data/Advanced),
   same shared pattern as every app in the family.
 
   <img width="388" height="850" alt="Settings labeled sections" src="../vox-expenses/fastlane/metadata/android/en-US/images/phoneScreenshots/19_settings_sections.png" />
 
 - **Peer-to-peer device sync** (paired from Vox Hub, see [Vox Hub](#vox-hub) below) — genuinely
-  bidirectional sync with another phone over NFC + Bluetooth, no cloud; category-scoped, last-write-wins
-  on a conflicting edit, deletions propagate via tombstones
+  bidirectional sync with another phone over NFC + Bluetooth, no cloud; how much of it runs by itself is
+  a setting, and by default nothing goes but what you push by hand; scoped by bank account,
+  last-write-wins on a conflicting edit, deletions propagate via tombstones, except at the default level
 - Multi-language UI (English, Romanian, German, French)
 
 ### The money model — bank, name, shop, currency, card, expense
@@ -614,17 +652,16 @@ What a record knows about money, and what points at what. The companion below fo
       currencyCode        }  the facts — no rule rewrites these
       dateTime           /
       vendor      text
-      bank        text
       location    text
       title, comments
       direction   OUTGOING | INCOMING
       categoryId      ----------------->  categories.id
       bankAccountId   ----------------->  bank_accounts.id   (the card OR the account, whichever was recognised)
-      source  VOICE | SCAN | NOTIFICATION
+      source  MANUAL | VOICE | SCAN | NOTIFICATION
 
 **Vocabularies are not tables.** They live in settings (DataStore) plus a signed schema file, and
-there are four: banks (76 supplied + yours - the ones switched off), legal forms, shops (yours only),
-stop words. Their job is recognition inside a message, not storage.
+there are four: banks (the supplied ones + yours - the ones switched off), legal forms, shops (yours
+only), stop words. Their job is recognition inside a message, not storage.
 
 **Currencies are not a table either.** `CurrencyCodes` in `:core:textmatch` holds the ISO codes and
 the ways people write them. Settings hold three: the app's own currency, the currency of a new
@@ -632,36 +669,40 @@ expense, and the currency of new cards (which may say "from the capture").
 
 #### What points at what
 
-- **Expense -> account/card**: one id. A notification carrying `**7046` files it on the card, one
-  carrying an IBAN on the account, and a message with no account format leaves it null.
+- **Expense -> account/card**: one id. A scan, or a notification filed without a model and without your
+  review, that carries `**7046` goes on the card, one that carries an IBAN on the account, where that row
+  is on file or may be added. Any other that names a bank goes on the account at that bank where exactly
+  one is in use, else, if it is filed by itself, on a new one if that is allowed; in every other case it
+  stays null.
 - **Card -> account**: `parentId`, one level. A card with no parent *is* an account.
 - **Budget -> (account, currency)**: unique per pair. An account holding RON and EUR carries two.
   Cards hold none: their spending comes out of the account family's budget.
 - **Expense -> budget**: no stored link at all. It is derived on every read — same account family,
   same currency, inside the current window.
-- **`expenses.bank` vs `bank_accounts.bankName`**: two fields, both text. The first is what that
-  message said; the second is who the account is held with. A message can name either alone.
+- **A record's bank**: no column of its own. It is the `bankName` of the account that the record points
+  at, read through the link.
 
 #### Where each value comes from at capture
 
 | field            | source, in order                                                                   |
 |------------------|------------------------------------------------------------------------------------|
-| amount           | read from the text (figures marked by a currency)                                   |
-| currency         | read 1:1 from the text -> what a model said -> the default                          |
-| vendor / bank    | vocabulary (token-sequence match) -> model                                          |
-| account/card     | `AccountIdentifiers` on the digits -> existing row, else created; auto-parented when that bank has exactly one account |
-| category         | rules -> name resolution -> the fallback category                                   |
+| amount           | read from the text (figures marked by a currency) -> model                          |
+| currency         | read 1:1 from the text where no model is asked; else what the model said, which is not asked for a currency that the text states -> the default |
+| vendor / bank    | vocabulary (token-sequence match) -> model; a scan that a model answered keeps no name that the device had read |
+| account/card     | `AccountIdentifiers` on the digits (of a notification only where it is filed without a model and without review), else the bank's name -> existing row, else created if that is allowed; a card is auto-parented when that bank has exactly one account |
+| category         | rules -> name resolution -> the setting "Default category for new expenses"; for a notification, and for a scan at a level that writes no answer, the starred category |
 | budget           | nothing is written — it is recomputed                                               |
 
 #### What each field offers in the UI
 
 | field              | the list                                   | search also reaches        | "new" adds to      |
 |--------------------|--------------------------------------------|----------------------------|--------------------|
-| Vendor             | shops you have paid                        | your own shop vocabulary   | the vocabulary     |
-| Bank (expense)     | banks your records and accounts name        | all 76 supplied + yours    | the vocabulary     |
-| Bank (account)     | the same                                    | the same                   | the vocabulary     |
+| Vendor             | shops you have paid + your own vocabulary   | —                          | the vocabulary     |
+| Bank account (expense) | your accounts                           | —                          | the vocabulary, and an account at that bank |
+| Bank (account)     | banks your accounts name + your own         | the supplied ones          | the vocabulary     |
 | Belongs to         | accounts that may be a parent               | —                          | creates an account |
-| Currency           | codes the reader knows, your language first | —                          | —                  |
+| Currency (account) | currencies already in use                   | —                          | —                  |
+| Home currency      | codes the reader knows, your language first | —                          | —                  |
 
 The rule applied throughout: **the list shows what you use; the dictionary stays one search away.**
 
@@ -686,8 +727,8 @@ The same thing followed downstream: what holds the money, what draws on it, what
                        expenses.bankAccountId + expenses.currencyCode
 
 An expense filed on a card draws on its account's budget. An expense filed on the account draws on
-the same budget. An expense filed on nothing (no account format in the message) draws on no budget
-at all — and that is honest, not a gap: the app cannot say whose money it was.
+the same budget. An expense filed on nothing (the message settled no account) draws on no
+budget at all — and that is honest, not a gap: the app cannot say whose money it was.
 
 #### What is stored, what is worked out
 
@@ -737,8 +778,8 @@ expense list says today is what the budget says today.
 
 #### Believing a statement
 
-Most bank notifications state the balance left. Taking one is not an adjustment, it is a new
-starting point:
+A bank notification can state the balance left beside the payment. Taking it is not an adjustment, it is
+a new starting point:
 
     before:  1500 granted, we saw 3 payments, remaining 1080
     bank says "disponibil 1043.20" at 15:12
@@ -784,7 +825,8 @@ the plan, the other is the guard on it, and neither is computed from the other.
     Aug 15  bank states "1043.20 available"                        opening becomes 1043.20 at Aug 15
     Aug 20  SIMARSI       108.13 RON   on **9999     -> counted    remaining  935.07
     Aug 24  EUR purchase   12.00 EUR   on **9999     -> not counted (the account's EUR budget, if any)
-    Sep 1   the window rolls over                                   remaining 1500.00 again
+    Sep 1   the window rolls over                                   remaining 1043.20: the believed
+                                                                    figure stays the opening one
 
 #### What was deliberately not built
 
@@ -807,7 +849,7 @@ own doc comment). Voice-created through Commander (`create`/`read`) or used enti
   view, so swiping months and scrolling the grid agree; shared with Vox Notes and Vox Expenses,
   which use the same module for their optional calendar view
 - **Year / Month / Week / Day views** behind a collapsible sidebar; Month reuses the shared
-  `:core:calendar` engine, Week/Day are a new local hour-of-day grid, Year is 12 compact mini-months. Day
+  `:core:calendar` engine, Week/Day are a local hour-of-day grid, Year is 12 compact mini-months. Day
   view draws a red **"now" line** at the current time-of-day position and auto-scrolls to land near it
   on first open — the same "now" concept the ToDo timeline and home-screen widget also show (see below).
   Once nothing's left for today, a **"Nothing else today"** label shows up right after the now-line (Day
@@ -820,7 +862,7 @@ own doc comment). Voice-created through Commander (`create`/`read`) or used enti
 - **Colored, named layers** (e.g. Personal / Work / Moon Calendar) instead of a hierarchical
   category tree — flat layers plus optional flat tags, each layer independently toggleable and
   color-coded via the same shared `:core:design` picker Vox Expenses/Vox Notes use (scrollable
-  presets, clear selection ring, "Custom…" full-screen HSV picker with live preview). Typing a new tag
+  presets, clear selection ring, a custom HSV sheet with live preview). Typing a new tag
   on an entry shows an inline **tag-suggestion** card of previously-used tags, expanding directly above
   the input rather than a popup, and stays open so several tags can be added in one pass.
 
@@ -832,12 +874,11 @@ own doc comment). Voice-created through Commander (`create`/`read`) or used enti
   tasks
 - **ICS import/export** (Settings → ICS import/export) via the `biweekly` library — spec-correct
   interop with Google Calendar/Thunderbird/Apple Calendar, independent of the Hub JSON backup path
-- **Day-summary sheet** — tapping a day shows that day's Calendar entries plus Notes/Expenses inline
-  (a day-scoped `OP_READ` extension to the Vox contract), every row styled and colored the same way as
-  the home-screen widgets and directly tappable into that record's editor; a Notes/Expenses section is
-  omitted entirely (not shown empty) when that app isn't installed, checked locally before ever
-  attempting the cross-app fetch. The reverse direction (Notes/Expenses → open Calendar on a date) uses
-  a plain explicit-intent extra, not the broadcast bus
+- **Day-summary sheet** — a button in the Day view's header shows that day's Calendar entries plus
+  Notes/Expenses inline (a day-scoped `OP_READ` extension to the Vox contract), every row styled and
+  colored the same way as the home-screen widgets and directly tappable into that record's editor; a
+  Notes/Expenses section is omitted entirely (not shown empty) when that app isn't installed, checked
+  locally before ever attempting the cross-app fetch
 - Recurrence is deliberately minimal (none/daily/weekly/monthly/yearly + optional until-date, expanded
   at read time; a weekly recurrence picks which weekdays it falls on) — no RRULE engine, no per-occurrence materialized rows, editing a series edits the
   whole thing
@@ -847,26 +888,24 @@ own doc comment). Voice-created through Commander (`create`/`read`) or used enti
   - An **"Important" star** marks an item with a 5-point-star node instead of a plain circle.
   - A **finished item is flat grey behind a flat black outline** — never a faded or washed version
     of its own colour. A tint of that colour says "still that item, quieter", so a list of finished
-    items read as a list of dimmed ones; carrying no hue at all says the item is spent. The
-    row-level fade that marks a past item is not applied to a done one, since it now says the same
-    thing twice at the cost of legibility — an overdue-but-unfinished item still fades, which is
-    what that was for. Border weight is set by importance and never by doneness, so a starred item
-    keeps its heavy contour on both sides of the checkbox (`:core:design`'s `VoxSemanticColors`).
+    items would read as a list of dimmed ones; carrying no hue at all says the item is spent. The
+    row-level fade that marks a past item is not applied to a done one, where it would say the same
+    thing twice at the cost of legibility — an overdue-but-unfinished item fades. Border weight is
+    set by importance and never by doneness, so a starred item keeps its heavy contour on both sides
+    of the checkbox (`:core:design`'s `VoxSemanticColors`).
   - The single most-imminent undone item gets an **"Up Next"** marker — a bigger, gently pulsing node
     with a rotated label.
   - A **"Now" splitter line** divides past-due items from upcoming ones in the same list, the same
     concept as Day view's now-line.
-  - Items **bleed into the Month/Day calendar grid and the home-screen widget** as the same star/circle
-    markers, so a checklist due-date shows up right alongside real calendar entries without being a
-    separate, easy-to-forget screen.
-  - **Scan-to-item** — a document-scan icon on a list's edit face sends a photo through Vox Vision's OCR
-    and Commander's cleanup LLM straight into a new checklist item.
+  - Items **bleed into the Month/Day calendar grid and the home-screen widget**, so a checklist
+    due-date shows up right alongside real calendar entries without being a separate, easy-to-forget
+    screen.
   - Per-list and per-item **color pickers** (a vertical swatch strip for lists, the same shared picker
     used elsewhere for items) and a due-date/time quick-picker with reminder-offset presets. Editing
     happens in an **inline editor** that expands in place on the item's own timeline node (title,
     color, Done, Important, due date/time, reminders), with a node-colored contour marking the open
-    row; opening another node saves and closes the current one, and deleting an item asks for
-    confirmation first.
+    row; opening another node saves and closes the current one, and deleting an item there asks
+    for confirmation first. Dragging it onto the delete zone deletes it at once.
   - A list can be a **routine** on chosen weekdays: at midnight of each selected day its undated
     items' done flags reset, so the same checklist serves every day it applies (idempotent per local
     day, so a missed midnight catches up once).
@@ -881,7 +920,6 @@ own doc comment). Voice-created through Commander (`create`/`read`) or used enti
   <img width="388" height="850" alt="ToDo list: star, up-next marker, now-splitter" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/6_todo_star_upnext_now_line.png" />
   <img width="388" height="850" alt="ToDo items bleeding into the calendar grid" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/7_todo_calendar_grid.png" />
   <img width="388" height="850" alt="ToDo items on the home-screen widget" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/23_todo_widgets.png" />
-  <img width="388" height="850" alt="Scan-to-checklist-item" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/9_todo_scan_button.png" />
   <img width="388" height="850" alt="Due-date/time quick-picker" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/10_todo_due_date_picker.png" />
   <img width="388" height="850" alt="Inline task editor" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/20_todo_inline_editor.png" />
   <img width="388" height="850" alt="Weekly recurrence on chosen weekdays" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/21_weekday_recurrence.png" />
@@ -889,12 +927,12 @@ own doc comment). Voice-created through Commander (`create`/`read`) or used enti
 
 - **Attachments** — a collapsible thumbnail strip on every entry for extra photos (e.g. a ticket, a
   booking confirmation); tap a thumbnail for a full-screen zoomable view, with an inline add/remove.
-  Adding one offers **"Choose from gallery"** alongside the camera, plus the same **Single / Stitch /
-  Batch** capture-mode chooser Vox Vision uses (Stitch live-joins several overlapping shots of one
-  document, Batch defers OCR on a batch of photos until the session ends) — the "add" tile opens a
+  Adding one offers **"From gallery"** alongside the camera, plus Vox Vision's capture modes while
+  Vision is installed: **Single**, with **Stitch** for the first attachment (several overlapping shots
+  of one document) and **Batch** for later ones — the "add" tile opens a
   chooser dialog rather than jumping straight to the camera. Shared component, same on Vox Notes/Vox
-  Expenses. An entry with at least one attachment shows a small paperclip icon right after its title, in
-  the calendar grid, the ToDo list, and the home-screen widget alike (see
+  Expenses. An entry with at least one attachment shows a small paperclip icon right after its title in
+  the agenda and the home-screen widget, and a to-do item in its list (see
   [Vox Expenses](#vox-expenses)'s screenshot for what this looks like).
 
   <img width="388" height="850" alt="Attachments: gallery pick and capture-mode chooser" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/18_attachments_camera_gallery.png" />
@@ -922,42 +960,46 @@ own doc comment). Voice-created through Commander (`create`/`read`) or used enti
 
   <img width="388" height="850" alt="Settings labeled sections" src="../vox-calendar/fastlane/metadata/android/en-US/images/phoneScreenshots/12_settings_sections.png" />
 
-- **Home-screen widget** (Jetpack Glance) — upcoming entries grouped by day (today bolded, its
-  divider thicker), layer-colored rows with tag chips, tap an entry to edit it in place, plus
+- **Home-screen widget** (Jetpack Glance) — upcoming entries grouped by day (today bolded, in a
+  filled pill), layer-colored rows with tag chips, tap an entry to edit it in place, plus
   Add/Scan actions; the dedicated to-do widgets above are separate widgets alongside this one
 - **Peer-to-peer device sync** (paired from Vox Hub, see [Vox Hub](#vox-hub) below) — genuinely
   bidirectional sync with another phone over NFC + Bluetooth, no cloud; layer-scoped, last-write-wins
   on a conflicting edit, deletions propagate via tombstones
-- Multi-language UI (English, Romanian)
+- Multi-language UI (English, Romanian, German, French)
 
 ## Vox Hub
 
 A lightweight, database-free backup/restore utility (`com.voxapps.hub`) — not a voice-command
-satellite (it registers no NLU domain), just an IPC *client* over the same `:core:ipc` contract every
-other satellite implements as a server.
+satellite (it registers no NLU domain), mainly an IPC *client* over the same `:core:ipc` contract every
+other satellite implements as a server. It answers two requests from the apps: which phones are paired,
+and to push records to one of them.
 
 - **Zero hardcoded app list** — at launch it calls `VoxAppsDiscovery` to find every installed Vox app
   that advertises `export`/`import` in its manifest meta-data; a new satellite (like Vox Calendar) shows
   up automatically with no Hub-side code change
-- **Export** — one card per discovered app with four independent toggles (**Settings**, **Data**, **API
-  keys**, **Attachments** — Data/Attachments only shown for apps that actually have record data, e.g.
-  not Commander), plus an **All** toggle that sets every toggle for every app at once; bundles every
-  selected app's exported JSON — and, when its Attachments toggle is on, that app's photo attachments —
-  into one dated zip via `ActivityResultContracts.CreateDocument`. This exact configuration is also
-  what **scheduled backups** use (see below) — there's no separate data-selection step for those
+- **Export** — one card per discovered app with four toggles (**Settings**, **Data**, **API
+  keys** with Settings, **Attachments** with Data — Data/Attachments only shown for apps that
+  actually have record data, e.g. not Commander), plus an **All** toggle that sets every toggle for
+  every app at once; bundles every selected app's exported JSON — and, when its Attachments toggle is
+  on, that app's photo attachments — into one dated zip via `ActivityResultContracts.CreateDocument`.
+  This exact configuration is also what **scheduled backups** use (see below) — there's no separate
+  data-selection step for those
 - **Import** — reads a previously exported file, previews a per-app record-count summary before
   anything is written, and lets the user deselect individual apps; each target app reconciles its own
-  records against the import per one global **Import mode** (see below) and re-attaches any bundled
-  photos to the newly-restored records
-- **Import mode** (Settings → Backup schedule) — one global choice of how every app reconciles an
+  records against the import per the **Import mode** picked in that dialog (see below) and
+  re-attaches any bundled photos to the newly-restored records
+- **Import mode** — one choice per import of how every app reconciles an
   imported file against what's already on it: **Full override** (delete everything that app already had,
   then insert the import), **Merge** (only delete pre-existing rows older than the backup, so anything
   created since is kept), or **Additive** (never delete, only insert — the import just adds to what's
-  already there). Still respects each app's own Data toggle above — an app with Data off is skipped for
-  import entirely, regardless of this setting. Every satellite app's own local Backup & Restore screen
-  (see e.g. [Vox Expenses](#vox-expenses) above) has this exact same 3-way choice for its own restore
-  button, independent of Hub's global setting. The caveat of whichever mode is selected is stated
-  right where it's chosen — beside Hub's restore control and beside every app's own restore button.
+  already there). The dialog starts at Merge. The mode under Settings → Backup schedule is for an app
+  that did not answer and is asked again. The export toggles above have no part in an import: an app
+  that is ticked in the dialog gets all that the file holds for it. Every satellite app's own local
+  Backup & Restore screen (see e.g. [Vox Expenses](#vox-expenses) above) has this exact same 3-way
+  choice for its own restore button, independent of Hub's global setting. The caveat of whichever
+  mode is selected is stated right where it's chosen — beside Hub's restore control and beside every
+  app's own restore button.
 
   <img width="388" height="850" alt="Hub's backup schedule with the global Import mode control" src="../vox-hub/fastlane/metadata/android/en-US/images/phoneScreenshots/7_backup_schedule_import_mode.png" />
   <img width="388" height="850" alt="Import dialog: the 3-way mode choice with the selected mode's caveat stated in place" src="../vox-hub/fastlane/metadata/android/en-US/images/phoneScreenshots/8_restore_import_mode_picker.png" />
@@ -973,10 +1015,13 @@ other satellite implements as a server.
   saved from one path is importable via the other. Hub itself also has one, for its own settings.
 - **Peer-to-peer device sync** — a second, genuinely *bidirectional* path alongside export/import's
   one-directional restore: pair two phones over NFC (tap to exchange identity + a session key — no
-  Bluetooth PIN dialog), then sync Notes/Calendar/Expenses over Bluetooth Classic, both phones ending up
-  with each other's changes, not one overwriting the other. Trigger a sync by tapping again, from a
-  manual **Sync now** per paired device, or leave **Auto-sync** on for a background check every 15–240
-  minutes (configurable). Per-peer category/layer checklist controls what's included. See
+  Bluetooth PIN dialog), then sync Notes/Calendar/Expenses over Bluetooth Classic, each phone taking in
+  what the other one shares, not one overwriting the other. Trigger a sync from a
+  manual **Sync now** per paired device, or switch **Auto-sync** on (off by default) on both phones, with
+  the same interval: they then try at the same wall-clock slots, every 30, 60, 120 or 240 minutes. What a
+  phone shares is ticked in a per-peer checklist of categories, calendars and bank accounts, in which
+  nothing is ticked at first. Notes and Expenses go by it at their level "Shared categories" or "Shared
+  accounts" alone; records that you push by hand travel without it. See
   [`TECHNICAL_DOCUMENTATION.md`'s Peer-to-peer device sync section](TECHNICAL_DOCUMENTATION.md#peer-to-peer-device-sync-op_sync_export--op_sync_merge)
   for the full architecture.
 - **VoxConnect** — a QR-paired bridge to a PC companion (`core/voxconnect`): the *phone's* camera scans
@@ -987,11 +1032,11 @@ other satellite implements as a server.
   managing more than one.
 
   <img width="388" height="850" alt="Phone scanning the desktop app's pairing QR code" src="../vox-hub/fastlane/metadata/android/en-US/images/phoneScreenshots/6_voxconnect_qr_pairing.png" />
-- Settings is grouped into labeled section banners (General/Appearance/Integrations/Advanced), same
+- Settings is grouped into labeled section banners (General/Appearance/Integrations/Data/Advanced), same
   shared pattern as every app in the family.
 
   <img width="388" height="850" alt="Settings labeled sections" src="../vox-hub/fastlane/metadata/android/en-US/images/phoneScreenshots/5_settings_sections.png" />
 
-- Holds no local Room database for its own app data — sync's paired-device identities/keys are the one
-  exception, kept in `EncryptedSharedPreferences`; everything else it persists itself is UI preference
-  (theme, backup schedule)
+- Holds no local Room database for its own app data — the identities/keys of paired phones and of paired
+  computers are kept in `EncryptedSharedPreferences`; everything else it persists itself is UI
+  preference (theme, backup schedule)

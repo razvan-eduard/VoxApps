@@ -61,7 +61,7 @@ apps."
 ---
 
 > **VoxApps monorepo.** This repository hosts several **fully independent** Android apps that can
-> optionally talk to each other: **Vox Commander** (the voice assistant this README covers), **Vox
+> optionally talk to each other: **Vox Commander** (the voice assistant), **Vox
 > Notes**, **Vox Vision**, **Vox Expenses**, **Vox Calendar**, and **Vox Hub**. Install any subset —
 > see [📦 App Overview](#app-overview) below for what each one does, or
 > [`docs/APPS_OVERVIEW.md`](docs/APPS_OVERVIEW.md) for the full feature list per app.
@@ -70,7 +70,7 @@ apps."
 |-----|--------------|
 | 🎙️ [**Vox Commander**](#-vox-commander) | On-device voice assistant — wake word, Whisper STT, a 3-layer AI pipeline, and instant FastMap voice-shortcut rules you define yourself. |
 | 📝 [**Vox Notes**](#-vox-notes) | Encrypted on-device notes, created by voice or by hand, with AI-assisted category/duplicate cleanup. |
-| 📷 [**Vox Vision**](#-vox-vision) | Privacy-first document scanner and live text reader — on-device OCR, no cloud round-trip, forwards clean text to Notes/Expenses; Vox LiveView turns recognized text into tappable actions. |
+| 📷 [**Vox Vision**](#-vox-vision) | Privacy-first document scanner and live text reader — on-device OCR, no cloud round-trip, hands the text to Notes, Expenses or Calendar; Vox LiveView turns recognized text into tappable actions. |
 | 💸 [**Vox Expenses**](#-vox-expenses) | Encrypted on-device expense tracker — voice, receipt scan, or automatic bank-notification capture. |
 | 📅 [**Vox Calendar**](#-vox-calendar) | Encrypted on-device calendar with natural-language scheduling and a built-in ToDo Lists system. |
 | 🗂️ [**Vox Hub**](#-vox-hub) | Backup, restore, and cloud-free peer-to-peer sync across the whole family of apps. |
@@ -102,10 +102,10 @@ Same baseline for every app in this repo:
 - **Android 10+** (API 29)
 - **arm64-v8a** architecture
 - See the [Build Status](#build-status) table above for each app's actual APK size — anything
-  beyond the base install (e.g. Commander's Whisper and GGUF LLM models, Vosk/onnxruntime)
+  beyond the base install (e.g. Commander's Whisper runtime and its speech and language models)
   downloads on demand
 - Optional, app-specific extras (e.g. Commander's OpenAI API key for cloud NLU, Spotify Client ID
-  for media control) are called out in that app's own [App Overview](#app-overview) entry
+  for media control) are entered in that app's settings
 
 [↖ Back to top](#readme-top)
 
@@ -154,9 +154,9 @@ to no build. Notes, Expenses, Calendar and Hub need no submodules at all.
 ./gradlew :<app>:connectedAndroidTest
 ```
 
-Every push to `main` and every pull request runs the whole suite plus a debug build of all six apps
-(`.github/workflows/ci.yml`). See [Build & Release](docs/BUILD_AND_RELEASE.md) for what else runs and
-when.
+Every push to `main` and every pull request against it runs the unit tests of every module plus a
+debug build of every app (`.github/workflows/ci.yml`). See
+[Build & Release](docs/BUILD_AND_RELEASE.md) for what else runs and when.
 
 [↖ Back to top](#readme-top)
 
@@ -190,8 +190,8 @@ https://github.com/user-attachments/assets/ff61a5de-d59c-4bdf-aacc-55bb1034cc07
 Encrypted on-device notes app with rich text. Create notes by voice through Commander or by hand; a
 formatting bar (bold/italic/underline/strikethrough, lists, sizes, fonts, colors), a drag handle that
 resizes the editor, and a fullscreen editing mode; AI-assisted category
-cleanup and duplicate-note review (nothing auto-deleted without confirmation); a shared category color
-picker (scrollable presets + a full custom-color screen) with inline "+ New category…" creation right
+cleanup and duplicate-note review (no note is deleted without confirmation); a shared category color
+picker (scrollable presets + a custom-color sheet) with inline "+" creation of a category right
 from the note editor; an optional split grid-and-list calendar view instead of the plain list; photo
 attachments via camera or gallery with a paperclip indicator; a home-screen widget; syncs with another
 phone via Vox Hub, plus its own Backup & Restore screen.
@@ -204,9 +204,11 @@ phone via Vox Hub, plus its own Backup & Restore screen.
 ### 📷 Vox Vision
 
 Document scanner and live reader. Camera capture with auto-detected document bounds and auto-capture,
-on-device OCR (no network round-trip), edge-cropping, then forwards the cleaned text to Vox Notes or Vox
-Expenses as a new record. A table mode reconstructs tabular documents (invoices) row by row when the
-requesting app declares the scan tabular, so the extracted text follows the printed rows.
+on-device OCR (no network round-trip) and edge-cropping, then hands the recognized text to the app that
+asked for the scan, or to the one you pick in Vision — Vox Notes, Vox Expenses or Vox Calendar — which
+makes a record of it. A table
+mode reconstructs tabular documents (invoices) row by row when the requesting app declares the scan
+tabular, so the extracted text follows the printed rows.
 
 A second launcher icon, **Vox LiveView**, turns the same camera into a reader: hold it over a card, a
 flyer or a label and the recognized lines get chips anchored to them — a phone number offers a call, an
@@ -222,7 +224,7 @@ completed with the country prefix read from the document's own web domain.
 
 Encrypted on-device expense tracker. Three ways in — voice, receipt-scan OCR (a document's rows and
 totals have to prove each other before any model is asked: rows are accepted only when they sum, to
-the cent, to a figure the page itself prints), or automatic capture from bank/payment notifications
+within two cents, to a figure the page itself prints), or automatic capture from bank/payment notifications
 (deterministically pre-parsed, matched against learned notification templates, durably queued and
 retried) — plus manual entry, all three through one shared record-creation template that makes the
 model optional rather than a separate code path; rescanning a receipt shows each corrected field as its own suggestion
@@ -233,9 +235,11 @@ from your edits — managed together with duplicates and notification templates 
 and rules" settings menu — a shared location system with Commander, per-category spending limits with
 alerts, multi-currency reports, photo attachments via camera or gallery with a paperclip indicator, an
 optional calendar view, a home-screen widget, sync with another phone via Vox Hub, and its own Backup &
-Restore screen. The card or account a payment went through is read from the text itself — an IBAN, a
-card number or a masked ending like ••7046, verified by checksum rather than guessed, so nothing about
-it has to be taught; cards can sit under an account, and narrowing to the account covers its cards.
+Restore screen. The card or account a payment went through is read from the text itself — an IBAN or a
+card number, verified by checksum rather than guessed, or a masked ending like ••7046 — so nothing about
+it has to be taught; a notification that a model answered, or that you approve from the review list, goes
+by the name of its bank instead. Cards can sit under an account, and narrowing to the account covers its
+cards.
 Payments that keep coming back are noticed and proposed rather than declared. One filter control names
 every narrowing in force, opens them all and clears them in a tap — category, bank, vendor, location,
 card, currency, amount bracket, date — and the same control sits on Reports, reading the same state.
@@ -272,12 +276,13 @@ this month lands on today; syncs with another phone via Vox Hub, plus its own Ba
 ### 🗂️ Vox Hub
 
 Backup, restore, and peer-to-peer sync. Zero-config export/import (discovers every installed Vox app
-automatically), scheduled backups with retention and a failure banner, a global Import mode (Full
-override / Merge / Additive) applied across every app, with the chosen mode's caveat stated right at
-the restore point, NFC-paired, Bluetooth-transferred bidirectional
+automatically), scheduled backups with retention and a failure banner, an Import mode (Full
+override / Merge / Additive) picked per import and applied across every app, with the chosen mode's
+caveat stated right at the restore point, NFC-paired, Bluetooth-transferred bidirectional
 sync between two phones for Notes/Calendar/Expenses, and VoxConnect — your phone scans a QR code shown
-on the desktop companion app to pair, since most desktops have no camera — no cloud involved. Every
-companion app also has its own local Backup & Restore screen, interchangeable with Hub's own files.
+on the desktop companion app to pair, since most desktops have no camera — no cloud involved. Commander,
+Notes, Expenses and Calendar each also have their own local Backup & Restore screen, interchangeable
+with Hub's own files.
 
 → [Full feature list](docs/APPS_OVERVIEW.md#vox-hub)
 
@@ -301,11 +306,11 @@ companion app also has its own local Backup & Restore screen, interchangeable wi
 
 ## Further Reading
 
-- [`docs/APPS_OVERVIEW.md`](docs/APPS_OVERVIEW.md) — the full feature list for Vox Notes, Vision,
-  Expenses, Calendar, and Hub.
+- [`docs/APPS_OVERVIEW.md`](docs/APPS_OVERVIEW.md) — the full feature list for Vox Commander, Notes,
+  Vision, Expenses, Calendar, and Hub.
 - [`docs/TECHNICAL_DOCUMENTATION.md`](docs/TECHNICAL_DOCUMENTATION.md) — deep-dive on `vox-commander`'s
   architecture, wake word/STT/NLU/TTS engines, intent routing, the cross-app Vox contract (including the
-  durable pending-request queue LLM broadcasts now go through), record creation and document reading
+  durable pending-request queue that LLM broadcasts go through), record creation and document reading
   (`:core:recordflow`, `:core:docread`), and the monorepo's project structure.
 - [`docs/SATELLITE_APP_GUIDE.md`](docs/SATELLITE_APP_GUIDE.md) — hands-on developer guide for building
   a new satellite app: Gradle/manifest setup, the full `:core:ipc` contract reference, the generic LLM
@@ -315,7 +320,7 @@ companion app also has its own local Backup & Restore screen, interchangeable wi
 - [`docs/BUILD_TIME_DEPENDENCIES.md`](docs/BUILD_TIME_DEPENDENCIES.md) — monorepo-wide reference for
   every native/ML dependency that's a binary version-check or vendored/patched/compiled from source at
   build time (Vosk, NewPipe Extractor, Whisper.cpp, llama.cpp, OpenWakeWord, OpenCV, PaddleOCR
-  ppocr-sdk).
+  ppocr-sdk, MakeACopy DocQuad).
 
 [↖ Back to top](#readme-top)
 

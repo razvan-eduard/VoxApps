@@ -1118,18 +1118,24 @@ The green "on-device" indicator is a persisted `downloadedModelIds` flag, not re
 
 ### Llama Runtime Library (`LlamaEngineManager`)
 
-`libllama.so` is packaged by `voxDlc` mode: bundled inside the APK in `minimal` (the default),
-excluded and downloaded on demand in `full` when a local LLM engine is selected. The `full`-mode
-release is addressed by a **build fingerprint**, not the submodule commit. `libllama.so`'s bytes
-come from four inputs — the llama.cpp submodule pin, the JNI bridge (`llama_jni.cpp`), the CMake
-build config (`llama-build/`), and the OpenCL import shim (`opencl-shim/`) — and the published tag
-must move when any of them does, so `scripts/llama_build_pin.sh` hashes the tree
-state of all four (the submodule gitlink plus the build-input paths) into one 40-hex pin; the
-release tag is `llama-libs-<pin12>`. The publish script, the release-workflow gate, and the Gradle
-digest-recording task all consume that one script, so they can never derive different addresses for
-the same tree. The APK records the pin and the published release's digests as generated assets
-(`assets/llama-libs.commit`, `assets/llama-libs.sha256`); `LlamaEngineManager` downloads from the
-recorded tag's release and verifies each library against the recorded digest.
+`libllama.so` is packaged by `voxDlc` mode: bundled inside the APK in `minimal` (the default), left
+out of a `full` release, where the app downloads it when a llama.cpp model loads. In `minimal` the
+app downloads it only when the packed one does not load. Neither download runs on a metered
+connection. The library's release is addressed by a **build fingerprint**, not the submodule commit.
+`libllama.so`'s bytes come from four inputs — the llama.cpp submodule pin, the JNI bridge
+(`llama_jni.cpp`), the CMake build config (`llama-build/`), and the OpenCL import shim
+(`opencl-shim/`) — and the published tag must move when any of them does, so
+`scripts/llama_build_pin.sh` hashes the tree state of all four (the submodule gitlink plus the
+build-input paths) into one 40-hex pin; the release tag is `llama-libs-<pin12>`. The publish script,
+the release-workflow gate, and the Gradle digest-recording task all consume that one script, so they
+can never derive different addresses for the same tree. The release is published by hand, so the pin
+can move without it; an install then asks for a release that does not exist and gets nothing. Every
+release APK records the pin and the library's digest as generated assets
+(`assets/llama-libs.commit`, `assets/llama-libs.sha256`): the digest of the published release, when
+`gh` finds one, else that of the file in `src/main/jniLibs`. A debug APK records them only when that
+file is there as Gradle configures the build, and an app without them has no release to ask for.
+`LlamaEngineManager` downloads from the recorded tag's release and verifies each library against the
+recorded digest.
 
 ---
 
@@ -2794,21 +2800,21 @@ new satellite app is expected to follow.
 
 ### Shared modules
 
-Twenty-six `:core:*` modules, plus three vendored modules compiled in-tree:
+The `:core:*` modules, and the vendored modules compiled in-tree, of which `:core:wakeword` is one:
 
 ```
-:core:apppicker      :core:attachments   :core:audio        :core:backup
-:core:calendar       :core:datahygiene   :core:design       :core:docread
-:core:fieldmemory    :core:identity      :core:ipc          :core:location
-:core:logging        :core:nativelibs    :core:onboarding   :core:preferences
-:core:recordflow     :core:schema-annotations
-:core:schema-processor  :core:services   :core:suggestions  :core:testing
-:core:textmatch      :core:voxconnect    :core:wakeword     :core:widget
+:core:applock        :core:apppicker     :core:attachments   :core:audio
+:core:backup         :core:calendar      :core:datahygiene   :core:design
+:core:docread        :core:fieldmemory   :core:i18n          :core:identity
+:core:ipc            :core:location      :core:logging       :core:nativelibs
+:core:onboarding     :core:preferences   :core:recordflow    :core:schema-annotations
+:core:schema-processor  :core:services   :core:suggestions   :core:testing
+:core:textmatch      :core:voxconnect    :core:wakeword      :core:widget
 
-vendor/ppocr-sdk     PaddleOCR fork (+ 4 patches), compiled into vox-vision
+vendor/ppocr-sdk     PaddleOCR fork (upstream + patches/), compiled into vox-vision
 vendor/docquad-sdk   DocQuadNet-256 corner detector (from-scratch port of MakeACopy files, see its
                      NOTICE — not a patch-tracked fork), compiled into vox-vision
-core/wakeword        OpenWakeWord fork (+ 3 patches), compiled into vox-commander
+core/wakeword        OpenWakeWord fork (upstream + patches/), compiled into vox-commander
 ```
 
 The ones this documentation leans on most: `:core:design` (theme, the picklist family, the colour
@@ -2817,161 +2823,183 @@ picker, shared settings sections), `:core:services` (`ServiceEntry`, `ProbeSpec`
 (export/import, biometric gate, snapshot replace), and `:core:datahygiene` (§21).
 
 A vendored fork is upstream **plus** the diffs in its `patches/` folder, and that is checked rather
-than assumed — `./scripts/vox patches verify` (scripts/verify_vendored_patches.sh), run in CI by `verify-vendor-patches.yml`. See
-[`BUILD_TIME_DEPENDENCIES.md`](BUILD_TIME_DEPENDENCIES.md) for why, and what it caught.
+than assumed: `./scripts/vox patches verify` (scripts/verify_vendored_patches.sh) compares
+`src/main` of both forks with the pinned upstream plus `patches/`, and the `scripts` job of `ci.yml`
+runs it through `./scripts/vox test`. See
+[`BUILD_TIME_DEPENDENCIES.md`](BUILD_TIME_DEPENDENCIES.md#the-invariant-vendored-source--upstream--patches)
+for why.
 
 ---
 
 ## 23. Release Process & CI Automation
 
-Each of the six apps has its own independent release pipeline — a `.github/workflows/release-<app>.yml`
-per app (`release-commander.yml`, `release-calendar.yml`, `release-expenses.yml`, `release-notes.yml`,
-`release-vision.yml`, `release-hub.yml`), all following the same shape.
+Each of the six apps has its own release workflow, a `.github/workflows/release-<app>.yml` per app
+(`release-commander.yml`, `release-calendar.yml`, `release-expenses.yml`, `release-notes.yml`,
+`release-vision.yml`, `release-hub.yml`). Each holds the triggers and the inputs of its app, and its
+one job calls `.github/workflows/reusable-release.yml`, where the steps stand once for all of them.
 
 ### Verification on every push (`ci.yml`)
 
-Before any of this: every push to `main` and every pull request runs `.github/workflows/ci.yml` —
-`./gradlew test` across all modules, then `assembleDebug` for all six apps. Release workflows only
-wake when an app's own `build.gradle.kts` changes, so without this a commit touching shared `core/`
-code and no app's build file would be compiled and tested by nothing until the next release.
+Before any of this: every push to `main` and every pull request against `main` runs
+`.github/workflows/ci.yml`. Its `scripts` job runs shellcheck over the shell scripts in `scripts/`
+and `./scripts/vox test`. Beside it, the `verify` job runs `./gradlew test` across all modules, the
+DLC tests again in `full`, `assembleDebug` for all six apps, and `./scripts/vox check pairing` over
+the six APKs. A release workflow starts when its app's own `build.gradle.kts` changes on `main`, on
+a version tag of that app, or by hand. A commit touching shared `core/` code and no app's build file
+starts none of them, so `ci.yml` is what compiles and tests it.
 
-CI runs with `-PvoxSkipNativePrep` (drops Commander's whisper.cpp and llama.cpp compiles — the
-upstream checks are on-demand tasks and never run in a build, see §18) and asks for 6 GB of heap,
-because dexing six apps in one invocation ran D8 out of memory on `vox-vision`. The OpenCV build is
-cached, keyed on the pinned `vendor/opencv` commit plus its build script; that one cannot be skipped,
+CI runs with `-PvoxSkipNativePrep`, which drops Commander's whisper.cpp and llama.cpp compiles and
+nothing else (see §18), and asks for 6 GB of heap, since one run dexes all six apps;
+`gradle.properties` asks for 4 GB, for one app at a time. The OpenCV build is cached, keyed on the
+pinned `vendor/opencv` commit, its build script and the NDK version; that one cannot be skipped,
 since `org.opencv.*` comes from it and two modules import it. After `assembleDebug`, `ci.yml` also
-compiles the instrumented-test sources (`compileDebugAndroidTestSources`) — those tests only *run* on
-a device, but compiling them on every push is what catches ordinary drift between pushes.
+compiles the instrumented-test sources (`compileDebugAndroidTestSources`) — those tests only *run*
+on a device, but compiling them on every push is what catches ordinary drift between pushes.
 
-Two narrower checks run on matching paths: `validate-schemas.yml` and `verify-vendor-patches.yml`
-(see [§17](#17-dynamic-json-configuration) and `BUILD_TIME_DEPENDENCIES.md`).
+Two narrower checks run on matching paths: `validate-schemas.yml` on pushes and pull requests, and
+`verify-schemas.yml` on pushes to `main` (see [§17](#17-dynamic-json-configuration) and
+[`BUILD_AND_RELEASE.md`](BUILD_AND_RELEASE.md#what-runs-on-every-push)).
 
 ### Weekly device run (`instrumented-tests.yml`)
 
-The only tests that can catch a native-linking regression run on a device;
-`.github/workflows/instrumented-tests.yml` runs Commander's instrumented suite weekly (plus manual
-dispatch) — weekly rather than per-push because the native surface changes rarely and `ci.yml`
-already compiles these sources on every push. It runs on Ubuntu with KVM enabled (GitHub's hosted
-arm64 macOS runners cannot nest a VM, so an arm64 AVD never boots there): an x86_64 Android 11
-`google_apis` image executes the arm64-v8a libraries through the system image's ARM binary
+The tests that load Commander's native libraries need a device, whose linker resolves each library
+they load; `.github/workflows/instrumented-tests.yml` runs Commander's instrumented suite weekly
+(plus manual dispatch) — weekly rather than per-push because the native surface changes rarely and
+`ci.yml` already compiles these sources on every push. It runs on Ubuntu with KVM enabled (GitHub's
+hosted arm64 macOS runners cannot nest a VM, so an arm64 AVD never boots there): an x86_64 Android
+11 `google_apis` image executes the arm64-v8a libraries through the system image's ARM binary
 translation. The job builds `libllama.so` first (`./scripts/vox native llama` — the llama build is
 hybrid CPU+OpenCL; its GPU inputs are repo-pinned, the `vendor/OpenCL-Headers` submodule plus the
 in-repo dlopen import shim, so the job checks out that submodule and installs no host shader
-packages beyond NDK+CMake), because `LlamaBridgeSmokeTest` is what answers whether
-the compiled runtime actually executes. Commander only: translation has a fidelity ceiling
-(vision's OpenCV load crashes the translated process while passing on real arm64), and
-`NativeCrashReproductionTest` is excluded — its tests bring the process down on purpose and are run
-one at a time by hand.
+packages beyond NDK+CMake), because `LlamaBridgeSmokeTest` is what answers whether the compiled
+runtime actually executes. Of the apps, Commander only: translation has a fidelity ceiling (vision's
+OpenCV load crashes the translated process while passing on real arm64). The UI tests of
+`:core:apppicker` run beside it. `NativeCrashReproductionTest` is excluded — some of its tests
+provoke a native crash, which takes the process of the whole run down, so they are run one at a time
+by hand.
 
 ### Commander's release gates (`release-commander.yml`)
 
 Beyond the shared release shape above, Commander's workflow refuses to publish an APK whose DLC
-story cannot hold:
+story cannot hold. `release-commander.yml` asks for these checks with `published-runtimes: true`,
+and their steps stand in `reusable-release.yml`:
 
-- **In-APK digest assets** — the built release APK must contain all four generated assets
-  (`assets/whisper-libs.sha256`/`.commit`, `assets/llama-libs.sha256`/`.commit`), and the recorded
-  whisper digests must byte-match what the `whisper-libs-<pin12>` release actually serves. Present
-  is not enough: whisper.cpp does not build reproducibly across toolchains, so digests hashed from
-  the runner's own compile would describe binaries no install is ever served — a download would
-  verify-fail on a user's phone and Whisper could never be enabled.
-- **Published-runtime gates** — `./scripts/vox check whisper-published` and
-  `./scripts/vox check llama-published` verify that the runtime release each pin addresses is
-  actually published (the llama one addressed by the build fingerprint from
-  `scripts/llama_build_pin.sh` — see §13). The runtime releases are published by hand, so a pin can
-  move without them; without the gate, the APK would be built against one source while every install
-  downloads another.
+- **In-APK digest assets** — the built release APK must contain the digests and the build pin of
+  both runtimes (`assets/whisper-libs.sha256`/`.commit`, `assets/llama-libs.sha256`/`.commit`), and
+  the recorded whisper digests must byte-match what the `whisper-libs-<pin12>` release actually
+  serves. Present is not enough: whisper.cpp does not build reproducibly across toolchains, so
+  digests hashed from the runner's own compile would describe binaries no install is ever served — a
+  download would verify-fail on a user's phone and Whisper could never be enabled.
+- **Published-runtime gates** — `./scripts/vox check whisper-published` in every Commander release,
+  and `./scripts/vox check llama-published` in a `full` one alone, verify that the runtime release
+  each pin addresses is actually published (each release is named for a build pin, a hash over the
+  inputs that `scripts/lib/build_pin.sh` lists — see §13). The runtime releases are published by
+  hand, so a pin can move without them; an install then asks for a release that does not exist and
+  gets nothing.
 
 ### Triggering a release
 
 - **Push to `main` that touches that app's `build.gradle.kts`** — the normal path. A "Detect
-  versionCode bump" step asks GitHub whether a Release already exists for the computed tag; if it
-  does, the rest of the job is skipped (`if: steps.check_bump.outputs.changed != 'false'` on every
-  later step) — so pushing unrelated changes never triggers a rebuild, only an actual version bump
-  does.
+  versionCode bump" step asks GitHub whether a Release already exists for the computed tag. If a
+  published one does, every later step that builds, checks or publishes is skipped
+  (`if: steps.check_bump.outputs.changed != 'false'`); a draft stops the run with an error. So an
+  edit of that file under a `versionName` that is already published releases nothing.
 
-  It asks GitHub rather than diffing `HEAD~1`: when a push lands more than one commit at once,
-  `HEAD~1` is *inside* that push and already shows the bumped value, so `prev == curr` would skip the
-  release for a version that has never been published.
+  It asks GitHub rather than diffing `HEAD~1`, because in a push of more than one commit `HEAD~1`
+  can lie *inside* the same push and already show the bumped value: a diff would then skip a version
+  that has no release.
 - **`workflow_dispatch`** — a manual run builds, and publishes only if its `publish` input is ticked
-  (`gh workflow run release-<app>.yml -f publish=true`). The default is off so that an exploratory
-  dispatch cannot cut a GitHub Release. `check_bump` doesn't run on a dispatch at all, so a
-  deliberate dispatched publish can release a version whose tag already exists — which is how a build
-  that succeeded but failed to publish gets recovered.
-- **A direct tag push** (e.g. `git push origin calendar-v0.5`) also triggers the workflow (its
-  `on.push.tags` pattern) and publishes under that exact tag.
+  (`gh workflow run release-<app>.yml -f publish=true`). The default is off so that an
+  exploratory dispatch cannot cut a GitHub Release. `check_bump` doesn't run on a dispatch at all,
+  so a deliberate dispatched publish can release a version whose tag already exists — which is how a
+  build that succeeded but failed to publish gets recovered. A version that is already published
+  goes through from the commit of its tag alone; from any other commit the run is refused.
 
-Each release is serialised per app (`concurrency: release-<app>`, queued rather than cancelled), so
-two pushes landing together can't both force-move the same tag and both delete the same release.
+  Dispatch a release from `main` alone. The shared workflow refuses to publish from another ref, but
+  GitHub runs the workflow file of the ref that is picked, and older tags and branches hold files
+  without that refusal.
+- **A direct tag push** (e.g. `git push origin calendar-v0.5`) also triggers the workflow (its
+  `on.push.tags` pattern, `<app>-v[0-9]*`) and publishes under that exact tag.
+
+The runs of one app are serialised by `concurrency: release-<app>`: the next run waits for the one
+in progress, and GitHub cancels a waiting run when a third arrives. Two runs of one version that
+overlap in their last steps would otherwise both force-move the same tag and both delete the same
+release. A run that reaches "Refuse to move a published tag" after another has published the version
+from a different commit is refused.
 
 ### Tag naming (`.github/actions/compute-release-tag`)
 
-A shared composite action is the single source of truth for the `<app-prefix>-v<versionName>` tag
-convention (e.g. `calendar-v0.5`, `commander-v0.7-beta`), so no `release-*.yml` computes it. On a
-`main` push or `workflow_dispatch`, it reads `versionName` straight
-out of that app's `build.gradle.kts`; on a direct tag push, it passes the pushed tag straight through
-instead of recomputing it. It also derives `is_prerelease` from whether the version name contains
+A shared composite action gives a release its tag, `<app-prefix>-v<versionName>` (e.g.
+`calendar-v0.5`, `commander-v0.7-beta`), so no `release-*.yml` computes it. A run on a branch, by a
+push to `main` or a `workflow_dispatch`, reads `versionName` straight out of that app's
+`build.gradle.kts`; a run on a tag, pushed or dispatched, takes that tag as it is instead of
+recomputing it. The action also derives `is_prerelease` from whether the version name contains
 `-beta`/`-rc`/`-alpha` (used to mark a GitHub Release as a pre-release).
 
 ### Build → sign → publish
 
 1. Unit tests (`./gradlew :vox-<app>:testDebugUnitTest`).
 2. Decode the shared release keystore from a base64-encoded repo secret (`RELEASE_KEYSTORE_BASE64`)
-   into a temp file, then `./gradlew :vox-<app>:assembleRelease` with `RELEASE_KEYSTORE_PATH`/
-   `RELEASE_KEYSTORE_PASSWORD` pointed at it. **All six apps are signed with the same certificate**
-   (one `vox-apps` keystore alias, not one per app) — this is load-bearing for the cross-app
-   `:core:ipc` contract's signature-level permissions and first-party routing check, not just a release
-   convenience; see [Satellite App Guide §8.1](SATELLITE_APP_GUIDE.md#81-signature-level-permissions-are-the-entire-trust-mechanism)
-   for exactly why, and what breaks silently if a new app in this monorepo ever uses a different alias.
-3. The APK is renamed to `Vox<App>-<tag>.apk` (e.g. `VoxCalendar-calendar-v0.5.apk`) and published via
-   `softprops/action-gh-release`, which creates the GitHub Release, uploads the APK as an asset, and
-   auto-generates release notes from the commits since the previous tag.
+   into a temp file, then `./gradlew :vox-<app>:assembleRelease` and `:vox-<app>:bundleRelease` with
+   `RELEASE_KEYSTORE_PATH`/`RELEASE_KEYSTORE_PASSWORD` pointed at it. The plugin `voxapps.android`
+   (`build-logic/`) signs with them. **All six apps are signed with the same certificate** (one
+   `vox-apps` keystore alias, not one per app) — this is load-bearing for the cross-app `:core:ipc`
+   contract's signature-level permissions and first-party routing check, not just a release
+   convenience; see [Satellite App Guide
+   §8.1](SATELLITE_APP_GUIDE.md#81-signature-level-permissions-are-the-entire-trust-mechanism) for
+   exactly why, and what breaks silently when an app is signed with another key.
+3. The checks that
+   [`BUILD_AND_RELEASE.md`](BUILD_AND_RELEASE.md#what-a-release-does-before-it-publishes) lists,
+   first of all that the APK is signed with the certificate whose digest `reusable-release.yml`
+   holds. One that fails stops the run before anything is attested, tagged or released.
+4. The APK, renamed to `Vox<App>-<tag>.apk` (e.g. `VoxCalendar-calendar-v0.5.apk`), is published via
+   `softprops/action-gh-release`, which creates the GitHub Release and uploads the APK, the bundle,
+   the SBOM and `CHANGELOG.md` as assets, and for a `full` release of Commander or Vision the DLC
+   libraries too. The release notes are the app's own `CHANGELOG.md`, which the run writes from the
+   newest earlier tag of the app.
 
 Publishing force-moves the app's tag onto the built commit with `git tag -f` + `git push --force`.
-That step has exactly one failure mode, and it is worth knowing before it bites: `GITHUB_TOKEN` can
-never hold the `workflows` scope, and that scope gates making a ref point at a tree whose
-`.github/workflows` content differs from the repository's own. So the push is refused when a workflow
-edit lands on `main` while a release is building, because the tag then moves onto a commit whose
-workflow files are already stale — `refusing to allow a GitHub App to create or update workflow …`.
-Routing the same operation through the `git/refs` REST API is subject to the identical rule and only
-replaces that message with a bare `403`. **Don't edit workflow files while a release is building**;
-a PAT with `workflow` scope is the only thing that would make the step immune.
+That step can be refused for a reason worth knowing before it bites: `GITHUB_TOKEN` can never hold
+the `workflows` scope, and that scope gates making a ref point at a tree whose `.github/workflows`
+content differs from the repository's own. So the push is refused when a workflow edit lands on
+`main` while a release is building, because the tag then moves onto a commit whose workflow files
+are already stale — `refusing to allow a GitHub App to create or update workflow …`. Routing the
+same operation through the `git/refs` REST API is subject to the identical rule and only replaces
+that message with a bare `403`. **Don't edit workflow files while a release is building**; a PAT
+with `workflow` scope is exempt from the rule, and the release jobs have none.
 
 ### Keeping README.md's release table in sync
 
-The top-level `README.md` has one "Build Status" table (one row per app: build badge, latest tag,
-build time, APK size, direct download link) regenerated by `scripts/update_release_readme_links.sh` —
-it queries this
-repo's actual GitHub Releases via `gh api`, groups them by tag prefix, picks the newest per app, reads
-each release's real published asset size and upload time directly from the API response (the upload
-time rather than the release's `published_at`, because publishing deletes and recreates the release
-for a fresh date, and a dispatched re-publish moves `published_at` without a new build at all) rather
-than a hand-maintained number, which cannot track what R8 actually produces), and rewrites the content
-between
-two `<!-- LATEST_RELEASES:START/END -->` HTML-comment markers in place. Never hand-edit that table; the next regeneration overwrites it.
+The top-level `README.md` has one "Build Status" table (one row per app with a published release:
+build badge, latest tag, build time, APK size, direct download link) regenerated by
+`scripts/update_release_readme_links.sh` — it queries this repo's actual GitHub Releases via
+`gh api`, groups them by tag prefix, picks the newest version per app, reads the size and the upload
+time of its published APK directly from the API response rather than a hand-maintained number, which
+cannot track what R8 actually produces, and rewrites the content between two
+`<!-- LATEST_RELEASES:START/END -->` HTML-comment markers in place. Never hand-edit that table; the
+next regeneration overwrites it.
 
-`.github/workflows/update-readme-releases.yml` runs that script automatically and commits the result
-whenever a new release publishes. It's triggered by `workflow_run` (listening for each of the six
-`release-*.yml` workflows to complete), **not** the more obvious `on: release: published` — because
-every `release-*.yml` creates its GitHub Release using the default `GITHUB_TOKEN`, and GitHub explicitly
-does not let an event triggered by `GITHUB_TOKEN` cascade into starting *another* workflow run (an
-anti-recursion safeguard). A plain `release: published` trigger here would simply never fire; this was
-confirmed the hard way the first time this workflow shipped (three releases published, zero README
-updates) before switching to `workflow_run`, which is GitHub's documented workaround for chaining a
-follow-up workflow onto one that creates its own releases/PRs with the default token.
-
----
-
-*This documentation reflects the codebase as of August 2026. For the latest changes, refer to the git history.*
+`.github/workflows/update-readme-releases.yml` runs that script automatically after a release run
+that succeeded, and commits the result. It's triggered by `workflow_run` (listening for each of the
+six `release-*.yml` workflows to complete), **not** the more obvious `on: release: published` —
+because every `release-*.yml` creates its GitHub Release using the default `GITHUB_TOKEN`, and
+GitHub explicitly does not let an event triggered by `GITHUB_TOKEN` cascade into starting *another*
+workflow run (an anti-recursion safeguard). A plain `release: published` trigger here would simply
+never fire; `workflow_run` is GitHub's documented workaround for chaining a follow-up workflow onto
+one that creates its own releases/PRs with the default token.
 
 ---
 
 ## 24. Record Creation (`:core:recordflow`, `:core:suggestions`)
 
-Every way a record is born in this suite — a spoken command, a scanned page, a captured payment
-notification — enters through `RecordFlow.dispatch` and leaves through `RecordFlow.deliver`. Three
-apps had written that path independently before this module existed, and the differences between the
-three were never decisions anybody made: the scan created a record whenever it had a total, the
-notification channel queued or created depending on a setting, and voice had no offline path at all.
+`RecordFlow` turns a capture — a spoken command, a scanned page, a captured payment notification —
+into a record. The capture enters through `RecordFlow.dispatch`, and a model's reply to it through
+`RecordFlow.deliver`. Expenses handles two kinds of reply itself: one to a scan or a spoken command
+that it cannot read, and one to the retry of a stub that has a receipt image and no attachment row,
+which updates that expense in place. A spoken command that Commander has put into the app's own
+prompt template already ([§19](#19-vox-apps-ecosystem-cross-app-contract)) reaches the app as the
+reply, and enters at `deliver`. The order of the steps and the rule that chooses between them stand
+here once; what counts as proved, what to ask and how to read the answer are each app's own.
 
 ### Two halves, because the flow has two
 
@@ -2988,7 +3016,7 @@ prompt and never inspects one.
 
 ### The ladder
 
-`LlmLevel` is eight rungs over two independent questions — how much leaves the device, and how much
+`LlmLevel` is eight rungs over two independent questions — how much is sent to a model, and how much
 of the answer lands on the record without being accepted first:
 
 | | asks nothing | asks what is missing | asks all head fields | asks everything |
@@ -2997,7 +3025,7 @@ of the answer lands on the record without being accepted first:
 | **applies head** | — | `ASSIST_AUTO` | `HEAD_AUTO` | `BODY_SUGGEST` |
 | **applies all** | — | — | — | `FULL` |
 
-`AskScope` (`NOTHING`, `MISSING_HEAD`, `ALL_HEAD`, `EVERYTHING`) is what leaves; `applies(weight)` is
+`AskScope` (`NOTHING`, `MISSING_HEAD`, `ALL_HEAD`, `EVERYTHING`) is what is sent; `applies(weight)` is
 what is written. `FieldWeight` splits a record into `HEAD` — the fields that identify it — and `BODY`,
 the fine detail, because they fail differently: a wrong vendor is visible at a glance, a list of
 plausible line items with invented amounts reads as data. The enum's `init` block refuses the
@@ -3005,8 +3033,8 @@ combinations that would be incoherent (applying a weight the level never asked a
 without head), so an impossible rung cannot be constructed.
 
 `RecordFlowPolicy.decide` switches on `level.asks` alone. That is what makes the offline path not a
-second implementation: it is the same call with a level that asks nothing, which is why three
-parallel model-free creators and a per-app dial could be deleted rather than kept in step.
+second implementation: it is the same call with a level that asks nothing, so a flow needs no
+model-free creator beside it.
 
 **The level governs the reply as well as the reading.** A rung promising "send everything, write
 nothing" while the delivery half wrote everything anyway would be the exact failure the contract
