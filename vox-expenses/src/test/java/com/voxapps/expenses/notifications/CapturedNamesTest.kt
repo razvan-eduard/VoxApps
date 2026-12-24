@@ -11,11 +11,8 @@ import org.junit.Test
 import java.io.File
 
 /**
- * The names, read the same way whatever brought the text.
- *
- * This is the step a scanned page never had: a message naming ING gave a bank with nothing asked of
- * anybody, while a card slip naming ING gave none unless a model was asked. Same lists, same rule,
- * both routes.
+ * The names a scanned page prints: the bank and the shop, found by this app's lists without asking
+ * a model.
  */
 class CapturedNamesTest {
 
@@ -30,8 +27,7 @@ class CapturedNamesTest {
         VocabularyClassifier.Vocabulary(FieldVocabularies.VOCAB_BANK, supplied.banks)
     )
 
-    /** A card slip, as a scan hands it over. The bank is printed on it exactly as it is in a
-     *  notification, and now it is read from it. */
+    /** A card slip, as a scan hands it over: the bank is one of its printed lines. */
     private val cardSlip = """
         LIDL DISCOUNT SRL
         TOTAL                 315,07 LEI

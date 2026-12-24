@@ -140,15 +140,15 @@ object ExpenseScanCleanupRequestSender {
     }
 
     /**
-     * Creates a NEW expense from a not-yet-saved multi-shot (or single-shot) "Scan" capture — see
-     * [com.voxapps.expenses.ui.ExpensesScreen]. Unlike [send], this never populates
-     * `Expense.receiptImageName`/`receipts/` staging: every scanned page is already staged as a plain
-     * file under [com.voxapps.expenses.data.ExpensesAttachments.DIR] (see
-     * [com.voxapps.expenses.receiver.OcrResultReceiver]'s pending-scan branches), and
-     * [com.voxapps.expenses.receiver.LlmResultReceiver] links them as ordinary (grouped, if [groupId]
-     * is non-null) AttachmentEntity rows once the new expense's id is known — win or lose (a failed
-     * parse still creates a stub holding the photo(s), same as the old imageName-based recovery flow
-     * did for a single photo).
+     * Creates a NEW expense from a not-yet-saved multi-shot (or single-shot) "Scan" capture, or
+     * from a picked file — see [com.voxapps.expenses.ui.ExpensesScreen]. Unlike [send], this never
+     * populates `Expense.receiptImageName`/`receipts/` staging: every page is already staged as a
+     * plain file under [com.voxapps.expenses.data.ExpensesAttachments.DIR], by
+     * [com.voxapps.expenses.receiver.OcrResultReceiver]'s pending-scan branch or, for a picked
+     * file, by [ExpenseScanRequestSender.sendHeadlessFileCreate]. [ExpenseScanFlow] links them as
+     * ordinary (grouped, if [groupId] is non-null) AttachmentEntity rows to the record it writes,
+     * and [com.voxapps.expenses.receiver.LlmResultReceiver] to the stub that a failed parse leaves.
+     * Where the flow discards the scan for want of a total, the files are deleted here.
      */
     suspend fun sendPendingCreate(
         context: Context,
@@ -173,11 +173,11 @@ object ExpenseScanCleanupRequestSender {
         val preParsedItems = reading.items
         val taskWithMeta = "${LlmTasks.EXPENSE_SCAN_CLEANUP}:pending:${groupId.orEmpty()}:${fileNames.joinToString(",")}"
 
-        // Same flow as a fresh capture, and so the same promise: this is a path the setting has to
-        // be honoured on, and honouring it is no longer this function's business to remember.
+        // Same flow as in send above, and so the same promise: this is a path the setting has to be
+        // honoured on, and the flow is what honours it.
         // imageName stays null — the staged pages live under the attachments dir and become ordinary
-        // attachment rows (the flow links them beside every write), while the legacy receipt field
-        // is resolved against receipts/ by every reader and must not carry an attachments/ name.
+        // attachment rows (the flow links them beside every write), while the receipt field is
+        // resolved against receipts/ by every reader and must not carry an attachments/ name.
         val outcome = com.voxapps.recordflow.RecordFlow.dispatch(
             spec = ExpenseScanFlow(
                 context, container, imageName = null,

@@ -47,16 +47,14 @@ import org.json.JSONObject
 private const val TAG = "ExpensesExportImportHandler"
 
 /**
- * Vox Hub's export/import for this app, extracted from the BroadcastReceiver so it's unit-testable
- * without Android (mirrors [ExpensesReadResponder] / vox-notes' NotesExportImportHandler). Respects
- * the same biometric-lock gate as reads — an export/import request while the app is locked never
- * touches the DB.
+ * Backup export/import for this app, asked for by Vox Hub and by the app's own backup settings,
+ * kept out of the BroadcastReceiver so it's unit-testable without Android (mirrors
+ * [ExpensesReadResponder] / vox-notes' NotesExportImportHandler). Respects the same biometric-lock
+ * gate as reads — an export/import request while the app is locked never touches the DB.
  *
  * [duplicateRuleDao] is injected directly (same convention as [attachmentDao]) rather than routed
- * through [ExpensesRepository] — that repository already keeps its own `duplicateRuleDao` reference
- * private (used only internally for the auto-check pass), and `DuplicateRuleDao` is already injected
- * directly into `ExpensesStateManager` elsewhere in this codebase for the same reason, so direct
- * injection here isn't a new pattern.
+ * through [ExpensesRepository], which keeps its own `duplicateRuleDao` reference private, for its
+ * duplicate checks. `ExpensesStateManager` gets the DAO injected directly for the same reason.
  */
 class ExpensesExportImportHandler(
     private val context: Context,
@@ -84,7 +82,7 @@ class ExpensesExportImportHandler(
             json.put("settings", settings.toJson())
             // The exchange-rate API key is a real secret, kept entirely outside ExpensesSettings/
             // DataStore (see ExchangeRateApiKeyStore's own doc comment) — only included when the
-            // user explicitly opts in from Hub's export screen.
+            // user explicitly opts in, on Hub's export screen or in the app's own backup settings.
             if (includeSecrets) {
                 ExchangeRateApiKeyStore.get(context)?.let { json.put("exchangeRateApiKey", it) }
             }
@@ -135,22 +133,22 @@ class ExpensesExportImportHandler(
             if (includePhotos) {
                 val names = expensesWithDetails.mapNotNull { it.expense.receiptImageName?.takeIf { n -> n.isNotBlank() } }
                 attachmentUri = buildReceiptsZip(names)?.toString()
-                // Separate zip/field from the receipts one above — manually-added attachments (see
-                // :core:attachments) live in their own filesDir/attachments/ dir, distinct from the
-                // original-scan receipts/ dir, and ride VoxResult's secondaryAttachmentUri rather
-                // than folding into buildReceiptsZip's existing, unchanged output.
+                // Separate zip/field from the receipts one above — attachments (see
+                // :core:attachments), the pages of a scan among them, live in their own
+                // filesDir/attachments/ dir, distinct from the receipts/ dir, and ride VoxResult's
+                // secondaryAttachmentUri rather than folding into the receipts zip.
                 secondaryAttachmentUri = buildAttachmentsZip(allAttachmentFileNames)?.toString()
             }
         }
         return VoxResult(ok = true, text = json.toString(), attachmentUri = attachmentUri, secondaryAttachmentUri = secondaryAttachmentUri)
     }
 
-    /** Zips manually-added attachment files (see :core:attachments) into a fresh file under
-     *  cacheDir and grants Hub read access — same shape as [buildReceiptsZip], kept separate since
-     *  it covers a different directory (filesDir/attachments/, not filesDir/receipts/). Also bundles
-     *  each attachment's sibling raw-OCR-text file, if present (see
-     *  [OcrResultReceiver.writeOcrTextSibling]) — those exist for the same
-     *  retry-without-rescanning reason [buildReceiptsZip] already bundles its own. */
+    /** Zips the attachment files (see :core:attachments) into a fresh file under cacheDir and
+     *  grants Hub read access — same shape as [buildReceiptsZip], kept separate since it covers a
+     *  different directory (filesDir/attachments/, not filesDir/receipts/). Also bundles each
+     *  attachment's sibling raw-OCR-text file, if present (see
+     *  [OcrResultReceiver.writeOcrTextSibling]) — a rescan or a retry combines the text of a whole
+     *  group from those (see LineItemsRescanCombiner). */
     private fun buildAttachmentsZip(fileNames: List<String>): Uri? =
         VoxAttachmentZipUtil.build(
             context, ExpensesAttachments.DIR, fileNames, ExpensesAttachments.FILE_PROVIDER_AUTHORITY, sidecarSuffix = ".txt"
@@ -193,10 +191,11 @@ class ExpensesExportImportHandler(
         // current on-device key alone", same semantics as Commander's secret fields.
         root.optStringOrNull("exchangeRateApiKey")?.let { ExchangeRateApiKeyStore.set(context, it) }
 
-        // Injected by Hub's ExportImportUtil.parseImportDocument() from the outer export document's
-        // timestamp. Defaults to 0L (never true against any real createdAt) so a payload missing
-        // this field — an old hand-crafted or pre-fix import — fails safe by deleting nothing,
-        // rather than silently reverting to "delete everything that existed at import time".
+        // The time of the export, injected from the outer export document: by Hub's
+        // ExportImportUtil.parseImportDocument(), or by :core:backup's VoxBackupDocument where this
+        // app reads the backup file itself. A MERGE import deletes only rows created up to then. In
+        // a payload missing this field it is 0L, so MERGE then deletes only rows whose createdAt is
+        // 0, the value that MIGRATION_4_5 fills in, and not everything that exists at import time.
         val exportedAt = root.optLong("exported_at", 0L)
 
         // Stage any bundled receipt photos before the expense-insert loop below references them by
@@ -249,8 +248,8 @@ class ExpensesExportImportHandler(
             ?.let { importedIdToLocalId[it.optLong("id")] }
             ?.let { expensesRepo.setDefaultCategory(it) }
 
-        // Merged by (origin, matchJson), not replace-by-snapshot — wiping locally learned rules on
-        // every restore would un-learn streaks built up on this device since the backup was taken.
+        // Merged by matchJson, not replace-by-snapshot — wiping this device's rules on every
+        // restore would lose the ones added here since the backup was taken.
         // Category ids inside setJson are the exporting device's; remapped through the same id map
         // the expense rows use, and an entry whose category didn't survive the trip is dropped from
         // the set rather than imported dangling.
@@ -268,9 +267,9 @@ class ExpensesExportImportHandler(
             val r = importedRemapRules.getJSONObject(i)
             val matchJson = r.optStringOrNull("matchJson")?.takeIf { it.isNotBlank() } ?: continue
             val setJson = r.optStringOrNull("setJson")?.let(::remapSetCategoryIds) ?: continue
-            // A backup from the auto-learning era carries LEARNED rows with a streak count: ones
-            // that had reached activation convert to plain USER rules (the v21→v22 migration's
-            // conversion); the rest never answered anything and are skipped.
+            // A backup can carry LEARNED rows, each with a streak count: ones that reached
+            // activation convert to plain USER rules (MIGRATION_21_22's conversion); the rest
+            // never answered anything and are skipped.
             val origin = r.optStringOrNull("origin") ?: RemapRuleEntity.ORIGIN_USER
             if (origin == "LEARNED" && r.optInt("consecutiveCount", 0) < 3) continue
             expensesRepo.mergeRemapRule(
@@ -288,8 +287,8 @@ class ExpensesExportImportHandler(
                 )
             )
         }
-        // Back-compat: a backup from before the re-map engine carries merchantCategoryMemory rows —
-        // the same conversion, activated streaks only.
+        // A backup can carry merchantCategoryMemory rows, each a vendor with its category and a
+        // streak count — the same conversion, activated streaks only.
         val importedMerchantMemory = root.optJSONArray("merchantCategoryMemory") ?: JSONArray()
         for (i in 0 until importedMerchantMemory.length()) {
             val m = importedMerchantMemory.getJSONObject(i)
@@ -307,7 +306,7 @@ class ExpensesExportImportHandler(
             )
         }
 
-        // Same upsert-not-replace stance as merchantCategoryMemory above — restore keeps the higher
+        // Same merge-not-replace stance as the remap rules above — restore keeps the higher
         // confirmation count, and quarantine survives the merge in both directions.
         val importedCorrections = root.optJSONArray("learnedFieldCorrections") ?: JSONArray()
         for (i in 0 until importedCorrections.length()) {
@@ -498,14 +497,14 @@ class ExpensesExportImportHandler(
                     }
                     // Through the same map the account rows were merged by, so a record restored
                     // onto a device that already knew the card points at the row it already has.
-                    // A backup old enough to name only the bank still lands on an account: the
-                    // name becomes one, exactly as the migration made them.
+                    // A record that names its bank but whose account did not come along still lands
+                    // on one: the account that the bank's name stands for, or one made now.
                     val bankAccountId = e.optLong("bankAccountId")
                         .takeIf { e.has("bankAccountId") && !e.isNull("bankAccountId") }
                         ?.let { importedAccountToLocal[it] }
                         ?: e.optStringOrNull("bank")?.let { expensesRepo.accountNamed(it, settings.defaultCurrency) }
-                    // Same map for the transaction's counterparty; no name fallback — there are
-                    // no legacy exports carrying a recipient name to honor.
+                    // Same map for the transaction's counterparty; no name fallback — an export
+                    // carries no recipient name on the record.
                     val recipientId = e.optLong("recipientId")
                         .takeIf { e.has("recipientId") && !e.isNull("recipientId") }
                         ?.let { importedRecipientToLocal[it] }
@@ -515,8 +514,10 @@ class ExpensesExportImportHandler(
                     if (existing != null) {
                         // The same record, already on this device: the backup's version takes its
                         // place — no delete-then-reinsert churn, no tombstone, the local row id
-                        // (what attachment rows reference) stays. Fields the backup doesn't carry
-                        // keep the row's own values.
+                        // (what attachment rows reference) stays. Where the backup lacks isStub,
+                        // createdAt, updatedAt or the origin device, the row's own value stays; any
+                        // other field that it lacks loses its value. originsJson is always the
+                        // row's own, since an export does not carry it.
                         expensesRepo.updateSyncedExpense(
                             Expense(
                                 id = existing.id,
@@ -569,10 +570,11 @@ class ExpensesExportImportHandler(
                             items = items,
                             imageName = e.optStringOrNull("receiptImageName"),
                             isStub = e.optBoolean("isStub", false),
-                            // Preserved from the source device, never re-stamped to "now" — re-stamping
-                            // would make a later re-sync from the same backup see this row as freshly
-                            // created and permanently immune to being correctly replaced, silently
-                            // reintroducing the bug this createdAt filter exists to fix.
+                            // Preserved from the source device, not re-stamped to the time of this
+                            // import. A re-stamped row would count as created after the backup (see
+                            // the exportedAt comment above), so a second MERGE import of the same
+                            // file would keep it and, where the file holds no uid to match it by,
+                            // add a copy.
                             createdAt = e.optLong("createdAt", System.currentTimeMillis()),
                             // Old pre-existing rows are deleted AFTER every insert (VoxSnapshotReplaceImporter's
                             // own order), so they're still present here and would otherwise get misdetected as
@@ -587,7 +589,8 @@ class ExpensesExportImportHandler(
                             previousBalanceAmount = e.optDoubleOrNull("previousBalanceAmount"),
                             invoiceOwnAmount = e.optDoubleOrNull("invoiceOwnAmount"),
                             // Identity and provenance survive the round trip — see Expense.toJson.
-                            // A backup from before they existed minted fresh ones, and still does.
+                            // A record that the backup holds without them gets a fresh uid and
+                            // updatedAt, and no origin.
                             uid = uid,
                             updatedAtOverride = e.optLong("updatedAt").takeIf { e.has("updatedAt") },
                             originDeviceId = e.optStringOrNull("originDeviceId"),
@@ -619,21 +622,23 @@ class ExpensesExportImportHandler(
 }
 
 // Gson reflection over the whole data class, not a hand-maintained field list — a manual allowlist
-// silently falls behind every time a new setting is added (this one was 20 of ~50 fields before this
-// fix, including the very duplicateCheckMode*/duplicateRuleSetGlobalCombinator settings that govern
-// [DuplicateRuleEntity] above). appCacheJson/onboardingCompleted are the two deliberate exclusions
-// (device-local cache/UI state, not portable user data — see their own doc comments); reset rather
-// than omitted so import's Gson.fromJson always has every field present. Mirrors vox-commander's
-// CommanderExportHandler, the only handler in this codebase that didn't suffer this drift.
+// silently falls behind every time a new setting is added. The export makes two deliberate
+// exclusions, device-local cache/UI state and not portable user data (see their own doc comments):
+// it leaves appCacheJson out and always says that onboarding is not completed. The way back still
+// goes through such a list: restoreSettings writes the settings that it names, so a new one comes
+// back only once it is added there. Mirrors vox-commander's CommanderExportHandler.
 private fun ExpensesSettings.toJson(): JSONObject =
     JSONObject(VoxSettingsRoundTrip.toJson(copy(appCacheJson = null, onboardingCompleted = false)))
 
-/** Returns Room/DataStore defaults for [ExpensesSettings] if [this] isn't valid JSON for it (e.g. a
- *  corrupt/foreign import file). [paymentSourcePackages]/[bankingSourcePackages]/[locationCacheTtl]/
- *  [voiceModelUse] get an extra null-coalesce afterward — Gson leaves these genuinely null (not
- *  their data class defaults) when an old/foreign payload is missing that key entirely, the same
- *  failure mode [com.voxapps.commander.receiver.CommanderExportHandler.parsePortableSettings]
- *  already guards against for its own fields. */
+/** Returns the defaults of [ExpensesSettings] where [this] doesn't parse as one: a value that Gson
+ *  can't read into its field throws there, and [VoxSettingsRoundTrip] catches it. An unknown key is
+ *  skipped. For a missing one the default comes from the constructor without arguments that Kotlin
+ *  writes for a class whose every parameter has a default; so a foreign object gives the defaults
+ *  as well. A null under the key of a non-null String or Set setting arrives as null, past Kotlin's
+ *  types (see [VoxSettingsRoundTrip]'s doc): [ExpensesSettings.paymentSourcePackages]/
+ *  [ExpensesSettings.bankingSourcePackages]/[ExpensesSettings.locationCacheTtl]/
+ *  [ExpensesSettings.voiceModelUse] alone are coalesced back to their default, and for any other
+ *  one copy() throws, uncaught here. */
 private fun JSONObject.toExpensesSettings(): ExpensesSettings =
     VoxSettingsRoundTrip.parseOrDefault(toString(), ExpensesSettings::class.java, ExpensesSettings()) { parsed ->
         parsed.copy(
@@ -677,8 +682,8 @@ private fun JSONObject.toRecipient(): com.voxapps.expenses.data.Recipient = com.
     archived = optBoolean("archived", false)
 )
 
-/** [parentId] is supplied by the caller after the id map exists — a card may be listed before the
- *  account it belongs to. */
+/** [parentId] is the caller's to know: a card may be listed before the account it belongs to, so
+ *  the import passes null and writes the link once the id map exists. */
 private fun JSONObject.toBankAccount(parentId: Long?): BankAccount = BankAccount(
     digits = optStringOrNull("digits") ?: "",
     kind = optStringOrNull("kind") ?: "",
@@ -823,8 +828,8 @@ private fun ExpenseLineItem.toJson(): JSONObject = JSONObject().apply {
 }
 
 
-/** Lenient parse for a field that didn't exist before this export/import round-trip supported it —
- *  older backups (and any unrecognized/corrupt value) fall back to [ExpenseSource.MANUAL]. */
+/** Lenient parse: a backup without the field (and any unrecognized/corrupt value) falls back to
+ *  [ExpenseSource.MANUAL]. */
 private fun JSONObject.optExpenseSource(key: String = "source"): ExpenseSource =
     optStringOrNull(key).toEnumOrNull<ExpenseSource>() ?: ExpenseSource.MANUAL
 

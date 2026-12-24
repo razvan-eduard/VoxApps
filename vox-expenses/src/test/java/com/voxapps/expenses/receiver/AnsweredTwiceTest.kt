@@ -12,9 +12,8 @@ import java.io.File
  * under the id it already had and comes back under it too. Both replies are real, and only the first
  * means anything.
  *
- * Left alone the second one reached the insert and was refused there by the unique `uid`, which is
- * the right outcome reported the wrong way: the user was told their payment could not be saved while
- * it sat in the list in front of them.
+ * Acted on, the second one goes through the flow like the first and can file or queue the same
+ * payment again: its insert mints a new `uid`, so the unique index does not refuse it.
  */
 class AnsweredTwiceTest {
 

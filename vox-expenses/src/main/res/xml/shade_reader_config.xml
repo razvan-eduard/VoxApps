@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Reads no events and inspects no other app: the service exists only for its takeScreenshot and
-     global-action capabilities, invoked in response to a tap the person made. It declares the
-     narrowest possible surface — no event types, no packages, no window-content retrieval. -->
+<!-- Acts on a tap the person made: the service opens the notification shade, reads the text that
+     the system UI draws there, and takes a screenshot for what that text does not give (see
+     ShadeReaderService). The interactive windows and the window content are declared for reading
+     the text. No package is named, so the events of the declared type come from every app; the
+     service has an empty handler for them. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeNotificationStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"

@@ -15,10 +15,11 @@ private const val TAG = "ShadeReaderService"
  * is already looking at.
  *
  * The guard redacts the *listener's* copy of a sensitive notification, not what the screen renders,
- * so a stub captured from a gutted delivery is completed here: the shade is opened, the screen is
- * captured with [takeScreenshot] (an accessibility service's own capability — no projection-consent
- * dialog), and the figure is read back off the pixels. Nothing here reads a notification the person
- * has not already summoned; the action rides a tap they made.
+ * so a stub captured from a gutted delivery is completed here: the shade is opened and its text is
+ * read out of the accessibility tree ([readShadeText]). Where that does not give the figure, the
+ * screen is captured with [takeScreenshot] (an accessibility service's own capability — no
+ * projection-consent dialog) and the figure is read back off the pixels ([captureShade]). Nothing
+ * here reads a notification the person has not already summoned; the action rides a tap they made.
  *
  * OEM-fragile by nature (Honor's shade layout is its own), so every step logs and no failure is
  * silent — a recovery that cannot read the screen leaves the stub exactly where it was, in review.

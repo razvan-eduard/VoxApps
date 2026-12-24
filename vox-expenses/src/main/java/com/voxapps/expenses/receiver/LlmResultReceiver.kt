@@ -82,7 +82,7 @@ class LlmResultReceiver : BroadcastReceiver() {
         // retry, "TASK:IMAGE_NAME:RETRY_OF_EXPENSE_ID") — or, for a pending Scan capture (see
         // ExpenseScanCleanupRequestSender.sendPendingCreate), "TASK:pending:GROUP_ID:FILE_NAMES",
         // a distinct shape carrying no imageName/retryOfExpenseId at all since neither concept
-        // applies (there's no legacy receipt field to set, and nothing to retry yet).
+        // applies (its pages stay out of the receipt field, and there is nothing to retry yet).
         val taskParts = task.split(":")
         val baseTask = taskParts[0]
         val isPendingScanCreate = baseTask == LlmTasks.EXPENSE_SCAN_CLEANUP && taskParts.getOrNull(1) == "pending"
@@ -106,14 +106,15 @@ class LlmResultReceiver : BroadcastReceiver() {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         // Whatever this scan's text yielded deterministically before it was sent.
-                        // Read first, because the reply is only complete together with it: fields
-                        // covered here were suppressed in the prompt, so their absence from the
-                        // reply is by design rather than a failure to find them.
+                        // Read first, because the reply is only complete together with it: a field
+                        // covered here can have been left out of the question, so its absence from
+                        // the reply is by design rather than a failure to find it.
                         val preParse = container.scanPreParseRepository.take(requestId)
-                        // The utterance this reply is about, from whichever side still has it: the
-                        // reply itself when Commander composed the request from a cached template,
-                        // and this app's own queue when it composed the request. Read before
-                        // markFulfilled below, which deletes the row that holds it.
+                        // The text that the model was asked about, from whichever side still has
+                        // it: the reply itself when Commander filled a cached template with its
+                        // decomposition of the sentence, and this app's own queue when it composed
+                        // the request from the text of the command. Read before markFulfilled
+                        // below, which deletes the row that holds it.
                         val spokenInput = result.input?.takeIf { it.isNotBlank() }
                             ?: container.pendingLlmRequestQueue.originalInput(requestId)
                         val parsed = if (isSuccess) {
@@ -152,9 +153,9 @@ class LlmResultReceiver : BroadcastReceiver() {
                                 val spec = ExpenseVoiceFlow(context.applicationContext, container)
                                 val outcome = RecordFlow.deliver(
                                     spec = spec,
-                                    // Re-read rather than carried: what a rule settles from a
-                                    // sentence is the same on both sides of the round trip, so the
-                                    // sentence is what has to survive it, not the reading.
+                                    // Re-read rather than carried: what a rule settles from a text
+                                    // is the same on both sides of the round trip, so the text is
+                                    // what has to survive it, not the reading.
                                     reading = spokenInput?.let { spec.read(it) },
                                     level = ExpensesSettings.voiceLevelOf(
                                         container.settingsRepository.getSnapshot().voiceModelUse
@@ -163,10 +164,10 @@ class LlmResultReceiver : BroadcastReceiver() {
                                 )
                                 (outcome as? RecordFlow.Outcome.Committed)?.recordId ?: 0L
                             }
-                            // Scan-specific — a voice-created expense keeps today's behavior (an
-                            // optional save toast, no forced navigation). Commander's cleanup is
-                            // async, so this is the earliest point Expenses can actually know the
-                            // expense exists to navigate to it.
+                            // Scan-specific — a voice-created expense gets an optional save toast
+                            // and no forced navigation. Commander's cleanup is async, so this is
+                            // the earliest point Expenses can actually know the expense exists to
+                            // navigate to it.
                             if (baseTask == LlmTasks.EXPENSE_SCAN_CLEANUP && newId > 0 &&
                                 container.settingsRepository.getSnapshot().autoOpenScannedExpense
                             ) {
@@ -191,11 +192,10 @@ class LlmResultReceiver : BroadcastReceiver() {
                             }
                             launchExpensesForEdit(context.applicationContext, id)
                         } else if (isPendingScanCreate && pendingFileNames.isNotEmpty()) {
-                            // Same recovery flow as the legacy imageName case above, generalized to
-                            // N pages: LLM failed but every page is already staged as a plain
+                            // Same recovery flow as the imageName case above, for any number of
+                            // pages: LLM failed but every page is already staged as a plain
                             // attachment — create a stub so the user doesn't lose them, and link them
-                            // once the id is known (mirrors the success path's linking, just off the
-                            // failure branch instead).
+                            // once the id is known (as the flow does on success, beside its write).
                             Logger.w(TAG, "LLM failed for pending scan, entering recovery mode for ${pendingFileNames.size} page(s). Error: ${result.error}")
                             val id = createStubExpense(container, imageName = null, preParse = preParse)
                             linkPendingScanAttachments(container, id, pendingFileNames, pendingGroupId)
@@ -205,8 +205,8 @@ class LlmResultReceiver : BroadcastReceiver() {
                             }
                             launchExpensesForEdit(context.applicationContext, id)
                         } else if (baseTask == LlmTasks.EXPENSE_PARSE) {
-                            // The reply could not be used; what was spoken still lands where a
-                            // person decides — a stub whose comments carry the sentence.
+                            // The reply could not be used; the text that the model was asked about
+                            // still lands where a person decides — a stub whose comments carry it.
                             Logger.w(TAG, "Voice parse failed, queueing the utterance for review. Error: ${result.error}")
                             val spec = ExpenseVoiceFlow(context.applicationContext, container)
                             spec.queueForReview(spokenInput?.let { spec.read(it) }, null)
@@ -288,43 +288,40 @@ class LlmResultReceiver : BroadcastReceiver() {
                 // The notification's key rides along base64-encoded as the task's second segment
                 // (see PaymentNotificationListenerService) — decoded back here so the "processed"
                 // mark only lands once Commander's reply actually arrives, not at dispatch time.
-                // Marked unconditionally below regardless of outcome: a genuine reply (success or
-                // failure) means this notification is done being retried, matching how
-                // EXPENSE_PARSE/EXPENSE_SCAN_CLEANUP already only surface a failure toast rather than
-                // auto-retrying either. If Commander never replies at all (dropped broadcast, crash
-                // before it could respond), the key stays unmarked and onListenerConnected()/
+                // Only a successful reply lands it, whatever it says of the payment. After an error
+                // reply, or if Commander never replies at all (dropped broadcast, crash before it
+                // could respond), the key stays unmarked and onListenerConnected()/
                 // onNotificationRemoved()/the manual "force-check" button can genuinely retry it later.
                 val notificationKey = taskParts.getOrNull(1)?.let {
                     try { String(android.util.Base64.decode(it, android.util.Base64.NO_WRAP), Charsets.UTF_8) } catch (e: Exception) { null }
                 }
-                // Deterministic (the user starred this exact source app as a bank), not the LLM's
-                // echo of it — the prompt asks the model to repeat the bank name back
-                // character-for-character in its JSON reply, which is exactly the kind of instruction
-                // an LLM can silently drop or garble. Preferring this over parsed.bank below is what
-                // actually fixes an empty "bank" field on an otherwise-successful parse.
+                // Deterministic (the bank that the message itself names, else the source app that
+                // the user starred as one), not the LLM's echo of it — repeating a name back
+                // character-for-character is exactly the kind of instruction an LLM can silently
+                // drop or garble, so the prompt asks for no bank that is known, and the flow below
+                // takes this one ahead of any bank in the reply.
                 val knownBankName = taskParts.getOrNull(2)?.takeIf { it.isNotEmpty() }?.let {
                     try { String(android.util.Base64.decode(it, android.util.Base64.NO_WRAP), Charsets.UTF_8) } catch (e: Exception) { null }
                 }
                 // What PaymentNotificationListenerService fingerprinted this capture as — carried
                 // through so the mark this key gets below matches what a later repost's own
-                // fingerprint is compared against. Missing/unparseable only for a request already
-                // in flight when this segment was added; ProcessedNotificationKeysStore tolerates a
-                // wrong guess here the same way it tolerates any other content change.
+                // fingerprint is compared against. Where the segment is missing/unparseable the
+                // mark goes under a wrong guess, and a repost then counts as unseen, the same way
+                // it does after any other content change.
                 val contentFingerprint = taskParts.getOrNull(3)?.toIntOrNull() ?: 0
                 val rawJson = result.rawJson
                 val isParseSuccess = result.status == VoxLlmResult.STATUS_SUCCESS && rawJson != null
                 if (!isParseSuccess) Logger.w(TAG, "Notification expense parse failed: ${result.error}")
-                // A STATUS_ERROR reply (OpenAI/network/etc. failure on Commander's side — see
-                // OpenAiInterpreter.lastErrorReason for the specific cause carried in result.error)
-                // is transient, unlike a STATUS_SUCCESS reply this receiver simply doesn't recognize
-                // as a payment (parsed == null there is a *correct*, final "not a payment" outcome).
-                // Only mark this request/notification handled on a genuine reply — leaving both
-                // markers untouched on an error means the queue's own 15-minute retry cycle
-                // (PendingLlmRequestRetryWorker) naturally re-sends this exact request once the
-                // outage clears, and the notification stays eligible for the listener's normal
-                // catch-up paths too — without this, an API outage silently and permanently dropped
-                // whatever was captured during it the moment Commander's error reply arrived,
-                // regardless of whether the user ever dismissed the source notification.
+                // An error reply (an engine/network/etc. failure on Commander's side, its specific
+                // cause carried in result.error) is taken for transient, unlike a successful one
+                // that finds no payment: that one is an answer, and the flow below queues the
+                // capture for review. Only mark this request/notification handled on an answer —
+                // leaving both markers untouched on an error means the queue's own retry worker
+                // (PendingLlmRequestRetryWorker) re-sends this exact request, and the notification
+                // stays eligible for the listener's normal catch-up paths too. With the markers set
+                // on an error, an API outage would silently and permanently drop whatever is
+                // captured during it the moment Commander's error reply arrives, regardless of
+                // whether the user ever dismisses the source notification.
                 val isRetryableFailure = result.status != VoxLlmResult.STATUS_SUCCESS
 
                 val pending = goAsync()
@@ -334,9 +331,9 @@ class LlmResultReceiver : BroadcastReceiver() {
                         // Before the row is cleared, because clearing it is what tells a later reply
                         // that this capture is already answered. One request can come back twice —
                         // the queue re-sends a stored row rather than multiplying it — and only the
-                        // first reply means anything. Without this the second one reaches the insert
-                        // and is refused there by the unique uid: correct, but it reads to the user
-                        // as their payment having failed to save.
+                        // first reply means anything. Without this the second one goes through the
+                        // flow like the first, and can file or queue the same payment again: its
+                        // insert mints a new uid, so the unique index does not refuse it.
                         if (!container.pendingLlmRequestQueue.isPending(requestId)) {
                             Logger.d(TAG, "A second reply for a capture already answered — ignored")
                             return@launch
@@ -389,12 +386,13 @@ class LlmResultReceiver : BroadcastReceiver() {
             LlmTasks.EXPENSE_LINEITEMS_RESCAN -> {
                 // A photo attached to an already-saved expense after the fact — see
                 // ExpenseScanCleanupRequestSender.sendLineItemsRescan's doc comment. Nothing here is
-                // applied directly to the Expense/line-item tables — everything, items included, is
-                // staged as a proposal for ExpenseEditScreen to show as a tappable chip or banner
-                // (see :core:suggestions). An edit screen already open holds its line items as a
-                // local snapshot and never observes the database, so a direct write would land
-                // where nobody is looking; the suggestion row it does observe reaches it either
-                // way, and items become reviewable like every other field.
+                // applied directly to the Expense/line-item tables — the items and each other field
+                // that differs, all but the direction, are staged as a proposal for
+                // ExpenseEditScreen to show as a tappable chip or banner (see :core:suggestions).
+                // An edit screen already open holds its line items as a local snapshot and never
+                // observes the database, so a direct write would land where nobody is looking; the
+                // suggestion row it does observe reaches it either way, and items become reviewable
+                // like every other field.
                 val expenseId = taskParts.getOrNull(1)?.toLongOrNull()
                 val sourceGroupId = taskParts.getOrNull(2)?.takeIf { it.isNotEmpty() }
                 val rawJson = result.rawJson
@@ -420,8 +418,8 @@ class LlmResultReceiver : BroadcastReceiver() {
                     try {
                         if (requestId != null) container.pendingLlmRequestQueue.markFulfilled(requestId)
                         // The deterministic pre-parse reunites with the reply here, off the main
-                        // thread — the suggestion should carry the printed total and date even
-                        // when the model was told not to look for them.
+                        // thread — the suggestion should carry the printed total and date also
+                        // where the reply leaves them out.
                         val parsed = rawParsed?.withPreParse(container.scanPreParseRepository.take(requestId))
                         val existing = expenseId?.let { container.expensesRepository.getExpenseById(it) }
                         if (existing == null) {
@@ -461,8 +459,8 @@ class LlmResultReceiver : BroadcastReceiver() {
             else -> {
                 Logger.d(TAG, "Ignoring unknown LLM task: ${result.task}")
                 // Still a definitive reply even though this task type isn't recognized — clear its
-                // queue row so it isn't retried forever for no reason (retrying can't change whether
-                // this receiver understands the task).
+                // queue row so it isn't retried for no reason (retrying can't change whether this
+                // receiver understands the task).
                 if (requestId != null) {
                     val pending = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {
@@ -477,10 +475,10 @@ class LlmResultReceiver : BroadcastReceiver() {
         }
     }
 
-    /** Returns the id of the newly-inserted row (or [NEAR_DUPLICATE_MERGED_RESULT]/a negative
-     *  failure sentinel — see [com.voxapps.expenses.data.ExpensesRepository.addExpense]'s doc
-     *  comment) so callers can decide whether to navigate to it (see the scan-specific auto-open
-     *  branch where this is called). */
+    /** Returns the id of the newly-inserted row, or a value that is not positive where none was
+     *  inserted: one of [RECOGNIZED_NOT_INSERTED], such as [NEAR_DUPLICATE_MERGED_RESULT], or any
+     *  other after a failure. Callers can decide by it whether to navigate to the record: the flows
+     *  that call this hand it on, and the scan-specific auto-open branch above goes by it. */
     internal suspend fun createExpenseFromParsed(
         appContext: Context,
         container: ExpensesContainer,
@@ -495,8 +493,8 @@ class LlmResultReceiver : BroadcastReceiver() {
          * it, which is every spoken one.
          */
         sourceText: String? = null,
-        /** The sentence the capture came from, kept on the record so a misheard figure can be
-         *  checked against what was said. Only the voice flow passes it. */
+        /** The text that the model was asked about, kept on the record so a misheard figure can be
+         *  checked against what the model was given. Only the voice flow passes it. */
         comments: String? = null,
         /** Where each field came from, from whoever assembled [parsed] — see [ExpenseOrigins]. */
         origins: Map<com.voxapps.recordflow.FieldOrigin, Set<String>> = emptyMap(),
@@ -506,7 +504,7 @@ class LlmResultReceiver : BroadcastReceiver() {
         /** The counterparty a slip resolved to a [com.voxapps.expenses.data.Recipient] row — its
          *  presence makes the record a transaction. Only the scan flow ever passes it. */
         knownRecipientId: Long? = null,
-        /** The capture was a scan even though no [imageName] rides the legacy receipt field — the
+        /** The capture was a scan even though no [imageName] rides the receipt field — the
          *  pending-create paths link their pages as ordinary attachment rows instead (see
          *  [linkPendingScanAttachments]), and without this the record would be stamped
          *  [ExpenseSource.VOICE] and read the wrong auto-create-accounts setting. */
@@ -524,9 +522,9 @@ class LlmResultReceiver : BroadcastReceiver() {
                 grossAmount = it.grossAmount
             )
         }
-        // "location" comes from the LLM only for a scan (a receipt's printed address, if any) — for
-        // voice, parsed.location is always null since that prompt never asks for it, so this falls
-        // straight through to the GPS-derived city for both tasks uniformly. Deterministic
+        // "location" comes from the LLM only for a scan (a receipt's printed address, if any) — the
+        // voice and the notification prompt never ask for one, so for those captures this falls
+        // straight through to the GPS-derived city. Deterministic
         // (LLM-read) beats guessed (GPS-derived) whenever both are available, same priority as the
         // notification-capture flow's bank-name handling. The settings toggle governs *every* form
         // of location fill, not just the GPS fallback — turning it off means a receipt's own printed
@@ -565,13 +563,14 @@ class LlmResultReceiver : BroadcastReceiver() {
             correctionsEnabled = settings.fieldCorrectionMemoryEnabled,
             correctionsThreshold = settings.fieldCorrectionThreshold,
             correctionsApplyMode = settings.fieldCorrectionApplyMode,
-            // This one helper handles both voice and scan tasks — a scan announces itself either by
-            // its legacy receipt photo (imageName) or explicitly (treatAsScan); voice sets neither.
+            // This one helper handles voice, scan and notification captures — a scan announces
+            // itself either by its receipt photo (imageName) or explicitly (treatAsScan); the other
+            // two set neither, so both are stamped as voice.
             source = if (imageName != null || treatAsScan) ExpenseSource.SCAN else ExpenseSource.VOICE,
             previousBalanceAmount = preParse?.previousBalance,
             invoiceOwnAmount = preParse?.invoiceOwnTotal,
-            // Resolved before the record is written so the two arrive together. The bank comes from
-            // the vocabulary reading of the same text; the account reader never sees a vocabulary.
+            // Resolved before the record is written so the two arrive together. The bank is the one
+            // the record names; the account reader never sees a vocabulary.
             recipientId = knownRecipientId,
             bankAccountId = knownAccountId ?: container.expensesRepository.resolveBankAccount(
                 text = sourceText,
@@ -631,11 +630,11 @@ class LlmResultReceiver : BroadcastReceiver() {
                 Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
             }
         } else if (newExpenseId in RECOGNIZED_NOT_INSERTED) {
-            // Every one of these means the record is already there — answered twice, refused as a
-            // duplicate, or folded into the one it duplicated. None of them is a failure to save,
-            // and saying so while the expense sits in the list is worse than saying nothing: it
-            // reads as data lost, and the "try again" it offers would be refused for the same
-            // reason it was refused the first time.
+            // Each of these is taken for a record that is already there — refused as a duplicate,
+            // folded into the one it duplicated, or turned away by a constraint of the table. None
+            // of them is reported as a failure to save: saying so while the expense sits in the
+            // list is worse than saying nothing, since it reads as data lost, and the "try again"
+            // it offers would be refused for the same reason it was refused the first time.
             Logger.d(TAG, "Nothing inserted, and nothing wrong: $newExpenseId")
         } else if (newExpenseId <= 0) {
             Logger.e(TAG, "Failed to save parsed expense to database. ID: $newExpenseId")
@@ -708,18 +707,18 @@ class LlmResultReceiver : BroadcastReceiver() {
 
     /**
      * Overlays what regex established onto what the model returned. The total is authoritative
-     * here — it was read from the document's own printed digits and the model was told not to
-     * produce it — while date and time only fill gaps, since a reply that still carries them was
-     * asked for them and had the whole document to weigh.
+     * here — it was read from the document's own printed digits — while date and time only fill
+     * gaps, since a reply that carries them had the whole document to weigh.
+     *
+     * Also used by [com.voxapps.expenses.domain.llm.ExpenseScanFlow], which parses the same reply
+     * on the flow's behalf — one reunion rule, not two.
      */
-    /** Also used by [com.voxapps.expenses.domain.llm.ExpenseScanFlow], which parses the same reply
-     *  on the flow's behalf — one reunion rule, not two. */
     internal fun ExpenseParseResultParser.Parsed.withPreParse(
         preParse: ScanPreParse?
     ): ExpenseParseResultParser.Parsed {
         if (preParse == null) return this
         // Deterministically-read items (validated against the printed total at pre-parse time)
-        // replace whatever the model returned — it was told to return none.
+        // replace whatever the model returned.
         val preItems = com.voxapps.docread.TableItemsPreParse.fromJson(preParse.itemsJson)
             ?.map { ExpenseParseResultParser.ParsedItem(name = it.name, quantity = it.quantity, unitPrice = it.unitPrice) }
         return copy(
@@ -731,18 +730,17 @@ class LlmResultReceiver : BroadcastReceiver() {
     }
 
     /**
-     * The same standard for items whoever produced them: a list the document's own arithmetic
-     * disproves is dropped rather than saved.
+     * The same standard for a scan's items whoever produced them: a list the document's own
+     * arithmetic disproves is dropped rather than saved. A rescan's items do not come through here,
+     * since they are offered for review and not saved.
      *
      * The deterministic reader already refuses to emit rows it cannot prove. A model reading the
-     * same mangled text has no such discipline — handed OCR debris it will faithfully report items
-     * named "a", "b", "c" — and those were being written into records anyway, where a person has to
-     * notice they are wrong before they can fix them. An empty item list is the better record.
+     * same mangled text has no such discipline — handed OCR debris it can faithfully report the
+     * debris as items — and once in a record, a person has to notice such rows are wrong before
+     * they can fix them. An empty item list is the better record.
      *
-     * Unprovable is not disproved, and only the second loses its items: when the document printed no
-     * figure this can be checked against, the model's reading stands, because there is nothing to
-     * contradict it. That keeps ordinary receipts — where the total is often the only number the app
-     * can read — working exactly as they do today.
+     * The figure a list has to sum to is the invoice's own charges where the page gave them, else
+     * the total: the page's where it was read, the model's own where it was not.
      */
     internal fun ExpenseParseResultParser.Parsed.withoutDisprovedItems(
         preParse: ScanPreParse?
@@ -790,11 +788,10 @@ class LlmResultReceiver : BroadcastReceiver() {
         )
     }
 
-    /** Links a pending Scan capture's already-staged pages (see [com.voxapps.expenses.receiver.OcrResultReceiver]'s
-     *  pending-scan branches) as ordinary AttachmentEntity rows against [expenseId] now that its id is
-     *  known — win or lose (see both call sites above): a failed parse still gets its photo(s) linked
-     *  to the resulting stub, matching the legacy imageName-based recovery flow's own "never lose the
-     *  photo" behavior, just generalized from one field to N ordinary attachments. */
+    /** Links a pending Scan capture's already-staged files (its pages, and the original of a picked
+     *  file) as ordinary AttachmentEntity rows against [expenseId] now that its id is known — win
+     *  or lose: [com.voxapps.expenses.domain.llm.ExpenseScanFlow] calls it for a record it inserts,
+     *  and the recovery branch above for the stub that a failed parse leaves. */
     internal suspend fun linkPendingScanAttachments(
         container: ExpensesContainer,
         expenseId: Long,
@@ -816,11 +813,13 @@ class LlmResultReceiver : BroadcastReceiver() {
         }
     }
 
-    /** Diffs [parsed] against [existing]'s current field values, returning the fields worth offering
-     *  with only the fields that genuinely differ (or fill a current blank) set — never null,
-     *  never-blank, never-unchanged fields stay null so ExpenseEditScreen only renders a chip where
-     *  there's an actual difference to offer. Returns null (nothing to persist) if every field
-     *  already matches. Category is compared by name (the record's current category, if any) since
+    /** Diffs [parsed] against [existing]'s current field values, returning the fields worth
+     *  offering by key: those that differ (or fill a current blank), so ExpenseEditScreen only
+     *  renders a chip where there's a difference to offer. Two are exceptions. The items are
+     *  offered whenever [parsed] has any. A date without a time, or a time without a date, is
+     *  completed from the current moment, so it is offered also where the half that was read agrees
+     *  with the record. Returns an empty map (nothing to persist) if there is nothing to offer.
+     *  Category is compared by name (the record's current category, if any) since
      *  [ExpenseParseResultParser.Parsed.category] is a raw name, not an id. */
     private fun buildFieldSuggestion(
         parsed: ExpenseParseResultParser.Parsed,
@@ -848,8 +847,8 @@ class LlmResultReceiver : BroadcastReceiver() {
         // fields above) — the full parsed list, offered as one apply-all-or-nothing suggestion.
         val itemsJson = PendingLineItemsJson.encode(parsed.items)
 
-        // Only what actually differs, keyed by field. An empty map is a rescan that found nothing
-        // new — the caller says so rather than storing a row nobody would be shown.
+        // Only what actually differs, and the items, keyed by field. An empty map is a rescan that
+        // found nothing new — the caller says so rather than storing a row nobody would be shown.
         return mapOf(
             ExpenseSuggestionTarget.KEY_TITLE to title,
             ExpenseSuggestionTarget.KEY_VENDOR to vendor,
@@ -907,7 +906,8 @@ class LlmResultReceiver : BroadcastReceiver() {
      *  [com.voxapps.expenses.data.ExpensesRepository.ruleBasedCandidateClusters]); pure [MODE_AI] has no
      *  local component and recalls via a fixed amount/currency/direction match instead (see
      *  [com.voxapps.expenses.data.ExpensesRepository.duplicateCandidateClusters]), never consulting the
-     *  rules at all. Never auto-applies — any result lands in the normal review list. */
+     *  rules at all. The result lands in the normal review list, or is applied at once where
+     *  [ExpensesSettings.autoAcceptDuplicateMerges] is on. */
     private fun maybeRequestScopedDuplicateCheck(
         context: Context,
         container: ExpensesContainer,
@@ -933,8 +933,9 @@ class LlmResultReceiver : BroadcastReceiver() {
 
     /** Local-rule-engine counterpart of [maybeRequestScopedDuplicateCheck] for
      *  [ExpensesSettings.automaticProtectionReviewOnly] mode — see
-     *  [com.voxapps.expenses.state.ExpensesStateManager]'s identical helper for why this runs
-     *  *after* a normal insert rather than checking-then-skipping the insert. */
+     *  [com.voxapps.expenses.state.ExpensesStateManager.addExpense], which does the same for a
+     *  manual entry, for why this runs *after* a normal insert rather than checking-then-skipping
+     *  the insert. */
     private suspend fun stageLocalReviewIfNeeded(
         container: ExpensesContainer,
         settings: com.voxapps.expenses.data.preferences.ExpensesSettings,
@@ -947,12 +948,10 @@ class LlmResultReceiver : BroadcastReceiver() {
     }
 
     /** The AI's proposed groups are never trusted blindly — a hallucinated group (claiming two
-     *  expenses are duplicates when they share nothing in common) is dropped here before it ever
-     *  reaches the review list, by re-checking each duplicate id against the same hard fields
-     *  [com.voxapps.expenses.data.ExpenseNearDuplicateDetector] requires. A genuine duplicate
-     *  trivially survives this (it shares an amount+currency with [DuplicateGroup.keepId] by
-     *  definition); a fabricated one doesn't. A group left with no surviving duplicates is dropped
-     *  entirely rather than staged empty. */
+     *  expenses are duplicates when they share nothing in common) is dropped here before it is
+     *  applied or reaches the review list, by re-checking each duplicate id against the amount, the
+     *  currency and the direction of [DuplicateGroup.keepId]. A group left with no surviving
+     *  duplicates is dropped entirely rather than staged empty. */
     private fun validateDuplicateGroups(groups: List<DuplicateGroup>, expenses: List<Expense>): List<DuplicateGroup> {
         val byId = expenses.associateBy { it.id }
         return groups.mapNotNull { group ->

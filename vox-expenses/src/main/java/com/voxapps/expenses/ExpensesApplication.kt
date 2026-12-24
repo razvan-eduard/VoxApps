@@ -44,9 +44,10 @@ class ExpensesApplication : Application(), VoxLlmQueueHost {
         super.onCreate()
         container = ExpensesContainer(this)
 
-        // Re-assert both WorkManager schedules on every process start (idempotent via
-        // ExistingPeriodicWorkPolicy.UPDATE) so a setting change made while the process was dead is
-        // still honored (mirrors vox-notes' NotesApplication).
+        // Re-assert the WorkManager schedules on every process start. For the category merge and
+        // the expense dedup, idempotent via ExistingPeriodicWorkPolicy.UPDATE, this is also what
+        // makes a restored interval take effect: the restore writes it to the settings, and nothing
+        // else reschedules for it.
         val settingsSnapshot = container.settingsRepository.getSnapshot()
         CategoryAutoMergeScheduler.reschedule(this, settingsSnapshot.scheduledMergeInterval)
         ExpenseDeduplicationScheduler.reschedule(this, settingsSnapshot.scheduledExpenseDedupInterval)
@@ -91,10 +92,11 @@ class ExpensesApplication : Application(), VoxLlmQueueHost {
 
         // Push a corrected schema to Commander's cache the instant our own category list changes —
         // dropping the first (initial-load) emission so this only fires on real mutations, whichever
-        // call site caused them (manual edit, voice auto-create, import). See the collapsed
-        // voice-command plan's section 5: a precise, verified-event push, not a poll or timer, and the
-        // one deliberate exception to manual-only cache invalidation, since only Expenses itself can
-        // know *for certain*, at the exact moment of a write, that Commander's cache is now wrong.
+        // call site caused them (manual edit, voice auto-create, import). The voice prompt in that
+        // schema names the categories, and only Expenses itself can know *for certain*, at the
+        // exact moment of a write, that Commander's cache is now wrong: hence a precise,
+        // verified-event push, not a poll or timer. The default currency and the language, which
+        // the prompt names too, are not watched.
         container.expensesRepository.categories
             .drop(1)
             .map { it.map { c -> c.name } }

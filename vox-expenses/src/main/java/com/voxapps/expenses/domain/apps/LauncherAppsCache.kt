@@ -34,11 +34,10 @@ object LauncherAppsCache {
     fun scan(context: Context) {
         _scanStatus.value = ScanStatus.SCANNING
         val pm = context.packageManager
-        // getInstalledApplications, not queryIntentActivities(MAIN+LAUNCHER): confirmed on-device
-        // that this OEM's package-visibility layer filters intent-resolution queries more
-        // aggressively than raw package enumeration for some apps (banking apps specifically —
-        // Revolut/ING never appeared via queryIntentActivities despite QUERY_ALL_PACKAGES being
-        // granted). Mirrors vox-commander's AppRegistry.init(), which has always worked correctly.
+        // getInstalledApplications, not queryIntentActivities(MAIN+LAUNCHER): some OEMs have a
+        // package-visibility layer that filters intent-resolution queries more aggressively than
+        // raw package enumeration, and it can hide banking apps from them although
+        // QUERY_ALL_PACKAGES is granted. Mirrors vox-commander's AppRegistry.init().
         apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
             .map {
                 AppPickerEntry(

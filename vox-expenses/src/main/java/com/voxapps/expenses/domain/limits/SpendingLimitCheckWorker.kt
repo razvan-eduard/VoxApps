@@ -11,10 +11,10 @@ import kotlinx.coroutines.flow.first
  * a no-op pass over an empty list is cheap, and this avoids needing a separate "is the feature
  * enabled" setting just to turn the schedule on/off. For each configured limit, sums matching expenses
  * within the current period window (converted to the home currency via
- * [com.voxapps.expenses.data.ExchangeRateRepository] — the same cached-rate infrastructure Stage 5's
- * reports use) and posts a plain local Android notification (via [SpendingLimitNotifier]) the first
- * time it's found exceeded in a given period — never a Vox-contract broadcast, this is purely a
- * device-local alert with no cross-app meaning.
+ * [com.voxapps.expenses.data.ExchangeRateRepository], on the cached rates that the reports use too)
+ * and posts a plain local Android notification (via [SpendingLimitNotifier]) the first time it's
+ * found exceeded in a given period — never a Vox-contract broadcast, this is purely a device-local
+ * alert with no cross-app meaning.
  */
 class SpendingLimitCheckWorker(
     context: Context,
