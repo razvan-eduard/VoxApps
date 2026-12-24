@@ -13,14 +13,15 @@ import kotlinx.coroutines.flow.map
 import java.util.UUID
 
 /**
- * Single write point over to-do lists/items (mirrors [CalendarRepository]'s own role for
- * `calendar_entries`). A to-do item IS a [CalendarEntry] row with [CalendarEntry.listId] set — there
- * is no separate `todo_items` table (retired in DB migration 9->10, see [ToDoItem]'s doc comment) and
- * no shadow-entry sync glue: creating/updating an item just creates/updates its own row directly.
- * Reminder-affecting writes are delegated to [calendarRepository] (via [CalendarRepository
- * .updateEntry]) so scheduling logic stays in exactly one place; plain metadata writes (text, color,
- * importance, comments, position, done) go straight through [entryDao] since they never touch
- * reminders and must NOT risk wiping them (see [setItemDueDate]'s doc comment).
+ * Reads and writes to-do lists and their items (mirrors [CalendarRepository]'s role for calendar
+ * entries). A to-do item IS a [CalendarEntry] row with [CalendarEntry.listId] set (see [ToDoItem]'s
+ * doc comment), so creating/updating an item just creates/updates its own row directly, and a backup
+ * restore, a device sync and a bulk action on the calendar grid write the same rows through
+ * [CalendarRepository]. Reminder-affecting writes are delegated to [calendarRepository] (via
+ * [CalendarRepository.updateEntry] and [CalendarRepository.deleteEntry]) so scheduling logic stays in
+ * exactly one place; plain metadata writes (text, color, importance, comments, location, position,
+ * done) go straight through [entryDao] since they never touch reminders and must NOT risk wiping them
+ * (see [setItemDueDate]'s doc comment).
  */
 class ToDoRepository(
     private val listDao: ToDoListDao,
@@ -89,7 +90,7 @@ class ToDoRepository(
      * mask contains [today]'s weekday and that hasn't reset today yet, clear every undated item's
      * done flag. Idempotent per local day via [ToDoList.routineLastResetDay], so the midnight worker
      * and the on-resume catch-up can both call it freely — whichever runs first does the work.
-     * Returns true when at least one list was reset (callers refresh widgets on that).
+     * Returns true when at least one list was reset.
      */
     suspend fun resetRoutinesForToday(today: java.time.LocalDate = java.time.LocalDate.now()): Boolean {
         val epochDay = today.toEpochDay()
@@ -115,10 +116,12 @@ class ToDoRepository(
     }
 
     /** [atPosition] inserts before the existing item currently at that index (0 = start, size = end);
-     *  `null` appends at the end — computed from the highest existing [ToDoItem.position] rather than
-     *  `existing.size`, since a gap left by an interrupted/older delete path shouldn't let a new item
-     *  land before the current last item just because the count is lower than the max position in use.
-     *  Every other item at or after the insertion point shifts down one. */
+     *  `null` appends at the end. Every other item at or after the insertion point shifts down one.
+     *  The index is taken as a [ToDoItem.position] value, so it is exact only while the positions
+     *  have no gap: a delete that does not go through [deleteItem], such as a bulk delete on the
+     *  calendar grid or a sync tombstone, leaves one. The append is therefore computed from the
+     *  highest position in use rather than `existing.size`, which would let the new item land before
+     *  the current last one. */
     suspend fun addItem(listId: Long, text: String, atPosition: Int? = null): Long {
         val now = System.currentTimeMillis()
         val list = listDao.getById(listId) ?: error("No such to-do list: $listId")
@@ -179,10 +182,6 @@ class ToDoRepository(
         entryDao.update(entry.copy(comments = comments?.trim()?.takeIf { it.isNotEmpty() }, updatedAt = System.currentTimeMillis()))
     }
 
-    /** Renormalizes the remaining items' [ToDoItem.position] to a contiguous 0-based sequence after
-     *  the delete — otherwise a gap is left where [item] used to sit, which throws off any later
-     *  [addItem] append (its "end" is the highest position in use, not the item count) and any code
-     *  that assumes positions and list size stay in lockstep. */
     /**
      * Drops a row that was created for an editor and never named.
      *
@@ -201,6 +200,9 @@ class ToDoRepository(
 
     private val ownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Renormalizes the remaining items' [ToDoItem.position] to a contiguous 0-based sequence after
+     *  the delete — otherwise a gap is left in [item]'s place, which throws off a later [addItem] at a
+     *  given index and any code that assumes positions and list size stay in lockstep. */
     suspend fun deleteItem(item: ToDoItem) {
         val entry = entryDao.getById(item.id) ?: return
         calendarRepository.deleteEntry(entry)
@@ -279,9 +281,9 @@ class ToDoRepository(
     }
 }
 
-/** Public so callers outside [ToDoRepository] (e.g. [com.voxapps.calendarapp.ui.CalendarRoot], routing
- *  a tapped calendar-grid entry to the to-do edit UI when it's to-do-flavored) can map a raw
- *  [CalendarEntry] to the view-model the to-do UI expects, without duplicating the mapping. */
+/** Public so callers outside [ToDoRepository] (e.g. `CalendarScreen`, drawing a to-do-flavored grid
+ *  row with the to-do list's own chip) can map a raw [CalendarEntry] to the view-model the to-do UI
+ *  expects, without duplicating the mapping. */
 fun CalendarEntry.toToDoItem(): ToDoItem = ToDoItem(
     id = id,
     listId = listId ?: error("CalendarEntry $id has no listId — not a to-do item"),

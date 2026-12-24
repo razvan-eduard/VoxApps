@@ -24,10 +24,13 @@ import kotlinx.coroutines.withContext
  * declines everything else, which is right for a page and useless for a sentence.
  *
  * So the full rung's question is the whole of it, written as a template because Commander is what
- * hears the words, and the committed entry keeps the sentence as its description. The offline rung
- * asks nothing and settles nothing: the sentence lands as a dateless to-do in the review list —
- * [queueForReview] — because an entry filed on a guessed day is worse than one visibly waiting to
- * be filed. A reply that cannot be used lands in the same place.
+ * hears the words, and the committed entry keeps the text that the model was asked about as its
+ * description: the text of the command when this app composed the request, and Commander's
+ * decomposition of the sentence, label lines and all, when Commander filled the template that it has
+ * cached (see [com.voxapps.ipc.VoxLlmResult.input]). The offline rung asks nothing and settles
+ * nothing: the text of the command lands as a dateless to-do in the review list — [queueForReview] —
+ * because an entry filed on a guessed day is worse than one visibly waiting to be filed. After a
+ * reply that cannot be used the text that the model was asked about lands in the same place.
  */
 class CalendarVoiceFlow(
     private val context: Context,
@@ -76,10 +79,12 @@ class CalendarVoiceFlow(
     }
 
     /**
-     * The words, kept where a person will file them: a dateless to-do in a dedicated review list,
-     * created on first use. The list is found by its localized title, so changing the app language
-     * starts a fresh list under the new name — the old one keeps its items. Reached from the
-     * offline rung at dispatch and from a reply that could not be read.
+     * The text of the reading, kept where a person will file it: a dateless to-do in a dedicated
+     * review list, created on first use. The list is found by its localized title, so changing the
+     * app language starts a fresh list under the new name — the old one keeps its items. Reached
+     * from the offline rung at dispatch, with the text of the command, and from a reply that cannot
+     * be used, or that lands at a rung that accepts nothing back, with the text that the model was
+     * asked about.
      */
     override suspend fun queueForReview(
         reading: DeterministicReading<String>?,

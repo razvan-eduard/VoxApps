@@ -6,11 +6,11 @@ import androidx.room.PrimaryKey
 
 /**
  * A single reminder attached to a [CalendarEntry]. [entryId] is a plain, non-FK column — same
- * convention as [CalendarEntry.layerId] (SQLite can't ALTER TABLE to add an FK) — cascade cleanup
- * on entry delete is done manually in CalendarRepository, mirroring how attachments are cleaned up.
+ * convention as [CalendarEntry.layerId] — cascade cleanup on entry delete is done manually in
+ * CalendarRepository, mirroring how attachments are cleaned up.
  *
- * v1 only supports non-recurring entries; [entryId] always points at a standalone entry, never a
- * specific occurrence of a recurring one.
+ * [entryId] always points at the entry as a whole, never a specific occurrence of a recurring one:
+ * `ReminderScheduler` looks the occurrence up when it sets the alarm.
  */
 @Entity(tableName = "reminders", indices = [Index("entryId")])
 data class CalendarReminder(

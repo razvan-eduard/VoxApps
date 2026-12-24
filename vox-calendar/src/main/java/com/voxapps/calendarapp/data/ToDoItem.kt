@@ -1,13 +1,12 @@
 package com.voxapps.calendarapp.data
 
 /**
- * One checkable step within a [ToDoList] (e.g. "cumpara paine") — a plain view-model, NOT a Room
- * entity: it's a projection of a [CalendarEntry] row with [CalendarEntry.listId] set, mapped by
- * [ToDoRepository]. There is no separate `todo_items` table (retired in DB migration 9->10) — a
- * to-do item and its due-date/reminder are the SAME row, not a checklist row kept in sync with a
- * "shadow" calendar entry. [id] is the underlying [CalendarEntry.id]. [colorArgb] is the item's own
- * per-item chip color, independent of the parent list's color, assigned from the shared
- * `VoxColorPalette` on creation.
+ * One checkable step within a [ToDoList] — a plain view-model, NOT a Room entity: it's a projection
+ * of a [CalendarEntry] row with [CalendarEntry.listId] set, mapped by [toToDoItem]. A to-do item has
+ * no table of its own: its due date is that row's [CalendarEntry.startMillis], and its reminders
+ * hang off that row like any other entry's. [id] is the underlying [CalendarEntry.id]. [colorArgb]
+ * is the item's own per-item chip color, independent of the parent list's color, assigned from the
+ * shared `VoxColorPalette` on creation.
  */
 data class ToDoItem(
     val id: Long,

@@ -23,7 +23,7 @@ object GsonKeepRules {
      * Deliberately not trying to recognise *which* call is a Gson call: the shapes vary
      * (`fromJson`, a `RemoteSchema` constructor argument, a round-trip helper), and a pattern that
      * misses one is worse than useless — it reports a clean bill of health for a module it never
-     * looked at properly, which is what a narrower version of this did.
+     * looked at properly.
      *
      * The filter is applied afterwards, on what the type *is* rather than where it appears.
      */

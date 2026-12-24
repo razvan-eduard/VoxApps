@@ -8,9 +8,10 @@ import java.time.LocalDate
  * output shape (so the reply still parses with [CalendarEventParseResultParser]), but the framing is
  * for a noisy scanned document — a flyer, printed invitation, appointment card, ticket — rather than
  * a clean spoken sentence (same "OCR noise" framing vox-notes'/vox-expenses' scan-cleanup builders
- * use for their own OCR text). A document with no date reference anywhere must omit "startDate",
- * which [CalendarEventParseResultParser] then discards the whole record for — this is the enforcement
- * point for "a calendar entry needs at least a date reference, direct or indirect," same as voice.
+ * use for their own OCR text). A document with no date reference anywhere must omit "startDate" and
+ * come back as a "TODO": [CalendarEventParseResultParser] takes a to-do without a date and discards
+ * an EVENT/TASK record without one — this is the enforcement point for "a calendar entry needs at
+ * least a date reference, direct or indirect," same as voice.
  */
 object CalendarScanCleanupPromptBuilder {
     fun build(

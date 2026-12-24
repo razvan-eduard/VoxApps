@@ -4,9 +4,9 @@ import androidx.room.TypeConverter
 import com.voxapps.design.toEnumOr
 
 /**
- * Room can't natively persist enums — stores each by its [Enum.name]. Reads fall back to each
- * field's declared default: a name this build doesn't know (a database written by a newer build)
- * must degrade to a plain entry, not fail the query it appears in.
+ * Stores each enum by its [Enum.name]. Reads fall back to the plain value of each: a name this build
+ * doesn't know (a database written by a newer build) must degrade to a plain entry, not fail the
+ * query it appears in.
  */
 class CalendarConverters {
     @TypeConverter

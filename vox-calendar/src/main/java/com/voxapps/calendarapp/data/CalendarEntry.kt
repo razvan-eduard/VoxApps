@@ -12,30 +12,30 @@ enum class RecurrenceFrequency { NONE, DAILY, WEEKLY, MONTHLY, YEARLY }
 
 /**
  * A single Event, Task, or to-do checklist item — the one record type this app models (see
- * [CalendarEntryType]). [title] is the only mandatory field. [layerId] is a plain non-FK column (same
- * "SQLite can't ALTER TABLE to add an FK" convention `Note.categoryId`/`Expense.categoryId` document),
- * but unlike those it is non-nullable: every entry belongs to exactly one layer, and deleting a layer
- * reassigns its entries to the default layer at the [CalendarRepository] level rather than orphaning
- * them. [uid] is a stable UUID used as the ICS `UID` so export/import round-trips identify the same
- * entry. [endMillis] is null for a Task with no explicit end; an all-day Event still sets both
- * [startMillis]/[endMillis], snapped to day boundaries. [startMillis] itself is nullable only because
- * a to-do checklist item ([listId] != null) frequently has no due date at all — a plain Event/Task
- * always has one. [completed] only has meaning for [CalendarEntryType.TASK] and to-do items.
- * [recurrenceInterval] is the step count between occurrences (e.g. 2 + WEEKLY = every 2 weeks); 1 is
- * the original every-single-period behavior and is the default for rows created before this field
- * existed. [recurrenceDaysMask] (see [WeekdayMask]) narrows a WEEKLY recurrence to an explicit set
- * of weekdays (e.g. Mon–Fri); 0 keeps the original single-weekday-of-the-start-date behavior and is
- * ignored for every other frequency.
+ * [CalendarEntryType]). [title] is the only field the editor insists on. [layerId] is a plain non-FK
+ * column like `Note.categoryId`/`Expense.categoryId`, but unlike those it is non-nullable: every
+ * entry belongs to exactly one layer, and deleting a layer either moves its entries to the Main
+ * calendar or deletes them with it (see [CalendarRepository.deleteLayer]) rather than orphaning them.
+ * [uid] is the entry's identity outside this table: the ICS `UID`, and what a device sync, a
+ * subscription sync and a backup restore match rows by. An entry created here gets a random UUID, an
+ * imported one keeps the UID of its file. [endMillis] is null where no end is set. An all-day entry
+ * has its [startMillis], and its [endMillis] if it has one, at the start of a day. [startMillis]
+ * itself is nullable only because a to-do checklist item ([listId] != null) frequently has no due
+ * date at all — a plain Event/Task gets one from the editor, from a parsed reply and from an ICS
+ * file. [completed] only has meaning for [CalendarEntryType.TASK] and to-do items.
+ * [recurrenceInterval] is the step count between occurrences (e.g. 2 + WEEKLY = every 2 weeks); 1,
+ * the default, is every single period. [recurrenceDaysMask] (see [WeekdayMask]) narrows a WEEKLY
+ * recurrence to an explicit set of weekdays (e.g. Mon–Fri); 0 leaves it on the weekday of the start
+ * date, and every other frequency ignores the mask.
  *
- * [listId]/[position]/[isImportant]/[comments]/[colorArgb] are the to-do-specific fields (null/default
- * for a plain Event/Task): a row with [listId] != null is a checklist item belonging to that
- * `todo_lists` row — [position] orders it within the list, [colorArgb] is its own per-item chip color
- * (independent of the layer's color, unlike a plain entry), [comments] is a free-text note. Except for
- * [colorArgb] (a to-do-only visual), these fields are exposed generally — [isImportant] in particular
- * is just as meaningful on an ordinary Event/Task as on a to-do item.
+ * [listId]/[position]/[comments]/[colorArgb] are the to-do-specific fields (null/default for a plain
+ * Event/Task): a row with [listId] != null is a checklist item belonging to that `todo_lists` row —
+ * [position] orders it within the list, [colorArgb] is its own per-item chip color (a plain entry
+ * shows its layer's color), [comments] is a free-text note. [isImportant] is not one of them: the
+ * editor sets it on an ordinary Event/Task too.
  *
  * [individualReminderOffsetsMinutes] (see [ReminderOffsetsCodec]) is this entry's own reminder choice,
- * kept durably even while its calendar's [CalendarLayer.reminderOffsetsMinutes] is overriding what's
+ * stored even while its calendar's [CalendarLayer.reminderOffsetsMinutes] is overriding what's
  * actually scheduled — see [CalendarRepository.effectiveOffsetsFor]. Never read directly for
  * scheduling; only the effective (calendar-overrides-item) result ever reaches [CalendarReminder].
  */
@@ -67,10 +67,12 @@ data class CalendarEntry(
     /**
      * Which paired device this record arrived from, or null for one made here.
      *
-     * Stamped exactly once, when a peer-to-peer sync merge INSERTS the row, and never rewritten —
-     * an update from the peer changes what the record says, not where it came from, and the stamp
-     * itself never travels on the sync wire. [originDeviceName] is the peer's self-declared display
-     * name at stamp time, denormalized so lists and filters need no registry lookup.
+     * Stamped when a peer-to-peer sync merge INSERTS the row. A later merge never rewrites it — an
+     * update from the peer changes what the record says, not where it came from — and the stamp
+     * itself never travels on the sync wire. A backup carries it, and a restore writes it back.
+     * [originDeviceName] is the peer's self-declared display name at stamp time, a copy that needs no
+     * lookup in the registry of paired devices, which Vox Hub holds. No list or filter of this app
+     * reads the stamp.
      */
     val originDeviceId: String? = null,
     val originDeviceName: String? = null,

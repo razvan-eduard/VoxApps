@@ -11,8 +11,9 @@ import java.util.UUID
 import com.voxapps.design.color.VoxColorPalette
 
 /**
- * Single write point over the Room DAOs (mirrors vox-expenses' ExpensesRepository). CalendarStateManager
- * observes [entriesWithTags]/[layers] and calls the suspend writers.
+ * The write path for calendar entries, their tags and reminders, and the layers (mirrors
+ * vox-expenses' ExpensesRepository). CalendarStateManager observes [entriesWithTags]/[layers] and
+ * calls the suspend writers. [ToDoRepository] inserts to-do items and writes their plain fields itself.
  */
 class CalendarRepository(
     private val entryDao: CalendarEntryDao,
@@ -22,9 +23,9 @@ class CalendarRepository(
     private val reminderDao: CalendarReminderDao,
     private val toDoListDao: ToDoListDao,
     private val appContext: Context,
-    /** The non-database side effects of writing (alarms, attachment files). Defaulted so
-     *  production wiring is unchanged; tests substitute a fake instead of shaping fixtures to
-     *  dodge AlarmManager. See [CalendarPlatformEffects]. */
+    /** The non-database side effects of writing (alarms, attachment files). The default is the real
+     *  implementation; tests substitute a fake instead of shaping fixtures to dodge AlarmManager.
+     *  See [CalendarPlatformEffects]. */
     private val effects: CalendarPlatformEffects = AndroidCalendarPlatformEffects(appContext)
 ) {
     // All three are deduped structurally because Room re-runs an observed query on *any* write to
@@ -39,7 +40,8 @@ class CalendarRepository(
     val layers: Flow<List<CalendarLayer>> = layerDao.observeAll().distinctUntilChanged()
     val distinctTagNames: Flow<List<String>> = tagDao.observeDistinctTagNames().distinctUntilChanged()
 
-    /** One-shot snapshot for the headless read/export path (Commander IPC). */
+    /** One-shot snapshot of every entry, the dateless ones too — for the read-out, the backup, the
+     *  device sync and the ICS export. */
     suspend fun entriesSnapshot(): List<CalendarEntryWithTags> = entryDao.getEntriesWithTags()
     suspend fun layersSnapshot(): List<CalendarLayer> = layerDao.getAll()
 
@@ -52,8 +54,7 @@ class CalendarRepository(
         description: String?,
         location: String?,
         // Nullable so a restored to-do item with no due date (see CalendarEntry's doc comment) can
-        // be created through this same path — every existing plain Event/Task caller already always
-        // passes a real value here, so this widening is source-compatible for them.
+        // be created through this same path.
         startMillis: Long?,
         endMillis: Long?,
         allDay: Boolean,
@@ -68,17 +69,17 @@ class CalendarRepository(
         reminderOffsetsMinutes: List<Int> = emptyList(),
         now: Long = System.currentTimeMillis(),
         // To-do-specific fields (see CalendarEntry's doc comment) — null/default for a plain
-        // Event/Task. Exist here (rather than a separate ToDoRepository insert path) purely so the
-        // Hub export/import handler can restore a to-do item through the same single write point
-        // as everything else (tags/reminders wiring), without duplicating that logic.
+        // Event/Task. Only a backup restore passes them, so that a to-do item comes back the way an
+        // event does, tags and reminders included. ToDoRepository inserts its own items without
+        // this function.
         listId: Long? = null,
         position: Int = 0,
         colorArgb: Long? = null,
         comments: String? = null,
-        /** Only Hub import passes these: a backup that carries the row's own edit timestamp and
-         *  provenance keeps them through a restore, so a later device sync compares the restored
-         *  content by when it was really edited rather than by when the backup was made. Every
-         *  other caller creates a fresh row edited "now", which is what the defaults do. */
+        /** Only a backup restore passes these: a backup that carries the row's own edit timestamp
+         *  and provenance keeps them through a restore, so a later device sync compares the restored
+         *  content by when it was really edited rather than by when it was created. Every other
+         *  caller creates a fresh row edited "now", which is what the defaults do. */
         updatedAtOverride: Long? = null,
         originDeviceId: String? = null,
         originDeviceName: String? = null
@@ -169,7 +170,7 @@ class CalendarRepository(
         }
     }
 
-    // --- REMINDERS (see :domain/reminders/ReminderScheduler; non-recurring entries only, v1) ---
+    // --- REMINDERS (see domain/reminders/ReminderScheduler) ---
 
     suspend fun getEntryById(id: Long): CalendarEntry? = entryDao.getById(id)
 
@@ -246,21 +247,22 @@ class CalendarRepository(
     suspend fun getIdByUid(uid: String): Long? = entryDao.getIdByUid(uid)
 
     /** Insert-side of a sync merge: preserves [entry]'s uid/createdAt/updatedAt verbatim — unlike
-     *  [addEntry], which always mints a fresh uid and stamps both timestamps to "now" (correct for a
+     *  [addEntry], whose defaults mint a fresh uid and stamp both timestamps to "now" (correct for a
      *  locally *created* entry, wrong for one being replicated from a peer that already has real sync
-     *  identity). [tags] come from the peer's delta, same as [entry]'s other fields. */
+     *  identity). [tags] come from the peer's delta, like [entry]'s other fields, except that its
+     *  layer and list ids are this device's and its provenance is what the merge stamped. */
     suspend fun insertSyncedEntry(entry: CalendarEntry, tags: List<String>): Long {
         val id = entryDao.insert(entry.copy(id = 0))
         insertTags(id, tags)
         return id
     }
 
-    /** Update-side of a sync merge: [entry] must already carry the *local* row's id (resolved via
-     *  [getIdByUid] before calling this) — every other field, including updatedAt, comes from the
-     *  peer's newer version, since it won the last-write-wins comparison that got us here. [tags]
-     *  replace the local set (an empty list is a valid, correct result — it means the peer's
-     *  current state for this entry genuinely has no tags); null means the delta said nothing
-     *  about tags and the local set stays untouched. [reminderOffsetsMinutes] follows the same
+    /** Update-side of a sync merge, and of a backup restore onto a row that is already here: [entry]
+     *  must already carry the *local* row's id and is stored as it comes, updatedAt included — the
+     *  caller has decided that it replaces the local version, a merge by last-write-wins. [tags]
+     *  replace the local set (an empty list is a valid, correct result — it means the incoming
+     *  version of this entry genuinely has no tags); null means the delta said nothing about tags
+     *  and the local set stays untouched. [reminderOffsetsMinutes] follows the same
      *  null-means-untouched convention for the SCHEDULED reminder rows (the entry's own
      *  individualReminderOffsetsMinutes column travels inside [entry] either way). */
     suspend fun updateSyncedEntry(
@@ -298,10 +300,10 @@ class CalendarRepository(
     }
 
     /**
-     * Headless entry insert from a parsed voice/LLM result: resolves the spoken/suggested layer name
-     * (exact match, then fuzzy match via the shared `:core:textmatch` resolver — same algorithm
-     * vox-expenses/vox-notes use for category resolution) or the configured default, saves, and
-     * returns the resolved layer id/name so the caller can toast it.
+     * Headless entry insert from a voice or scan capture, read by a model or, for a scan at the
+     * offline level, on the device: resolves the spoken/suggested layer name (exact match, then fuzzy
+     * match via the shared `:core:textmatch` resolver — same algorithm vox-expenses/vox-notes use for
+     * category resolution) or the configured default, saves, and returns the resolved layer id/name.
      */
     suspend fun addParsedEntry(
         type: CalendarEntryType,
@@ -388,13 +390,13 @@ class CalendarRepository(
         }
     }
 
-    /** Full-fidelity layer creation for Hub/local backup restore — unlike [addLayer] (used by
-     *  voice/LLM creation and the Sidebar's "+" flow, which only ever produce a plain LOCAL calendar),
-     *  this preserves a subscribed calendar's kind/URL/sync status and any calendar-level reminder
-     *  override across an export/import round-trip. Never triggers an immediate sync itself — a
-     *  restored SUBSCRIBED calendar picks back up on the next periodic
+    /** Layer creation for Hub/local backup restore — unlike [addLayer], which only ever creates a
+     *  plain LOCAL calendar, this preserves a subscribed calendar's kind/URL/sync status and any
+     *  calendar-level reminder override across an export/import round-trip. The new calendar is
+     *  visible and not the Main one, whatever the backup says of it. Never triggers an immediate
+     *  sync itself — a restored SUBSCRIBED calendar picks back up on the next periodic
      *  [com.voxapps.calendarapp.domain.subscription.CalendarSubscriptionSyncWorker] tick, or a manual
-     *  "Resync now". */
+     *  "Sync now". */
     suspend fun addLayerFromBackup(
         name: String,
         colorArgb: Long,

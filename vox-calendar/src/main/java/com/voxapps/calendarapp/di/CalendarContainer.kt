@@ -81,22 +81,22 @@ class CalendarContainer(context: Context) {
         // in-app layer/tag filter, see CalendarWidget.kt's provideGlance doc comment), AND settings
         // (settingsFlow — border/today-effect color, style, thickness etc. are all read fresh into
         // the widget's content but nothing about changing them touches entries or uiState, so without
-        // watching settingsFlow too, a settings-only change would sit un-reflected until the next
-        // unrelated data change, the midnight worker, or the OS's 30-min update floor). Mirrors
-        // ExpensesContainer's identical combine().
+        // watching settingsFlow too, a widget with no live session would not show a settings-only
+        // change until the next unrelated data change, the midnight worker, or the OS's 30-min update
+        // floor). Mirrors ExpensesContainer's combine().
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             combine(
                 calendarStateManager.uiState,
                 calendarRepository.entriesWithTags,
                 settingsRepository.settingsFlow,
                 // Entries themselves don't change when an attachment is added/removed on one of
-                // them, so the widget's paperclip indicator would otherwise only catch up on the
-                // next unrelated refresh (a settings change, the midnight worker, or the OS's 30-min
-                // floor) instead of promptly.
+                // them, so the paperclip indicator of a widget with no live session would otherwise
+                // only catch up on the next unrelated refresh (a settings change, the midnight
+                // worker, or the OS's 30-min floor) instead of promptly.
                 attachmentDao.observeRecordIdsWithAttachments(CalendarAttachments.RECORD_TYPE),
                 // entriesWithTags excludes dateless to-do rows at the query level, so toggling an
-                // undated checklist item never re-emits it — without this source the to-do widgets
-                // slept through exactly the writes they exist to show.
+                // undated checklist item never re-emits it — without this source a to-do widget with
+                // no live session would not redraw for that write.
                 toDoRepository.allItems
             // conflate(): each emission drives a Glance updateAll() — an IPC round-trip to the
             // launcher — and a bulk import or a P2P sync merge emits once per record, so the
@@ -107,12 +107,12 @@ class CalendarContainer(context: Context) {
             // delaying the common single-change case.
             ) { ui, entries, settings, attachIds, items ->
                 // A content fingerprint, not just a size: Room re-emits on every write to an
-                // observed table even when the result is unchanged, and a burst of edits was
-                // driving dozens of identical launcher IPCs a minute. distinctUntilChanged on the
+                // observed table even when the result is unchanged (the attachment ids arrive here
+                // undeduped), and each update is a launcher IPC. distinctUntilChanged on the
                 // fingerprint lets only real changes through; conflate still bounds the rest.
-                // Only the widget-visible projection of each source: the lock KIND (not the whole
-                // Unlocked state, which carries in-app selection that changes on every navigation),
-                // the data rows, the settings, the attachment ids, the to-do items.
+                // Of the state it takes the lock KIND alone, not the whole Unlocked state, which
+                // carries in-app selection that changes on every navigation; the data rows, the
+                // settings, the attachment ids and the to-do items go in whole.
                 entries.size to ((if (ui is com.voxapps.calendarapp.state.CalendarUiState.Unlocked) 1 else 0) * 31 +
                     entries.hashCode()) * 31 + (settings.hashCode() * 31 + attachIds.hashCode()) * 31 + items.hashCode()
             }.distinctUntilChanged().conflate().collect { (entryCount, _) ->

@@ -32,11 +32,13 @@ import com.voxapps.design.color.VoxColorPalette
 
 /**
  * Reactive state hub for Vox Calendar (mirrors vox-expenses' ExpensesStateManager). Combines persisted
- * settings + Room flows + ephemeral runtime (view mode, filters, session tick) into a single [uiState]
- * that is either [CalendarUiState.Locked] or [CalendarUiState.Unlocked]. Persistence is delegated to
- * [CalendarRepository]; the biometric session lives in [SessionManager].
+ * settings + Room flows + ephemeral runtime (view mode, filters, session tick) into a single
+ * [uiState]: [CalendarUiState.Loading] until the first combination, then either
+ * [CalendarUiState.Locked] or [CalendarUiState.Unlocked]. Entries and layers are written through
+ * [CalendarRepository], settings through [CalendarSettingsRepository] and attachment rows straight
+ * through [AttachmentDao]; the biometric session lives in [SessionManager].
  *
- * Seeds a single default layer ("Personal") on first-ever launch (empty layer table) so entries always
+ * Seeds a single default layer ("Personal") when it starts on an empty layer table, so entries always
  * have somewhere to land — [CalendarEntry.layerId] is non-nullable, unlike Notes'/Expenses' category ids.
  */
 class CalendarStateManager(
@@ -73,8 +75,8 @@ class CalendarStateManager(
 
     // When todoBleedToCalendar is off, strips out exactly the to-do-flavored rows (CalendarEntry.listId
     // != null) from the grid, leaving the row itself — and its reminder — untouched in the database
-    // either way. Unification (see CalendarEntry's doc comment) means this is a plain field check now,
-    // no separate linked-entry-id join needed.
+    // either way. A to-do item is itself a CalendarEntry row (see its doc comment), so a plain field
+    // check is enough.
     private val entriesRespectingBleed = combine(
         calendarRepo.entriesWithTags,
         settingsRepo.settingsFlow
@@ -114,15 +116,14 @@ class CalendarStateManager(
         // above is real CPU work on the scope's Main dispatcher:
         //
         //  - flowOn moves the transform off this thread, which makes _uiState update
-        //    asynchronously. Today a change published into _runtime settles into _uiState within
-        //    the same call, and the synchronous accessors below rely on that; adding flowOn broke
-        //    exactly those expectations in NotesStateManagerTest.
-        //  - WhileSubscribed would leave uiState.value at its initial Loading value whenever no UI
-        //    is attached, and it is read synchronously, with no subscription, by headless callers
-        //    (IPC read/export responders and the widget refresh).
+        //    asynchronously: the call that publishes a change into _runtime returns before _uiState
+        //    has it, and uiStateLayers() below reads _uiState synchronously.
+        //  - WhileSubscribed runs the combine only while something collects uiState, and leaves the
+        //    initial Loading value there until then. uiStateLayers() reads the value without
+        //    collecting it, and takes Loading for a calendar without layers.
         //
         // Both are worth revisiting only behind a measurement showing this combine actually costs
-        // frames, together with a plan for those synchronous readers.
+        // frames, together with a plan for that synchronous reader.
             .onEach { _uiState.value = it }.launchIn(scope)
     }
 
@@ -394,8 +395,8 @@ class CalendarStateManager(
         }
     }
 
-    /** Cancels a burst mid-capture (see [com.voxapps.attachments.ui.rememberBurstCaptureLauncher]) —
-     *  deletes every row+file already committed under [groupId] for this entry. */
+    /** The zoom view's whole-group delete — deletes every row+file committed under [groupId] for this
+     *  entry. */
     fun deleteAttachmentGroup(entryId: Long, groupId: String, context: Context) {
         scope.launch {
             val deleted = attachmentDao.deleteGroup(CalendarAttachments.RECORD_TYPE, entryId, groupId)
@@ -403,10 +404,10 @@ class CalendarStateManager(
         }
     }
 
-    // --- Reminders (see domain/reminders/ReminderScheduler; non-recurring entries only, v1) ---
+    // --- Reminders (see domain/reminders/ReminderScheduler) ---
 
-    /** One-shot fetch for EntryEditScreen to seed its local reminder-selection state on open —
-     *  reminders aren't observed reactively anywhere else, unlike attachments. */
+    /** One-shot fetch of the reminder rows scheduled for an entry — reminders aren't observed
+     *  reactively anywhere, unlike attachments. */
     suspend fun getRemindersForEntry(entryId: Long): List<CalendarReminder> =
         calendarRepo.getRemindersForEntry(entryId)
 

@@ -1,7 +1,7 @@
 # Room entities/DAOs are covered by Room's own bundled consumer-rules.pro.
-# SQLCipher's JNI native-method classes are covered by AGP's default keepclasseswithmembernames
-# rule, but keep the package explicitly too — its cursor-factory/driver loading has a history of
-# reflection-related R8 issues in other projects.
+# SQLCipher's classes, native methods included, are covered by the keep rules that the library
+# brings along for its own package, net.zetetic.database. The two rules below name net.sqlcipher, a
+# package that no dependency of this app has a class in.
 -keep class net.sqlcipher.** { *; }
 -dontwarn net.sqlcipher.**
 

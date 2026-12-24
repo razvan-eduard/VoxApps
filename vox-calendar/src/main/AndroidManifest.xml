@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Android 13+ suppresses toasts/notifications from backgrounded apps unless allowed — needed
-         once a headless voice/LLM-created event wants to surface a toast. -->
+         for the entry reminders, and for the toast of a headless voice or scan capture. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Entry reminders: precise firing via AlarmManager.setExactAndAllowWhileIdle. Not a runtime
@@ -14,18 +14,19 @@
          inline notice, which sends the user to Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM if this
          hasn't been granted. Falls back to inexact scheduling rather than dropping the reminder. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <!-- Exact alarms are cleared on reboot — ReminderReceiver re-schedules every still-future
-         reminder on BOOT_COMPLETED. -->
+    <!-- Exact alarms are cleared on reboot — ReminderReceiver schedules the stored reminders again
+         on BOOT_COMPLETED. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Taking a photo directly for an attachment, via the system camera app. -->
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- Vox Calendar's one deliberate network exception: fetching a user-subscribed .ics URL (see
-         domain/subscription/IcsUrlFetcher.kt). Nothing else in this app ever makes a network call. -->
+    <!-- Vox Calendar's deliberate network exceptions: fetching a user-subscribed .ics URL (see
+         domain/subscription/IcsUrlFetcher.kt), and the place lookups of the location field (see
+         :core:location). Nothing else in this app makes a network call. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!--
-        The COMMAND/LLM_RESULT/LLM_PROCESS signature permissions guarding the receivers below are
+        The COMMAND/LLM_RESULT/OCR_RESULT signature permissions guarding the receivers below are
         declared once in :core:ipc's own manifest (shared across every Vox app) and folded in here
         automatically via manifest merger — see VoxIpc.kt's class doc comment. No per-app
         <permission>/<uses-permission> declarations needed here.
@@ -55,8 +56,8 @@
 
         <!--
             OPTIONAL Vox integration: VoxCommander (or any authorized app) hands us a JSON command
-            (create/read — export/import land in Phase 6) via this native broadcast. Parsed with
-            :core:ipc — no shared runtime, no NLU here.
+            (one of the actions listed below) via this native broadcast. Parsed with :core:ipc — no
+            shared runtime, no NLU here.
         -->
         <receiver
             android:name=".receiver.VoxCommandReceiver"
@@ -77,8 +78,8 @@
 
         <!--
             Generic LLM hook result: Commander delivers an async reply here after parsing a raw
-            spoken utterance into an event/task. Guarded by the LLM_RESULT permission above — only
-            Commander (same signing key) can deliver it.
+            spoken utterance or a scanned text into an event, a task or a to-do. Guarded by the
+            LLM_RESULT permission above — only same-signing-key apps can deliver it.
         -->
         <receiver
             android:name=".receiver.LlmResultReceiver"
@@ -90,10 +91,11 @@
         </receiver>
 
         <!--
-            OCR-scan result: Vision delivers an async reply here after scanning a document Calendar
-            asked it to (the "Scan an event" entry point). Guarded by the shared OCR_RESULT
-            permission — only same-signing-key apps can deliver it. The ocr.task meta-data is what
-            Vision's dynamic "send scan to this app" dispatcher discovery reads to build a button.
+            OCR result: Vision delivers an async reply here after a scan or an attachment capture
+            that Calendar asked for, and after a scan started in Vision and sent here. Guarded by the
+            shared OCR_RESULT permission — only same-signing-key apps can deliver it. The ocr.task
+            meta-data is what Vision's dynamic "send scan to this app" dispatcher discovery reads to
+            build a button.
         -->
         <receiver
             android:name=".receiver.OcrResultReceiver"
@@ -105,9 +107,9 @@
             <meta-data android:name="com.voxapps.vox.ocr.task" android:value="CALENDAR_SCAN_CLEANUP" />
         </receiver>
 
-        <!-- Grants Commander temporary read access to the AI-attachment photo copy staged from
-             Vision's OCR result (see VoxLlmRequest.attachmentUri) — only used when this app's own
-             "attach photo on scan" setting is on and Vision provided a downscaled copy. -->
+        <!-- Shares files of this app by URI, from the folders res/xml/file_paths.xml names: the
+             AI-attachment photo copy that Commander reads (see VoxLlmRequest.attachmentUri), entry
+             attachments and their camera captures, and the attachments zip of a backup export. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.voxapps.calendar.fileprovider"
@@ -133,7 +135,7 @@
         </receiver>
 
         <!-- To-do widgets: all lists, and one configured list (the configure activity below picks
-             which; first APPWIDGET_CONFIGURE flow in the suite). -->
+             which). -->
         <receiver
             android:name=".ui.widget.ToDoListsWidgetReceiver"
             android:exported="false"
@@ -165,8 +167,8 @@
         </activity>
 
         <!-- Entry reminders: fires on both an exact-alarm broadcast (explicit intent from
-             ReminderScheduler, no intent-filter needed) and BOOT_COMPLETED (reschedules every
-             still-future reminder, since exact alarms don't survive a reboot). -->
+             ReminderScheduler, no intent-filter needed) and BOOT_COMPLETED (schedules the stored
+             reminders again, since exact alarms don't survive a reboot). -->
         <receiver
             android:name=".domain.reminders.ReminderReceiver"
             android:exported="false">

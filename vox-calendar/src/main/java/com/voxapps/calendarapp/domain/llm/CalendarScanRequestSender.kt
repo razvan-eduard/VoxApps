@@ -10,16 +10,14 @@ private const val TAG = "CalendarScanRequestSender"
 
 /**
  * Launches Vision's activity directly to fulfil a scan request (see [com.voxapps.ipc.VoxOcrRequest])
- * — the "Scan an event" entry point, called both from Calendar's own foreground UI and from
- * [com.voxapps.calendarapp.ui.widget.CalendarWidgetScanAction] (a Glance `ActionCallback`, which runs
- * with a non-Activity context) — hence [Intent.FLAG_ACTIVITY_NEW_TASK] unconditionally: starting an
- * Activity from a non-Activity context throws without it, and it's a harmless no-op when the caller
- * already is an Activity (foreground calendar is still in this app's task background-activity-launch
- * restriction applies to the *calling* app's state, not Vision's, either way). Vision replies
- * asynchronously via [com.voxapps.calendarapp.receiver.OcrResultReceiver] with the raw recognized
- * text (for [VoxOcrRequest.CAPTURE_MODE_BATCH], one text per photo — see [com.voxapps.ipc.
+ * — the "Scan an event" entry point of the home-screen widget, whose scan icons are Glance
+ * `ActionCallback`s and run with a non-Activity context — hence [Intent.FLAG_ACTIVITY_NEW_TASK]:
+ * starting an Activity from such a context throws without it. Calendar's own screen launches its
+ * scans through `rememberVisionCaptureLauncher`. Vision replies asynchronously via
+ * [com.voxapps.calendarapp.receiver.OcrResultReceiver] with the raw recognized text (for
+ * [VoxOcrRequest.CAPTURE_MODE_BATCH], one text per photo — see [com.voxapps.ipc.
  * VoxOcrResult.rawTexts]'s doc comment for why Vision does that OCR itself rather than this app
- * relaunching it headlessly per photo); Calendar takes it from there (LLM cleanup, then save).
+ * relaunching it headlessly per photo); Calendar takes it from there (see [CalendarScanFlow]).
  * Mirrors vox-notes' `ScanRequestSender`.
  */
 object CalendarScanRequestSender {

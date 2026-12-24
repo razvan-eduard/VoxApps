@@ -51,10 +51,10 @@ object Migration9to10Sql {
             "colorArgb = (SELECT colorArgb FROM todo_items WHERE todo_items.linkedEntryId = calendar_entries_new.id) " +
             "WHERE id IN (SELECT linkedEntryId FROM todo_items WHERE linkedEntryId IS NOT NULL)",
 
-        // A dateless to-do item never had a shadow entry — insert a brand-new row for it, with
-        // startMillis left NULL. lower(hex(randomblob(16))) mints a stable-enough pseudo-UUID for uid
-        // (these rows are excluded from ICS export/sync, so its format doesn't matter beyond
-        // uniqueness).
+        // A to-do item without a linkedEntryId has no shadow entry — insert a brand-new row for it,
+        // with startMillis left NULL. lower(hex(randomblob(16))) mints a stable-enough pseudo-UUID for
+        // uid (ICS export leaves these rows out and a device sync only compares it, so its format
+        // doesn't matter beyond uniqueness).
         "INSERT INTO calendar_entries_new (uid, type, title, description, location, startMillis, endMillis, " +
             "allDay, completed, recurrenceFrequency, recurrenceInterval, recurrenceUntilMillis, layerId, " +
             "isImportant, comments, listId, position, colorArgb, createdAt, updatedAt) " +

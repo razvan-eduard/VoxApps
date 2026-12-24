@@ -17,7 +17,7 @@ private const val TAG = "ReminderReceiver"
  *  - An alarm firing (explicit intent built by [ReminderScheduler], carrying reminder/entry ids):
  *    look up the entry and post a notification.
  *  - [Intent.ACTION_BOOT_COMPLETED] (implicit system broadcast, declared in the manifest): exact
- *    alarms are cleared on reboot, so every still-future reminder must be re-scheduled.
+ *    alarms are cleared on reboot, so the stored reminders are scheduled again.
  * Uses [goAsync] + a coroutine since DB access can't happen synchronously inside [onReceive].
  */
 class ReminderReceiver : BroadcastReceiver() {
@@ -50,12 +50,14 @@ class ReminderReceiver : BroadcastReceiver() {
         val settings = container.settingsRepository.getSnapshot()
         ReminderNotifier.notify(context, container.languageManager, reminderId, entry, settings)
 
-        // AlarmManager has no monthly/interval-repeat primitive — for a recurring entry, re-arm the
-        // same reminder row against the NEXT occurrence right after this one fires. "Now" is
+        // AlarmManager's own repeating alarms are inexact and take a fixed interval — for a recurring
+        // entry, schedule the same reminder row again right after this one fires. "Now" is
         // approximately this occurrence's trigger time (start - offset) regardless of the offset's
         // size, since the offset cancels out of the search math in triggerAtMillis — padding it a
-        // minute past "now" is enough to skip past the occurrence that just fired and land on the
-        // following one, for every supported frequency (DAILY being the shortest).
+        // minute past "now" takes the search past the start that just fired. An occurrence that runs
+        // longer than that minute is found again all the same (see
+        // RecurrenceExpander.nextOccurrenceOnOrAfter). Its trigger has passed, so schedule() sets no
+        // alarm, and the reminder is not armed again here.
         if (entry.recurrenceFrequency != RecurrenceFrequency.NONE) {
             val reminder = container.calendarRepository.getReminderById(reminderId) ?: return
             ReminderScheduler.schedule(context, reminder, entry, fromMillis = System.currentTimeMillis() + 60_000L)

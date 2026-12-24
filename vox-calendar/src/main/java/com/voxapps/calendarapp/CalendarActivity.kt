@@ -14,9 +14,9 @@ import com.voxapps.calendarapp.ui.CalendarRoot
 
 /**
  * Hosts the Vox Calendar UI and the biometric prompt (mirrors vox-expenses' ExpensesActivity).
- * The POST_NOTIFICATIONS runtime request (needed for a headless voice/LLM-created event's toast) is
- * now owned by the first-launch onboarding flow (see
- * [com.voxapps.calendarapp.ui.onboarding.CalendarOnboardingFlow]), not requested unconditionally here.
+ * The POST_NOTIFICATIONS runtime request belongs to the first-launch onboarding flow (see
+ * [com.voxapps.calendarapp.ui.onboarding.CalendarOnboardingFlow]). Entry reminders need it, and so
+ * does the toast of a voice or scan capture that is handled while the app is in the background.
  */
 class CalendarActivity : FragmentActivity() {
 
@@ -101,7 +101,8 @@ class CalendarActivity : FragmentActivity() {
     companion object {
         /** Set by CalendarWidget's "Add" action — jump straight to a blank new-entry screen. */
         const val EXTRA_QUICK_ADD = "com.voxapps.calendarapp.EXTRA_QUICK_ADD"
-        /** Set by CalendarWidget's record rows — jump straight to that entry's edit screen. */
+        /** Set by the widgets' record rows and by a reminder notification — open that entry: a to-do
+         *  item in its list, any other entry in its edit screen. */
         const val EXTRA_EDIT_ENTRY_ID = "com.voxapps.calendarapp.EXTRA_EDIT_ENTRY_ID"
         /** Set by the to-do widgets' list titles/cards — open the to-do screen with that list
          *  flipped to its edit face. */

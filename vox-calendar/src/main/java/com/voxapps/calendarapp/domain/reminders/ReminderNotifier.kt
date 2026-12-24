@@ -32,7 +32,8 @@ object ReminderNotifier {
             text = if (entry.allDay) {
                 entry.location ?: languageManager.getString("today")
             } else {
-                // Non-null: a reminder is only ever scheduled against a dated entry.
+                // Throws without a date. An alarm is only set for a dated entry, but a device sync
+                // can clear the date afterwards without cancelling the alarm.
                 DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(entry.startMillis!!))
             },
             contentIntent = Intent(context, CalendarActivity::class.java).apply {
