@@ -9,19 +9,21 @@ import kotlin.math.abs
  *
  * No template is trusted for looking plausible. A candidate is accepted only when both hold:
  *
- *  1. every row reconstructs its own printed amount — `quantity × unitPrice = value`; and
+ *  1. every row read as a quantity, a unit price and a value multiplies out,
+ *     `quantity × unitPrice = value`. A row read by its value without a unit price has no such
+ *     check: the loosest pattern reads every row so, and so do the columns where no two of them
+ *     multiply to the value; and
  *  2. the rows together sum to a figure the document actually prints — the invoice's own total, its
- *     net subtotal, or that subtotal plus its VAT ([InvoiceTotalsReconciler.itemsBelong]).
+ *     net subtotal, that subtotal plus its VAT, or a bare figure of its foot or of a totals row
+ *     ([Targets]). On a page without marked sections the foot is the whole plain text.
  *
  * That is what makes trying many candidates safe rather than reckless. A template written for
- * someone else's receipt cannot damage this one: it either reconciles, in which case it read the
- * document correctly, or it loses and nothing is emitted. The cost of a wrong template is coverage,
- * never a wrong record — which is also why the loosest patterns are ordered last, where they can
- * only win on documents no stricter pattern could read.
+ * someone else's receipt has to sum to a printed figure by chance before it can damage this one;
+ * short of that it loses and nothing is emitted. The loosest pattern is the likeliest to meet such
+ * a chance, which is why it stands last in [BUILT_IN].
  *
- * Matching is to the cent. With a list of candidates, a percentage tolerance would eventually crown
- * a wrong reading by luck — twelve rows of a real invoice sum to its printed subtotal exactly, so
- * there is no reason to accept less.
+ * The sum may miss the figure by the rounding of the printed cents and no more. With a list of
+ * candidates, a percentage tolerance would eventually crown a wrong reading by luck.
  */
 object LineItemBattery {
 
@@ -33,8 +35,8 @@ object LineItemBattery {
     }
 
     /**
-     * @property templateId which candidate read the document — recorded so a vendor's winning
-     *  template can be tried first next time.
+     * @property templateId which candidate read the document; [read] takes it as
+     *  preferredTemplateId.
      * @property matchedTarget the printed figure the rows summed to, i.e. what proved them.
      */
     data class Reading(val templateId: String, val rows: List<Row>, val matchedTarget: Double)
@@ -42,13 +44,13 @@ object LineItemBattery {
     /**
      * The figures a correct item list is allowed to sum to.
      *
-     * [labelledOther] are amounts printed in the document's foot that carry no label this app
-     * recognises — a subtotal above a totals block, a figure whose caption was lost to OCR. They are
-     * admitted as candidates because the check they face is not "is this number plausible" but "do
-     * twelve rows, each reconstructing its own printed amount, sum to it exactly" — which a number
-     * that means something else does not survive. Requiring a caption instead would throw away
-     * correct readings for want of a word: a real invoice printed its subtotal, its rows added up to
-     * it precisely, and the only thing missing was the label beside it.
+     * [labelledOther] are the amounts printed in the document's foot or on a totals row of its
+     * table, taken whether a label names them or not — a subtotal above a totals block, a figure
+     * whose caption was lost to OCR. They are admitted as candidates because the check they face is
+     * not "is this number plausible" but "do the rows, each reconstructing its own printed amount,
+     * sum to it" — which a number that means something else seldom survives. The tax can, so it is
+     * left out where the document prints it with its net and their sum. Requiring a caption instead
+     * would throw away correct readings for want of a word.
      */
     data class Targets(
         val invoiceTotal: Double?,
@@ -67,9 +69,9 @@ object LineItemBattery {
     }
 
     /**
-     * @property continuation lines that carry no numbers and belong to the description of a row —
-     *  matched *before* the row they precede, the way a wrapped description is printed above the
-     *  line holding its amounts.
+     * @property continuation the shape of a line that is no row itself and belongs to the
+     *  description of one — matched *before* the row it precedes, the way a wrapped description is
+     *  printed above the line holding its amounts.
      */
     data class Template(
         val id: String,
@@ -88,7 +90,7 @@ object LineItemBattery {
     )
 
     /**
-     * The patterns, strictest first.
+     * The patterns, the loosest one last.
      *
      * Order is the only priority mechanism: the first candidate that reconciles wins, so a pattern
      * that constrains more — one demanding a quantity, a unit price and a value — gets to answer
@@ -103,8 +105,8 @@ object LineItemBattery {
             row = Regex("""^(?<desc>.*?\S)\s+(?<qty>-?[\d.,]+)\s+(?<unit>-?[\d.,]+)\s+(?<value>-?[\d.,]+)(?:\s+-?[\d.,]+)?\s*$"""),
             continuation = Regex("""^\s*(?<desc>[^\d\s][^\d]*)$""")
         ),
-        // "Paine integrala 500g 1 buc x 6,50 RON ..... 6,50 RON TVA A" — a fiscal receipt line, where
-        // the unit of measure, the currency and the dotted filler are all optional noise.
+        // "Paine integrala 500g 1 buc x 6,50 RON ..... 6,50 RON" — a fiscal receipt line, where the
+        // unit of measure, the currency and the dotted filler are all optional noise.
         Template(
             id = "qty-unit-x-price-value",
             row = Regex(
@@ -127,12 +129,12 @@ object LineItemBattery {
         // amount of loosening them expresses this shape.
         //
         // Strict where it can afford to be: all three figures must carry two decimals, which is what
-        // keeps a column of ranks ("0 2 3 4") or a bare count from passing as a row.
+        // keeps a line of column numbers or of bare counts from passing as a row.
         //
-        // A column rule printed hard against a figure survives recognition three different ways on
-        // one page — kept as a bar, absorbed onto the number as a trailing 1, or lost entirely — so
-        // all three are admitted between columns. Dropping the stray digit is not a guess: the row's
-        // own multiplication still has to close, so a figure that was really 19.001 fails.
+        // A column rule printed hard against a figure survives recognition in three ways — kept as
+        // a bar, absorbed onto the number as a trailing 1, or lost entirely — so all three are
+        // admitted between columns. Dropping that digit is safe: as a third decimal it is worth a
+        // thousandth, and the row's own multiplication still has to close.
         Template(
             id = "figures-under-name",
             row = Regex("""^\W*(?<qty>\d+[.,]\d{2})1?\s*\|?\s+(?<unit>\d+[.,]\d{2})1?\s*\|?\s+(?<value>\d+[.,]\d{2})\s*$"""),
@@ -216,9 +218,10 @@ object LineItemBattery {
             val unit = match.groupOrNull("unit")?.let { AmountText.normalize(it) }
             val value = match.groupOrNull("value")?.let { AmountText.normalize(it) }
 
-            // Whatever two of the three are printed, the third is arithmetic. A row that cannot be
-            // completed — or whose printed figures contradict each other — is not read at all,
-            // which is what stops a pattern from matching a line it does not understand.
+            // A pattern that names no quantity means one piece. Of the unit price and the value,
+            // either gives the other. A row that cannot be completed — or whose printed figures
+            // contradict each other — ends the candidate, which is what stops a pattern from
+            // matching a line it does not understand.
             val unitPrice = when {
                 unit != null && value != null -> {
                     if (qty <= 0.0 || abs(qty * unit - value) > TOLERANCE) return emptyList()

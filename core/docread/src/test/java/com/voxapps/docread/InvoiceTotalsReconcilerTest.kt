@@ -7,11 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The figures throughout are one real invoice, read off the document itself: twelve service rows
- * whose values sum to 18.36 net, 3.85 VAT, 22.21 as the invoice's own total, 44.42 carried from
- * before it, 66.63 actually due. It is the scan that prompted this class — the app took 66.63 as
- * the record's amount (correctly, it is what gets paid) and then compared the items against 22.21,
- * which a correct item list would never have matched, because this document prints its rows net.
+ * The shared figures are those of one invoice that carries a balance: [net] and [vat] make
+ * [invoiceTotal], and that and [previousBalance] make [grandTotal]. It prints its rows net, so a
+ * correct item list sums to [net], and a check against the invoice total alone would refuse it.
  */
 class InvoiceTotalsReconcilerTest {
 
@@ -61,9 +59,9 @@ class InvoiceTotalsReconcilerTest {
     }
 
     /**
-     * The case the old check got wrong: this invoice prints its rows NET, so a perfectly read item
-     * list sums to 18.36 — neither the invoice total nor the grand total. Rejecting it would throw
-     * away a correct extraction.
+     * This invoice prints its rows NET, so a perfectly read item list sums to its subtotal —
+     * neither the invoice total nor the grand total. Rejecting it would throw away a correct
+     * extraction.
      */
     @Test
     fun `items printed net match the net subtotal`() {
@@ -81,8 +79,8 @@ class InvoiceTotalsReconcilerTest {
         assertTrue(InvoiceTotalsReconciler.itemsBelong(22.21, invoiceTotal = null, netSubtotal = net, vatTotal = vat))
     }
 
-    /** The junk this invoice actually produced: three fragments of the address and column headers,
-     *  summing to nothing the document prints. */
+    /** Rows made of fragments, of an address and of column headers, sum to nothing the document
+     *  prints. */
     @Test
     fun `an invented item list matches nothing`() {
         val junkSum = 4 * 3.31 + 6 * 0.45 + 8 * 0.12
@@ -113,9 +111,9 @@ class InvoiceTotalsReconcilerTest {
 
     /**
      * The captions on a scanned invoice can be read a row out of step with the amounts, so each
-     * figure arrives attached to its neighbour's word: what is due gets taken for the invoice's own
-     * charges, and the record is saved for twice what was actually billed. The figures are right —
-     * 22.21 and 44.42 do add up to 66.63 — so the identity plus the items' own sum can re-pair them.
+     * figure arrives attached to its neighbour's word: the carried balance stands as what is due,
+     * and the invoice's own charges as the balance. The figures are right, since the two add up to
+     * the third that the page prints, so the identity plus the items' own sum can re-pair them.
      */
     @Test
     fun `shifted captions are re-paired from the figures and the items sum`() {

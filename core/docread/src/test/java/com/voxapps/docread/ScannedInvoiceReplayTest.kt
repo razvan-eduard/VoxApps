@@ -5,17 +5,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * A real scan, replayed byte for byte.
+ * A scan, replayed byte for byte.
  *
- * The fixture is not written by hand and not tidied: it is the exact text one photograph of a utility
- * invoice produced on a phone, markers and misreadings included — descriptions
- * mangled to "Tapentu coletarea sarata", a header remnant standing where a row should be, and the
- * quantities and unit prices of the wrapped rows stranded on lines of their own.
+ * The fixture is not written by hand and not tidied: it is the text that recognition gives for a
+ * utility invoice, behind the tag of a log line, markers and misreadings included — descriptions
+ * mangled, a header remnant standing where a row should be, and the quantities of most rows lost
+ * from the table or stranded on another line than their values.
  *
- * Constructed fixtures can be shaped, unconsciously, to fit the code they exercise. This one cannot:
- * it existed before the code that reads it, and it is the whole document rather than the part that
- * suits. What it pins is that the deterministic path extracts this invoice's twelve rows from that
- * text and refuses to invent anything from the rest of it.
+ * Constructed fixtures can be shaped, unconsciously, to fit the code they exercise. This one is the
+ * whole document rather than the part that suits. What it pins is that the deterministic path
+ * extracts this invoice's twelve rows from that text and refuses to invent anything from the rest
+ * of it.
  */
 class ScannedInvoiceReplayTest {
 

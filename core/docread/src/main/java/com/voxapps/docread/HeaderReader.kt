@@ -5,27 +5,30 @@ import com.voxapps.textmatch.extract.VocabularyClassifier
 /**
  * Reads who issued a document, when, and under what number — the fields that have no arithmetic.
  *
- * Everything else here is accepted because it adds up. A vendor cannot be checked that way: no sum
+ * The line items are accepted because they add up. A vendor cannot be checked that way: no sum
  * confirms a company name, and none ever will. So this is deliberately the weakest thing in the
  * module, kept apart from the rest — a header reading can never veto a footer and rows that proved
  * each other, and a wrong one costs a word in a field a person can see and correct, not a wrong
  * amount in a record they cannot.
  *
- * Being unprovable is exactly why it cannot rely on one signal. Three routes run, strongest first:
+ * Being unprovable is exactly why it cannot rely on one signal. Three routes lead to the vendor,
+ * strongest first:
  *
  *  - **A caption.** "Furnizor", "Supplier", "Lieferant" — read as words through the shared
- *    classifier rather than as patterns, so punctuation and case cost nothing.
+ *    classifier rather than as patterns, so case and the punctuation around the word cost nothing.
  *  - **A legal form.** SRL, GmbH, Ltd, SAS: a line carrying one is a company's own line, whatever
- *    introduced it. This is what carries a real scan whose caption was mangled to "umnizor".
+ *    introduced it. It needs no caption, so one that recognition damaged does not cost the name.
  *  - **A pattern**, for documents that label their fields in a shape worth matching exactly.
  *
- * **The buyer is ruled out before any of them.** An invoice names both parties, in the same shape,
- * often within a line of each other, and a reading that only knows what a seller is called takes
- * whichever came first — putting the person who paid in the field meant for who was paid, silently
- * and plausibly. Knowing the buyer's words is what turns that from a hope into a rule.
+ * **The buyer's lines are ruled out for the first two**, and the name that any route gives ends
+ * where the buyer is announced. An invoice names both parties, in the same shape, often within a
+ * line of each other, and a reading that only knows what a seller is called takes whichever came
+ * first — putting the person who paid in the field meant for who was paid, silently and plausibly.
+ * Knowing the buyer's words is what turns that from a hope into a rule.
  *
  * Dates are told apart the same way: a document usually prints when it was issued and when it falls
- * due, and taking the wrong one dates the record weeks late.
+ * due, and taking the wrong one dates the record weeks late. A line that holds a due-date word is
+ * skipped. The pattern, which answers where the lines give no date, does not know those words.
  */
 object HeaderReader {
 
@@ -94,10 +97,9 @@ object HeaderReader {
     /**
      * Lines that belong to the party being billed rather than the one billing.
      *
-     * A line is theirs only when their word comes *first* on it. Excluding every line that mentions
-     * a buyer is what a compact letterhead defeats: "BIOSCEM S.R.L. Cumparator: Lina Murgoceanu"
-     * names both on one line, so throwing the line away loses the seller — and with the strong
-     * routes silenced, a pattern that knows nothing of either answers with the whole of it.
+     * A line is theirs only when their word comes ahead of any word of the seller, be it a caption
+     * or a legal form. Excluding every line that mentions a buyer is what a compact letterhead
+     * defeats: it prints both parties on one line, so throwing the line away loses the seller.
      */
     private fun buyerOwnedLines(
         lines: List<String>,
@@ -186,9 +188,8 @@ object HeaderReader {
      * Stops the name where the other party is introduced.
      *
      * Ruling out the buyer's *line* is not enough, because a compact letterhead prints both parties
-     * on one — a real scan produced "BIOSCEM S.R.L. Cumparator: Lina Murgoceanu", where skipping the
-     * line would have lost the seller and keeping it whole made the record name both. The line is
-     * the seller's; it simply ends where the buyer is announced.
+     * on one. Skipping that line would lose the seller, and keeping it whole would make the record
+     * name both. The line is the seller's; it simply ends where the buyer is announced.
      */
     private fun untilOtherParty(text: String, captions: List<CompiledCaptions>): String {
         val vocabularies = captions.mapNotNull { it.roles[ROLE_BUYER] }
@@ -212,11 +213,12 @@ object HeaderReader {
     /**
      * Drops a leading word that is a caption recognition got wrong.
      *
-     * The caption route has already failed by the time this runs, which on a real scan means the
-     * word introducing the supplier came through damaged — "umnizor" for "Furnizor" — and is then
-     * sitting at the front of the company's own line. Matching it exactly is what already failed, so
-     * it is matched by resemblance instead, with the same comparison the app resolves spoken names
-     * with. Only the first word is considered, and only when something is left behind it.
+     * The caption route has already failed by the time this runs. Where a damaged caption is the
+     * reason, the damaged word is sitting at the front of the company's own line. Matching it
+     * exactly is what already failed, so it is matched by resemblance instead, with the shared name
+     * matcher, which also takes a word that holds a caption or stands inside one. Only the first
+     * word is considered, and only when something is left behind it. A company name whose own first
+     * word matches a caption in that way loses it.
      */
     private fun withoutMangledCaption(line: String, captions: List<CompiledCaptions>): String {
         val words = line.trim().split(WHITESPACE, limit = 2)
@@ -231,10 +233,11 @@ object HeaderReader {
     private val WHITESPACE = Regex("\\s+")
 
     /**
-     * When the document was issued, never when it falls due.
+     * When the document was issued, as far as the words on its lines tell.
      *
-     * A line introduced by a due-date word is skipped outright: taking it dates the record weeks
-     * after the purchase, and does so plausibly enough that nobody notices.
+     * A line that holds a due-date word is skipped outright: taking it dates the record weeks
+     * after the purchase, and does so plausibly enough that nobody notices. A due date on another
+     * line than its word is taken like any other date.
      */
     private fun dateOf(
         lines: List<String>,

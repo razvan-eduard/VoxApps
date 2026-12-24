@@ -9,9 +9,8 @@ import org.junit.Test
  *
  * The distinction is invisible until a pattern is added here: with substitution, an install that has
  * ever fetched a file reads exactly what that file describes and nothing else, so a shape the library
- * itself learned to read reaches only the installs whose fetch never succeeded. Appending is free by
- * the battery's own rule — a template that fails to reconcile emits nothing — so the floor costs at
- * most a few attempts that lose.
+ * itself learned to read reaches only the installs whose fetch never succeeded. Appending costs
+ * little by the battery's own rule: a template that fails to reconcile emits nothing.
  */
 class PublishedTemplatesExtendTheBatteryTest {
 
@@ -43,8 +42,8 @@ class PublishedTemplatesExtendTheBatteryTest {
         assertEquals(LineItemBattery.BUILT_IN.size, result.size)
     }
 
-    /** The shape this was found by: a two-line row pattern is of no use to anyone if a published
-     *  file silently removes it. */
+    /** A two-line row pattern in the battery is of no use to anyone if a published file silently
+     *  removes it. */
     @Test
     fun `the two-line row pattern survives a published file`() {
         val result = ReceiptTemplates.itemsAfter(listOf(template("vendor-a")))

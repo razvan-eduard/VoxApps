@@ -8,11 +8,14 @@ import com.voxapps.textmatch.extract.AmountText
  * Deciding is not this object's job and cannot be: a set of totals is only shown to be correct when
  * something else adds up to it — the line items, or the identity between the totals themselves. So
  * this produces a *candidate* reading per template and lets the caller run the arithmetic over the
- * combination. A template that mis-assigns every figure is not an error here; it simply loses.
+ * combination. A template that mis-assigns every figure is not an error here, and the arithmetic
+ * does not always catch it: rows that add up to a bare figure of the foot accept whichever reading
+ * is tried first, and where no rows add up the first reading that found a figure serves.
  *
- * That division is what removes the rule this replaces. Reading the largest labelled amount as the
- * total is a guess that cannot fail loudly: on a form whose captions print away from their figures
- * it returns a number from the letterhead and nothing objects.
+ * Reading the largest labelled amount as the total ([ReceiptTotalRegexParser]) is a guess that
+ * cannot fail loudly: on a form whose captions print away from their figures it returns a number
+ * that belongs to something else and nothing objects. [ScanReading] therefore tries that reading
+ * after these.
  */
 object FooterReader {
 
@@ -47,7 +50,8 @@ object FooterReader {
         for ((role, caption) in template.roles) {
             for (line in lines) {
                 val match = caption.find(line) ?: continue
-                // After the caption, so "Total 22.21" cannot be read off a figure printed before it.
+                // After the caption first, so that a figure printed before it is taken only where
+                // none follows.
                 val amount = amountsIn(line.substring(match.range.last + 1)).firstOrNull()
                     ?: amountsIn(line).firstOrNull()
                 if (amount != null) {
@@ -94,9 +98,8 @@ object FooterReader {
      *
      * The largest figure is what is actually due, and the unique pair adding up to it is this
      * invoice's own charges and the balance carried into it. Which of the pair is which does not
-     * follow from addition, so both are offered — as the net and the invoice total — and whichever
-     * the line items reconcile against is the one that was right. Nothing is claimed when more than
-     * one pair adds up.
+     * follow from addition: the larger is taken for the invoice's own charges and the smaller for
+     * the balance. Nothing is claimed when more than one pair adds up.
      */
     private fun arithmetic(footerText: String, template: CompiledFooter): Candidate {
         val amounts = amountsIn(footerText).distinct()

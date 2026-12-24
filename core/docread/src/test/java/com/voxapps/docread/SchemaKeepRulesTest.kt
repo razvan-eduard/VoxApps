@@ -9,8 +9,7 @@ import java.io.File
  *
  * Gson fills these by reflection, so a stripped field is invisible everywhere it is cheap to look:
  * the code compiles, the unit tests pass — they run without R8 — and only the release build reads a
- * schema with no fields in it and refuses the download. This repository has already paid for that
- * once, in an app, from a device log.
+ * schema with no fields in it and refuses the download.
  *
  * The rules ship as the module's own consumer rules rather than being repeated in each consuming
  * app, since it is this module that decides what it parses; a consumer cannot be expected to know.

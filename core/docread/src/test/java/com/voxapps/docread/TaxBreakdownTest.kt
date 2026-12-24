@@ -7,8 +7,8 @@ import org.junit.Test
 /**
  * The restatements a document makes about the same sum, checked against each other.
  *
- * The figures are the measured ones from a real invoice: twelve rows coming to 18.36 before tax,
- * 3.85 of tax on them, 22.21 charged.
+ * The figures are those of one invoice: its rows before tax, the tax on each of them, and the three
+ * totals that it prints.
  */
 class TaxBreakdownTest {
 

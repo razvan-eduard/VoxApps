@@ -11,9 +11,10 @@ import com.voxapps.textmatch.extract.AmountText
  *
  * Every shape below runs behind ONE shared gate: the page must announce itself as a transfer
  * document (a word like "tranzactie"/"transfer"/"beneficiar" somewhere in the text). That gate is
- * what keeps these captions from ever hijacking an invoice or a receipt — a store bill that happens
- * to print "suma platita" is still read by the invoice machinery first, and by these shapes never,
- * because it does not speak the transfer vocabulary.
+ * what keeps these captions off an invoice or a receipt that prints "suma platita" and none of
+ * those words. One that does print such a word passes, be it an invoice that calls its buyer
+ * "beneficiar" or a bill that shows its card transaction, and [ScanReading] tries the footer
+ * templates on it first.
  *
  * Shapes are tried strictest-first; the first that yields exactly one figure wins. A page where a
  * shape matches several figures is a statement, not a confirmation, and that shape refuses —
@@ -39,8 +40,8 @@ object BankSlipReader {
 
     /**
      * The captioned shapes, strictest wording first. Substring-matched case-insensitively on the
-     * caption's line, amount read AFTER the caption so a figure printed before it can never be
-     * taken (same discipline as [FooterReader]'s inline mode).
+     * caption's line. The amount is read after the caption, and a figure printed before it is taken
+     * only where none follows, as in [FooterReader]'s inline mode.
      */
     private val captionShapes: List<Pair<String, List<String>>> = listOf(
         "debited" to listOf("suma debitata", "suma debitată", "amount debited", "debited amount", "total debitat"),
@@ -75,7 +76,8 @@ object BankSlipReader {
         return totalOf(TEMPLATE_ID_TABLE, single)
     }
 
-    /** Shapes 2–5: a transfer caption owns the one figure printed after it on its line. */
+    /** Shapes 2–5: a transfer caption owns the first figure after it on its line, or the first of
+     *  the line where none follows. */
     private fun captionShape(plainText: String): FooterReader.Candidate? {
         val lines = plainText.lines()
         for ((shape, captions) in captionShapes) {

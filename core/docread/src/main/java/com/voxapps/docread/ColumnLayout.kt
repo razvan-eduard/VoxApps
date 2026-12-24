@@ -5,21 +5,20 @@ import com.voxapps.textmatch.extract.VocabularyClassifier
 /**
  * What a table's own heading row says about its columns: how many there are, and what each holds.
  *
- * This is the difference between reading a table and guessing at one. Without it, a row of four
- * numbers has to be interpreted by assumption — that the last three are quantity, unit price and
- * value, in that order — and a document printing them in any other order is misread *silently*,
- * because a wrong assignment can still add up to the right total. A heading row settles it by
- * saying so.
+ * This is the difference between reading a table and guessing at one. In a row of four numbers
+ * nothing says that the last three are quantity, unit price and value, in that order, and a
+ * document printing them in any other order is misread *silently*, because a wrong assignment can
+ * still add up to the right total. A heading row settles it by saying so.
  *
- * Two things it gives that nothing else can. **How many columns carry figures**, which turns a run
- * of numbers into rows even when the lines that held them did not survive: cut the run into groups
- * of that size and each group is a row. And **which figure is which**, so quantity times price can
- * actually be checked rather than assumed.
+ * It gives two things. **How many columns carry figures**, which turns a run of numbers into rows
+ * even when the lines that held them did not survive: cut the run into groups of that size and each
+ * group is a row. And **which figure is which**, so quantity times price can actually be checked
+ * rather than assumed.
  *
  * The order is proposed, never asserted. A heading row that wrapped onto two printed lines arrives
- * with its later columns read first — a real invoice put "Valoarea" before "Denumirea" for exactly
- * that reason — so what is detected here becomes another candidate for the arithmetic to accept or
- * discard, like every other reading.
+ * with its later columns read first, and [ColumnHeaderDetector] puts them back by where the
+ * description stands. What it returns is therefore a candidate for a caller to check against the
+ * figures, not a fact.
  */
 data class ColumnLayout(
     /** Column roles in the order the headings were found, first to last. */
@@ -67,10 +66,10 @@ object ColumnHeaderDetector {
 
     fun detect(headerText: String, templates: List<CompiledColumns>): List<ColumnLayout> =
         // The heading row is the last thing printed before the rows, and looking there first is what
-        // keeps a word from elsewhere out of the reading: a rate quoted in a letterhead — "Cota TVA:
-        // 21%" — carries the same word as a tax column heading, and taken as one it displaces every
-        // column after it. The whole region is read too, for documents whose heading row did not
-        // survive as its own lines; both are candidates and the arithmetic decides between them.
+        // keeps a word from elsewhere out of the reading: a letterhead that quotes its tax rate
+        // carries the same word as a tax column heading, and taken as one it displaces every column
+        // after it. The whole region is read too, for documents whose heading row did not survive
+        // as its own lines, and both are offered as candidates.
         listOf(headingRow(headerText), headerText)
             .filter { it.isNotBlank() }
             .flatMap { text ->
@@ -116,9 +115,6 @@ object ColumnHeaderDetector {
 
     /**
      * Headings located by name, ordered by where each was found.
-     *
-     * The tax heading is matched before the value heading and its match removed, since one contains
-     * the other — "Valoarea TVA" would otherwise be found twice, once as a value column.
      */
     private fun fromHeadings(headerText: String, template: CompiledColumns): ColumnLayout? {
         // One heading, one column. Where two roles match at the same place the fuller reading is

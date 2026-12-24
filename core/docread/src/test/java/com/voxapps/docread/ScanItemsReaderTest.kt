@@ -7,11 +7,11 @@ import org.junit.Test
 /**
  * The reader end to end, on the shape a scanned utility invoice actually arrives in.
  *
- * The fixture is a measured one rather than an invented one: twelve service rows, each a quantity
- * of two at its own unit price, adding up to 18.36 before tax. What makes it worth a test is where
- * the document proves that figure. The foot of the page carries only the grand totals — the invoice
- * total, a balance carried forward, and their sum — while 18.36 is printed *inside* the table, on a
- * row that has amounts but no description, because a total names no product.
+ * The document has twelve service rows, each a quantity of two at its own unit price. What makes it
+ * worth a test is where it proves what they add up to before tax. The foot of the page carries only
+ * the grand totals — the invoice total, a balance carried forward, and their sum — while the net is
+ * printed *inside* the table, on a row that has amounts but no description, because a total names
+ * no product.
  *
  * A reader that looks only at the foot has nothing correct to check twelve rows against, so it
  * refuses them all and the scan yields no items. That refusal is right in itself — better an empty
@@ -51,9 +51,10 @@ class ScanItemsReaderTest {
     """.trimIndent()
 
     /**
-     * The totals the parser produces for this scan are themselves wrong — the captions sit one line
-     * above their values on this page, so 44.42 is taken for the invoice's own total. The rows still
-     * have to be readable, because their proof does not depend on the foot being understood.
+     * Totals that are themselves wrong: the captions of this foot sit one line above their values,
+     * so the carried balance stands as the invoice's own total and the invoice's charges as the
+     * balance. The rows still have to be readable, because their proof does not depend on the foot
+     * being understood.
      */
     private val totalsAsParsed = ReceiptTotalRegexParser.Result(
         total = 66.63,
@@ -89,10 +90,10 @@ class ScanItemsReaderTest {
     }
 
     /**
-     * The same document as it actually arrives once its descriptions are long enough to wrap: the
-     * quantity and unit price of a row stay on the line the row began, while its value sits on the
-     * line the wrapped text pushed it to. No row proves itself by its own arithmetic any more —
-     * yet the value column is complete, and the subtotal the table prints for it says so.
+     * The same document once its descriptions are long enough to wrap: the quantity and unit price
+     * of a wrapped row stay on the line the row began, while its value sits on the line the wrapped
+     * text pushed it to. Half the rows cannot prove themselves by their own arithmetic, yet the
+     * value column is complete, and the subtotal the table prints for it says so.
      */
     private fun wrappedItemRows(): String {
         val lines = mutableListOf<String>()

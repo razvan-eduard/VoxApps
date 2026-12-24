@@ -7,11 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The invoice throughout is real, and its figures were read off the document and checked: twelve
- * service rows, every one `pers × 2`, whose values sum to exactly 18.36 net — 3.85 VAT short of the
- * 22.21 the invoice charges, which is itself 44.42 short of the 66.63 due. A scan of it produced
- * three items named after the supplier's address instead, summing to 16.90; both readings appear
- * here, because a battery is only as good as its willingness to reject the second one.
+ * The invoice below prints its service rows net: their values sum to [net], [vat] is the tax on
+ * them, and the two make [invoiceTotal]. Beside the reading that proves itself stand rows that sum
+ * to nothing the invoice prints, because a battery is only as good as its willingness to reject
+ * those.
  */
 class LineItemBatteryTest {
 
@@ -23,7 +22,7 @@ class LineItemBatteryTest {
         invoiceTotal = invoiceTotal, netSubtotal = net, vatTotal = vat
     )
 
-    /** The invoice as its descriptions are printed: each wraps over lines above its amounts. */
+    /** The invoice as its descriptions are printed, long ones over lines above their amounts. */
     private val wrappedInvoice = """
         Tarif pentru colectarea separata si transportul separat al deseurilor
         de hartie,metal,plastic si sticla din deseurile municipale
@@ -89,7 +88,7 @@ class LineItemBatteryTest {
         assertEquals(2.0, reading.rows[0].quantity, 0.001)
     }
 
-    /** The junk the real scan produced. It sums to nothing the document prints, so it must lose. */
+    /** These rows sum to nothing the document prints, so no pattern may read them as items. */
     @Test
     fun `an item list summing to nothing printed is refused`() {
         val junk = """
@@ -104,7 +103,7 @@ class LineItemBatteryTest {
     /**
      * Rows whose own printed figures contradict each other are not a reading of anything.
      *
-     * The target here is 6.00 — what these rows would sum to if `2 × 2.00` really were 9.99. The
+     * The target here is 6.00 — what quantity times unit price comes to over the two rows. The
      * strict pattern refuses them for that contradiction, and no looser pattern can rescue them,
      * because the only self-consistent reading of these lines (9.99 + 2.00) sums to something the
      * document does not print. Both halves of the gate are doing work: a contradictory row is
@@ -123,8 +122,8 @@ class LineItemBatteryTest {
     /**
      * The same lines, read the only way that is self-consistent, when the document's printed total
      * says so. This is the behaviour that makes a plural library worth having — and the reason the
-     * tolerance is a cent rather than a percentage: with several candidates, a loose threshold would
-     * let a reading like this win on a document it had no business explaining.
+     * tolerance is a matter of cents rather than a percentage: with several candidates, a loose
+     * threshold would let a reading like this win on a document it had no business explaining.
      */
     @Test
     fun `a looser reading is believed only when the printed total agrees with it`() {
@@ -167,9 +166,8 @@ class LineItemBatteryTest {
     }
 
     /**
-     * The document that forced this: a clean scan produced all twelve rows and the subtotal 18.36,
-     * but the words "Total Factura" landed without their amount, so nothing carried a label. The
-     * figure was on the page; only its caption was missing.
+     * The rows are all read and their subtotal is on the page, but no label names it, so it comes
+     * in as a bare figure.
      */
     @Test
     fun `an unlabelled figure printed in the foot can still prove a reading`() {
@@ -196,13 +194,14 @@ class LineItemBatteryTest {
 
     /**
      * The hazard admitting bare figures creates, stated so it cannot be forgotten: this invoice's
-     * VAT column sums to 3.85, which the document also prints, so a reading that took each row's VAT
-     * for its amount reconciles perfectly. It is arithmetically true and semantically wrong.
+     * VAT column sums to a figure that the document also prints, so a reading that took each row's
+     * VAT for its amount reconciles perfectly. It is arithmetically true and semantically wrong.
      *
-     * What keeps it from winning in practice is the order: the strict pattern is tried against every
-     * candidate before a loose one is tried against any, so as long as the rows' real total is among
-     * the candidates — as 18.36 was on the real scan — the honest reading answers first. This test
-     * pins the failure mode for the day someone reorders the list.
+     * Two things stand against it. A bare figure that the page shows to be the tax on another, by
+     * printing the two and their sum, is no target. And over one text the strict pattern is tried
+     * against every target before a loose one is tried against any, so where it reads the rows and
+     * their real total is among the targets, the honest reading answers first. This test pins the
+     * failure mode for the day someone reorders the list.
      */
     @Test
     fun `a VAT column can reconcile against a VAT total when nothing better is offered`() {
@@ -233,10 +232,9 @@ class LineItemBatteryTest {
     }
 
     /**
-     * The plain reading-order text of a real no-flash scan, copied from the device. Each printed row
-     * arrives on its own line with the unit, quantity and amounts in reading order — the shape the
-     * strict pattern is for, and the reason the plain text is offered to the battery alongside the
-     * column reconstruction.
+     * Plain reading-order text in which each printed row arrives on its own line with the unit,
+     * quantity and amounts in reading order — the shape the strict pattern is for, and the reason
+     * the plain text is offered to the battery alongside the column reconstruction.
      */
     @Test
     fun `the plain text of a real scan reads row by row`() {

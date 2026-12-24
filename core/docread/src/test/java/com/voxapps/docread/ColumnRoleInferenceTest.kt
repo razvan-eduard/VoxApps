@@ -7,11 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Roles worked out from the figures alone, on the columns of a real scanned table.
+ * Roles worked out from the figures alone, on the columns of a scanned table.
  *
- * The columns below are lifted from a genuine reconstruction, gaps included — long descriptions
- * wrapped, and the cells they displaced are the nulls. Nothing here is told what any column means,
- * what language the document is in, or what its headings said.
+ * The columns below are those of a reconstruction, gaps included — long descriptions wrapped, and
+ * the cells they displaced are the nulls. Nothing here is told what any column means, what language
+ * the document is in, or what its headings said.
  */
 class ColumnRoleInferenceTest {
 
