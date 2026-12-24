@@ -1,11 +1,11 @@
 package com.voxapps.location
 
 /**
- * The seam a host app implements over its own existing settings repo (DataStore-backed) so
+ * The seam a host app implements over its own settings repo (DataStore-backed) so
  * [VoxLocationResolver] and [com.voxapps.location.ui.VoxLocationSettingsCard] never depend on any
- * particular app's persistence layer. Sync reads mirror the existing per-app settings-repo
- * convention (an in-memory snapshot backing instant Compose reads); writes are suspend since
- * they hit DataStore.
+ * particular app's persistence layer. The cached fix is kept out of that repo, in the
+ * SharedPreferences file of [PrefsCachedFix]. Reads are synchronous, so a composable can take its
+ * initial state from them; writes are suspend since most of them hit DataStore.
  */
 interface VoxLocationStore {
     fun getCachedLocationSync(): CachedCoordinate?

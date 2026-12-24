@@ -16,9 +16,10 @@ import java.util.zip.ZipOutputStream
 private const val TAG = "VoxAttachmentZipUtil"
 
 /**
- * Generalizes the near-identical attachment zip build/extract pairs every export/import handler in
- * this codebase used to hand-roll (Notes/Calendar/Expenses' two pairs). Best-effort throughout:
- * bundling attachments must never block the JSON export/import itself.
+ * Builds and extracts the attachment zips of the export/import handlers — one for Notes, one for
+ * Calendar, two for Expenses. Best-effort: bundling attachments must never block the JSON
+ * export/import itself. So [build] answers a failure with null; [extract] throws, and its callers
+ * catch that and go on without the files.
  */
 object VoxAttachmentZipUtil {
 
@@ -77,8 +78,7 @@ object VoxAttachmentZipUtil {
 
     /**
      * Extracts every entry of the zip at [uri] into `context.filesDir/[dirName]`, flattening every
-     * entry name to its bare filename first (zip-slip defense) — identical shape in every
-     * pre-existing per-app copy.
+     * entry name to its bare filename first (zip-slip defense).
      */
     fun extract(context: Context, dirName: String, uri: Uri) {
         val targetDir = File(context.filesDir, dirName).apply { mkdirs() }

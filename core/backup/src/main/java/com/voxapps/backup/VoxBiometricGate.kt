@@ -6,9 +6,11 @@ fun interface VoxSessionValidityCheck {
 }
 
 /**
- * The `isBiometricRequired && !sessionManager.isSessionValid(...)` gate duplicated at the top of
- * every export()/import() in Expenses/Notes/Calendar's handlers — an export/import request while
- * the app is locked must never touch the DB.
+ * The lock check at the top of a backup's export and import in Expenses, Notes and Calendar — an
+ * export/import request while the app is locked must never touch the DB. Locked means that the app
+ * requires a biometric unlock and has no valid session; nothing here prompts for one. The reads,
+ * the device sync and the screens of these apps write the same condition out by hand, so a change
+ * of it goes there too.
  */
 object VoxBiometricGate {
     fun isLocked(

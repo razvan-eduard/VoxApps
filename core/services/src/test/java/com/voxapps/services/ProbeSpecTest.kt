@@ -49,8 +49,8 @@ class ProbeSpecTest {
     }
 
     /**
-     * A search API's endpoint is complete but answers nothing without arguments: probing it bare
-     * gets a 400, which would read as "unreachable" for a service that is up and working.
+     * An endpoint can be complete and still answer nothing without arguments: probing this one bare
+     * gets an error, which would read as "unreachable" for a service that is up and working.
      */
     @Test
     fun `a query-only probe keeps the endpoint and adds arguments`() {

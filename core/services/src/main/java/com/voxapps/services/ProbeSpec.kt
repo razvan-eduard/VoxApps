@@ -5,12 +5,8 @@ import com.voxapps.logging.Logger
 /**
  * Everything needed to ask a remote service "are you there, and do you accept this credential?".
  *
- * One type for every family of service the app declares — engines, search providers, API
- * integrations, media backends. They arrived with three vocabularies and three separate tests: a
- * search provider ran a real query with a dummy term and then special-cased OpenAI to list models
- * instead; an engine probed a declared URL; an integration was never tested at all and reported
- * "connected" from the presence of a token in local storage. The differences were in the words, not
- * in the question.
+ * One type for every family of service that a schema declares — engines, search providers, API
+ * integrations, media backends, rate providers. They differ in the words, not in the question.
  *
  * [credential] is already resolved by the caller — this type never reaches into settings, so a probe
  * cannot be told to read a credential the caller did not intend to hand over.
@@ -66,18 +62,19 @@ data class ProbeSpec(
          *  - `models`     → appended to the endpoint, for a service whose base URL is a base;
          *  - `/v1/models` → from the host root, for an endpoint that is already a full path;
          *  - `?q=London`  → the endpoint with a query, for a service that answers nothing without
-         *                   arguments — every search API, whose bare endpoint returns 400.
+         *                   arguments — most search APIs, whose endpoint is the call itself.
          *
-         * These are ordinary relative-URL resolution, and each is needed by something: Spotify's
-         * endpoint is a base (`…/v1`) so its probe hangs off it; a search provider's endpoint is the
-         * working call itself (`…/v1/chat/completions`) and its cheap sibling is `/v1/models`; a
-         * weather endpoint is complete already and needs only arguments.
+         * A bare `models` is always appended: it does not replace the last segment of the endpoint,
+         * as it would in a link on a page. The last three are each needed by something: Spotify's
+         * endpoint is a base (`…/v1`) so its probe hangs off it; OpenAI's as a search provider is
+         * the working call itself (`…/v1/chat/completions`) and its cheap sibling is `/v1/models`;
+         * a weather endpoint is complete already and needs only arguments.
          *
          * **A probe is always a path, never a URL.** An absolute one is refused, and that is a
          * security boundary rather than a style rule: these schemas can be served from a repository
          * the user configured, the probe carries the service's credential, and a path can only ever
-         * reach the host `endpoint` already names. Nothing in practice needs more — the working
-         * endpoints are POSTs, so their probes are siblings like `/models`, `/me` and `/health`.
+         * reach the host `endpoint` already names. Nothing in practice needs more: the probes in
+         * the schemas are paths like `models`, `me` and `health`, or arguments for the endpoint.
          *
          * Returns null when there is nothing to probe, which is how "not testable" is expressed —
          * by the absence of a declaration rather than by a list in code.
@@ -103,8 +100,8 @@ data class ProbeSpec(
          *
          * Public because a probe is not the only relative URL a declaration carries — a rate
          * provider's own call is another — and two fields resolving the same syntax differently is
-         * a trap rather than a nicety. It cost exactly that once: a `/v1/latest` that the prober
-         * read as host-relative and the caller read as endpoint-relative, producing `/v1/v1/latest`.
+         * a trap rather than a nicety: the probe would pass while the call beside it goes to
+         * another path.
          */
         fun resolve(endpoint: String?, relative: String?): String? {
             val base = endpoint?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null

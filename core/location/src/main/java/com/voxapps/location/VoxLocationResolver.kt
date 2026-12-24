@@ -35,8 +35,8 @@ interface LiveLocationProvider {
 }
 
 /**
- * Real [LiveLocationProvider] — GPS provider first, network provider as fallback, mirroring the
- * behavior both pre-unification LocationHelper/ExpensesLocationHelper implementations shared.
+ * Real [LiveLocationProvider] — GPS provider first, network provider as fallback: for the
+ * last-known fix where GPS is off or holds none, for a fresh one only where GPS is off.
  */
 class AndroidLiveLocationProvider(private val context: Context) : LiveLocationProvider {
 
@@ -97,8 +97,7 @@ class AndroidLiveLocationProvider(private val context: Context) : LiveLocationPr
 }
 
 /**
- * Merges vox-commander's `LocationHelper` and vox-expenses' `ExpensesLocationHelper` into one
- * priority chain:
+ * Resolves the user's location through one priority chain:
  *  1. [VoxLocationStore.getAlwaysUseHomeTownSync] on -> Home Town, no GPS attempt at all.
  *  2. Live fix (last-known, then a fresh-fix request up to [freshFixTimeoutMillis]) -> cache it
  *     (+ reverse geocode if [needsReverseGeocode]) and return it.
@@ -106,8 +105,7 @@ class AndroidLiveLocationProvider(private val context: Context) : LiveLocationPr
  *  4. Home Town, if set.
  *  5. null.
  *
- * This preserves the exact attempt order both pre-unification helpers already used (live beats
- * cache beats manual fallback) — the only new behavior is step 1's short-circuit.
+ * So live beats cache beats manual fallback, unless step 1 short-circuits the chain.
  */
 class VoxLocationResolver(
     private val store: VoxLocationStore,
@@ -168,9 +166,9 @@ class VoxLocationResolver(
         )
 
         /**
-         * Sets Always-use-Home-Town and clears the cache atomically — toggling this on must wipe
-         * any existing cached fix (spec: "no gps lock is ever tried" while it's on, and a
-         * previously cached fix shouldn't cheat around that).
+         * Sets Always-use-Home-Town and, when toggling it on, clears the cached fix in a second
+         * write. While it is on, [resolveLocation] returns ahead of the cache; the wipe keeps it
+         * from handing out a fix from before once the toggle is off again.
          */
         suspend fun setAlwaysUseHomeTown(store: VoxLocationStore, enabled: Boolean) {
             store.setAlwaysUseHomeTown(enabled)

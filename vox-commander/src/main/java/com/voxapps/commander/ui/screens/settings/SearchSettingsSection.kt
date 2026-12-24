@@ -79,8 +79,8 @@ private fun CommanderLocationSettingsSection(
     context: android.content.Context
 ) {
     val store = remember(settingsRepo) { CommanderLocationStore(context, settingsRepo) }
-    // needsReverseGeocode = true: Commander gains Nominatim place names for the "last known
-    // location" display, matching what vox-expenses already resolves for its city field.
+    // needsReverseGeocode = true: a refresh asks Nominatim for the place name of the fix, which the
+    // "last known location" line shows ahead of the coordinates.
     val resolver = remember(store) { VoxLocationResolver.create(context, store, needsReverseGeocode = true) }
 
     var homeTown by remember { mutableStateOf(store.getHomeTownSync()) }

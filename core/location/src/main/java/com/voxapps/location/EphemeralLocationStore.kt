@@ -3,8 +3,8 @@ package com.voxapps.location
 /**
  * A [VoxLocationStore] that remembers nothing — for hosts whose location use is strictly "where am
  * I right now" with no cache, no Home Town, no TTL (vox-calendar's GPS lock). Every read answers
- * empty and every write is dropped, so [VoxLocationResolver] built on this always attempts a live
- * fix and never falls back to stale state.
+ * empty and every write is dropped, so [VoxLocationResolver] built on this has its live step alone:
+ * the phone's last-known fix, however old, else a fresh one.
  */
 class EphemeralLocationStore : VoxLocationStore {
     override fun getCachedLocationSync(): CachedCoordinate? = null

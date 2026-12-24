@@ -4,15 +4,16 @@ import androidx.compose.runtime.Stable
 import com.voxapps.design.selection.VoxSelection
 
 /**
- * The multi-select contract of [CalendarView]'s agenda list, lifted out of the apps: holding a row
- * starts a selection, tapping one toggles membership while a selection is under way and does the
- * row's ordinary thing when none is — [VoxSelection]'s grammar, applied to calendar items the same
- * way in every app that shows them.
+ * The multi-select contract of [CalendarView]'s agenda list: holding a row starts a selection,
+ * tapping one toggles membership while a selection is under way and does the row's ordinary thing
+ * when none is — [VoxSelection]'s grammar, applied to calendar items the same way in every app that
+ * shows them.
  *
  * The apps keep everything that is genuinely theirs: they own the [VoxSelection] (so the top bar,
  * select-all, and the actions offered over a selection stay app-defined), they say which stable key
  * identifies an item, and their `itemContent` draws its own selected state. What lives here is only
- * the grammar — so a calendar list never selects one way in one app and another way in the next.
+ * the grammar — so a calendar list selects the same way in each of them, but for a gesture that an
+ * app leaves unbound (Calendar does, for holding an entry of a subscribed calendar).
  */
 @Stable
 class CalendarSelection<T>(

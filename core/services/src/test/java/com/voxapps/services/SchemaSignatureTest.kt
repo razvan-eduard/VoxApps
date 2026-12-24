@@ -8,8 +8,9 @@ import org.junit.Test
 /**
  * The rule that decides whether a fetched schema may change what the app does.
  *
- * These schemas name engine endpoints and carry the NLU prompt, and they are adopted unattended at
- * every launch — so "which repository is this, and is it signed" is the whole of the trust decision.
+ * These schemas name engine endpoints and carry the NLU prompt, and while repository updates are on
+ * they are adopted unattended at launch — so "which repository is this, and is it signed" is the
+ * whole of the trust decision.
  */
 class SchemaSignatureTest {
 
@@ -29,9 +30,9 @@ class SchemaSignatureTest {
     }
 
     /**
-     * The project was VoxCommander before VoxApps, and the URL is persisted per install. An install
-     * that saved the old name follows the same repository — demoting it to "a fork" would quietly
-     * downgrade every existing user from signed to unverified on upgrade.
+     * GitHub redirects this address to the default one, and the URL is persisted per install. An
+     * install that saved it follows the same repository — demoting it to "a fork" would quietly
+     * accept its schemas without a signature.
      */
     @Test
     fun `the pre-rename name is still the same repository`() {

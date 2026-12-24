@@ -6,7 +6,7 @@ package com.voxapps.recordflow
  * The split is not arbitrary. What is shared between satellites is the *order* of the steps and the
  * rule that chooses between them — both of which live in [RecordFlow] and [RecordFlowPolicy]. What
  * cannot be shared is anything that touches a satellite's own vocabulary: what counts as proved,
- * what to ask a model, how to read its answer, and what a record even is. Those are the six members
+ * what to ask a model, how to read its answer, and what a record even is. Those are the members
  * below, and a satellite that implements them gets the flow rather than writing one.
  *
  * @param I the raw input — an utterance, a page's text, a notification's title and body.
@@ -22,8 +22,10 @@ interface RecordFlowSpec<I, T, P> {
     val support: FlowSupport
 
     /**
-     * The satellite's task identifier, stamped on the request so the reply routes back here. Owned
-     * entirely by the satellite — nothing in core or in Commander reads it.
+     * The satellite's task identifier, stamped on the request so the reply routes back here. Its
+     * wording is the satellite's own, and Commander hands it back as it came. The request queue of
+     * `:core:ipc` does compare it: a request under a task that still waits for an answer counts as
+     * a repetition of the one that waits.
      */
     val taskId: String
 
@@ -45,8 +47,9 @@ interface RecordFlowSpec<I, T, P> {
      * elsewhere.
      *
      * Voice is the case: the utterance is heard by Commander, which already holds the satellite's
-     * template and puts the words into it. So there is no reading to narrow against at the moment
-     * the question is written, and what the satellite hands over is a form rather than a sentence.
+     * template and puts its own decomposition of the sentence into it. So there is no reading to
+     * narrow against at the moment the question is written, and what the satellite hands over is a
+     * form rather than a sentence.
      *
      * Null means this flow cannot be served that way, which is the honest answer for anything whose
      * question depends on what the device already established. A satellite that returns a template
@@ -70,14 +73,16 @@ interface RecordFlowSpec<I, T, P> {
      *
      * [reading] is null when a reply arrived and the reading behind it could not be recovered. That
      * is the ordinary case rather than a failure: the two halves of this flow are separated by a
-     * process boundary, and the bus carries the answer back, not the question. A satellite that
-     * needs its reading at that point persists it against the request and hands it back here; one
-     * that does not — because the reply already contains everything the record needs — simply reads
-     * null as "the answer is all there is".
+     * process boundary, and the bus carries the answer back, with the input beside it only where
+     * Commander composed the request. A satellite that needs its reading at that point persists it
+     * against the request, or reads the input again, and hands it back here; one that does not —
+     * because the reply already contains everything the record needs — simply reads null as "the
+     * answer is all there is".
      *
-     * Per-capture facts that are neither reading nor reply — a staged photograph's name, the record
-     * being amended — belong on the spec itself, which is built once per capture and is the only
-     * thing present in both halves.
+     * Per-capture facts that are neither reading nor reply — a staged photograph's name, the group
+     * of its pages — belong on the spec itself. It is built anew for each half: the sender writes
+     * such a fact into the task, which the reply brings back, and the receiver of the reply builds
+     * the spec from it.
      *
      * @return the new record's id, or null if nothing was written after all.
      */

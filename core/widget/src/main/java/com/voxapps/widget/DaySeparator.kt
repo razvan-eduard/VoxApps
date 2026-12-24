@@ -31,16 +31,15 @@ enum class DaySeparatorStyle {
 /**
  * The day heading between groups of rows in a home-screen widget.
  *
- * Three widgets drew this, and two of them were byte-identical while the third differed in exactly
- * one decision: whether today gets a pill. That decision is the parameter; everything else — the
- * centring, the weights, the sizes, the theme colour — was never app-specific and is written here
- * once.
+ * The widgets differ in one decision here: whether today gets a pill. That decision is [style];
+ * everything else — the centring, the weights, the sizes, the theme colour — is not app-specific
+ * and is written here once.
  *
- * The *text* is not shared, deliberately. Each widget says something different about today ("Today",
- * "Today, 9 Aug", "Up next (Today, 9 Aug)") because each is heading a different kind of list, and
- * folding that into a parameterised sentence would take three call sites' worth of wording into one
- * place that has no idea what any of them are listing. [WidgetDayFormats] shares the date patterns
- * they build those sentences from.
+ * The *text* is not shared, deliberately. Each widget says something different about today
+ * ("Today", "Today, 9 Aug" with the day's total, "Up next (Today, 9 Aug)") because each is heading
+ * a different kind of list, and folding that into a parameterised sentence would take the wording
+ * of every call site into one place that has no idea what any of them are listing.
+ * [WidgetDayFormats] shares the date patterns they build those sentences from.
  *
  * This is a Glance composable: a widget cannot use the app's Compose UI day header, since the two
  * are different composition worlds despite the identical-looking code.

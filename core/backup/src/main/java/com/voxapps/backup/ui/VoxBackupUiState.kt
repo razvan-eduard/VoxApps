@@ -4,18 +4,18 @@ import com.voxapps.backup.VoxImportMode
 
 /**
  * What [VoxBackupSettingsCard] renders. The four `include*` booleans deliberately mirror Hub's own
- * `AppBackupConfig` shape/names exactly — this card and Hub's per-app chips represent one shared
- * concept (what this app's next local backup/restore includes), not two independently-drifting
- * toggle sets.
+ * `AppBackupConfig` shape/names exactly — this card and Hub's per-app switches represent one
+ * shared concept (what a backup of this app includes), not two independently-drifting toggle sets.
+ * A restore reads none of them.
  */
 data class VoxBackupUiState(
     val includeSettings: Boolean = true,
     val includeData: Boolean = true,
     val includeApiKeys: Boolean = false,
     val includeAttachments: Boolean = false,
-    /** Governs only this app's own local restore-from-file action — an IPC-triggered import
-     *  (whether from Hub's manual button or its scheduler) always carries its own explicit mode,
-     *  completely independent of this value. */
+    /** Governs only this app's own local restore-from-file action — an import over IPC goes by the
+     *  mode in its own command ([com.voxapps.ipc.VoxCommand.importMode]), completely independent of
+     *  this value. */
     val importMode: VoxImportMode = VoxImportMode.MERGE,
     val isBusy: Boolean = false,
     val lastResultMessage: String? = null

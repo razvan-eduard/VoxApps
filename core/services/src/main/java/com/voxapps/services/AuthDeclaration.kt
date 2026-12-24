@@ -3,14 +3,13 @@ package com.voxapps.services
 import com.google.gson.annotations.SerializedName
 
 /**
- * How a declared service authenticates — one shape, parsed from every schema that describes one.
+ * How a declared service authenticates — one shape, parsed from the `auth` block of an engine, a
+ * search provider or an API integration.
  *
- * `models.json`, `virtual_models.json`, `search_definitions.json` and `api_integrations.json` all
- * describe services that need a credential, and each said so differently: a capability plus an
- * implied bearer header, a `{apiKey}` placeholder buried in a query template, and an `auth` block
- * with a `type`. The same three facts every time — how the credential attaches, what it is called
- * when it goes in the URL, and where to obtain one — written three ways, so the code that used them
- * was written three times too.
+ * `virtual_models.json`, `search_definitions.json` and `api_integrations.json` all describe
+ * services that need a credential, and each has to say how it attaches and, where it goes in the
+ * URL, what it is called there. An OAuth service also says how its token is obtained. As they say
+ * it in one shape, one piece of code reads them all.
  *
  * [style] is a closed set the app implements ([ProbeSpec.AuthStyle]); a declaration selects among
  * them rather than describing a new one. Everything else here is data — which is why this lives
@@ -18,18 +17,17 @@ import com.google.gson.annotations.SerializedName
  * and turning them into a client config is the consuming app's business.
  */
 data class AuthDeclaration(
-    /** `bearer` | `query` | `oauth2` | `none`. Read from `type` as well, for copies written before
-     *  the vocabulary was shared — a schema can be served from a repository that has not caught up. */
+    /** `bearer` | `query` | `oauth2` | `none`. Where it is absent, [type] is read in its place: a
+     *  schema can be served from a repository that spells the field that way. */
     val style: String? = null,
     val type: String? = null,
 
     /** Which OAuth flow, when [style] is `oauth2`: `pkce` | `authorization_code`.
      *
      *  Separate from [style] because they answer different questions — the family decides how the
-     *  credential attaches to a request, the flow decides how it was obtained. They used to share
-     *  the `type` field (`oauth2_pkce`), which meant the variant lived in the field documented as
-     *  the outdated spelling, and reading the vocabulary's own `style` alone put every service on
-     *  PKCE regardless of what it declared. */
+     *  credential attaches to a request, the flow decides how it was obtained. In a declaration
+     *  without it, [type] can name the flow (`oauth2_authorization_code`); one that names none is
+     *  taken for PKCE. */
     val flow: String? = null,
 
     /** Parameter name when the credential travels in the URL: `key` for Gemini and WeatherAPI. */
@@ -53,7 +51,7 @@ data class AuthDeclaration(
      *  rather than being written out again in the dialog. */
     @SerializedName("setup_help_keys") val setupHelpKeys: List<String> = emptyList()
 ) {
-    /** The declared style, falling back to the older `type` spelling, then to none. */
+    /** The declared style, falling back to the `type` spelling, then to none. */
     val effectiveStyle: String get() = (style ?: type ?: STYLE_NONE).lowercase()
 
     val isOAuth: Boolean get() = effectiveStyle.startsWith(STYLE_OAUTH2)
@@ -80,7 +78,7 @@ data class AuthDeclaration(
         const val FLOW_PKCE = "pkce"
         const val FLOW_AUTHORIZATION_CODE = "authorization_code"
 
-        /** What almost every key-in-URL service calls it, so a declaration need not repeat it. */
+        /** The parameter name where a declaration gives none, as Gemini and WeatherAPI call it. */
         const val DEFAULT_QUERY_PARAM = "key"
     }
 }

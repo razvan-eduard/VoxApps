@@ -49,7 +49,7 @@ enum class AskScope {
  * cannot mean anything, so a combination is either on this list or impossible.
  *
  * The order is the order a settings screen shows: by how much is sent first, and within that, by how
- * much lands unread. Each rung includes what the one before it does.
+ * much lands unread. Each rung sends at least as much as the one before it.
  *
  * The levels deliberately do not describe what a model *does*. What a model contributes differs per
  * satellite — a spoken sentence is already a whole note, while the same sentence is only half an
@@ -62,11 +62,13 @@ enum class LlmLevel(
     private val appliesBody: Boolean
 ) {
     /**
-     * Cold in both directions. Nothing is sent, and nothing is accepted back — not a value, not a
-     * suggestion.
+     * Cold in both directions. A capture at this rung sends nothing, so there is no answer to
+     * accept — not a value, not a suggestion.
      *
-     * The only rung whose promise is about the device rather than about the record, and it is kept by
-     * never composing a request at all.
+     * The only rung whose promise is about the device rather than about the record, and it is kept
+     * by never composing a request at all. Two things that a wider rung leaves behind are outside
+     * it. A request in the queue still goes out again, and its reply still arrives. And Commander
+     * fills the voice template that it has cached until a schema of this rung replaces it.
      */
     NONE(AskScope.NOTHING, appliesHead = false, appliesBody = false),
 
@@ -162,19 +164,20 @@ data class FlowSupport(
      * Whether an answer can be *offered* here rather than written.
      *
      * A capability, not a preference: offering requires somewhere to put the proposal and a way to
-     * accept it field by field. Only [LlmLevel.NONE] and [LlmLevel.FULL] never need it, so a
-     * satellite without that surface can support only those two — enforced here rather than left to
-     * be discovered later as answers that quietly applied themselves.
+     * accept it field by field. A level that writes all it asks for never needs it
+     * ([LlmLevel.offersAnything] is false), so a satellite without that surface can support only
+     * those — enforced here rather than left to be discovered later as answers that quietly applied
+     * themselves.
      */
     val suggestsAnswers: Boolean = false,
     /**
      * Which halves this record actually has.
      *
-     * Not every record has both. A note's text is the record rather than a machine's answer about
-     * it, so the only thing a model contributes is a title and a category — coarse fields, and
-     * nothing else. Declaring that keeps the screen from offering a choice about fine detail the
-     * record does not have, and keeps the two rungs that differ only in how the fine detail is
-     * treated from being offered as if they differed at all.
+     * Not every record has both. What a model adds to a note is a tidied text, a title and a
+     * category: all of it counts as coarse, and there is no fine detail. Declaring that keeps the
+     * screen from offering a choice about fine detail the record does not have, and keeps the two
+     * rungs that differ only in how the fine detail is treated from being offered as if they
+     * differed at all.
      */
     val weights: Set<FieldWeight> = FieldWeight.entries.toSet()
 ) {

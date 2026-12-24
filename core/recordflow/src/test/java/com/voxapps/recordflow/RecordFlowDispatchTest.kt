@@ -8,10 +8,9 @@ import org.junit.Test
 /**
  * The promise the coldest rung makes, enforced where every satellite inherits it.
  *
- * Each app used to keep this guarantee in its own capture path, which meant each app could lose it
- * on its own. Asserted here instead: at a level that stays on the device, [RecordFlow.dispatch] must
- * not so much as ask the satellite for a prompt — not merely refrain from sending one, since a
- * prompt composed and then dropped has already read the input it was built from.
+ * At a level that stays on the device, [RecordFlow.dispatch] must not so much as ask the satellite
+ * for a prompt — not merely refrain from sending one, since a prompt composed and then dropped has
+ * already read the input it was built from.
  */
 class RecordFlowDispatchTest {
 

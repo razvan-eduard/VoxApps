@@ -7,9 +7,10 @@ import org.junit.Test
 
 /**
  * `:core:backup` doesn't depend on vox-hub, so this can't call Hub's real `ExportImportUtil`
- * directly — instead these tests replicate its exact documented shape
- * (`{"exported_at":..., "schema_version":1, "apps":{"<domain>":{...}}}`) as a golden fixture, so a
- * drift between the two independent implementations shows up here rather than only at runtime.
+ * directly — instead these tests replicate its documented shape, less the optional `missing_apps`
+ * (`{"exported_at":..., "schema_version":1, "apps":{"<domain>":{...}}}`), as a golden fixture, so a
+ * [VoxBackupDocument] that drifts from it shows up here rather than only at runtime. A change on
+ * Hub's side alone doesn't.
  */
 class VoxBackupDocumentTest {
 

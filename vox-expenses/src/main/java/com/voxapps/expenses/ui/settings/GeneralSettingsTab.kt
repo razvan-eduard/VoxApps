@@ -61,8 +61,8 @@ fun GeneralSettingsTab(
         modifier = modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // The same section Commander shows, from :core:design — this app reads a schema of its own
-        // (the currency services) and can follow a fork just as well.
+        // The same section Commander shows, from :core:design — this app reads schemas of its own
+        // (the currency services among them) and can follow a fork just as well.
         val scope = rememberCoroutineScope()
         SettingsSectionCard(languageManager.getString("schema_updates_section")) {
             SchemaUpdatesSection(
@@ -328,8 +328,9 @@ private fun ExpensesLocationSettingsSection(settingsRepo: ExpensesSettingsReposi
     val scope = rememberCoroutineScope()
 
     val store = remember(settingsRepo) { ExpensesLocationStore(context, settingsRepo) }
-    // needsReverseGeocode = true: matches resolveCurrentCityName's existing behavior for the
-    // location prefill feature — the same Nominatim resolution is now also shown here.
+    // needsReverseGeocode = true, as in resolveCurrentCityName: the card shows the place name of
+    // the fix, and a refresh here also stores the fix that the location prefill falls back to —
+    // without a name it would fill in nothing.
     val resolver = remember(store) { VoxLocationResolver.create(context, store, needsReverseGeocode = true) }
 
     var homeTown by remember { mutableStateOf(store.getHomeTownSync()) }

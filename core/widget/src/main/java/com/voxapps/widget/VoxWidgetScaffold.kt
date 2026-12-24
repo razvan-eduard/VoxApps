@@ -32,13 +32,6 @@ import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import java.time.LocalDate
 
-/**
- * The frame every Vox records widget shares: title header with the three scan-mode icons, a
- * locked placeholder, the content slot, and the bottom "+ add" button. Three widgets drew this
- * byte-identically before it lived here; what an app owns is its rows, its intents/actions, and
- * its strings — resolved text arrives as parameters, since `:core:widget` has no LanguageManager.
- */
-
 /** The header's three scan-mode icons. [enabled] only recolors — a tap on a dimmed icon still
  *  fires its action, whose app-side handler explains what's missing via toast. Each mode keeps
  *  its color (red/single, yellow/stitch, green/batch) so the three are distinguishable at a
@@ -53,6 +46,13 @@ class WidgetScanRow(
     val batchDescription: String
 )
 
+/**
+ * The frame every Vox records widget shares: title header with the three scan-mode icons, a
+ * locked placeholder, the content slot, and the bottom "+ add" button. The icons are left out where
+ * [scan] is null, the button where [addButtonText] or [addAction] is. What an app owns is its rows,
+ * its intents/actions, and its strings — resolved text arrives as parameters, since `:core:widget`
+ * has no LanguageManager.
+ */
 @Composable
 fun VoxWidgetScaffold(
     title: String,
@@ -60,7 +60,7 @@ fun VoxWidgetScaffold(
     locked: Boolean,
     lockedText: String,
     scan: WidgetScanRow?,
-    // Both null = no bottom add button (a widget whose content is itself the add surface).
+    // Either null = no bottom add button, as on the widget that shows a single to-do list.
     addButtonText: String? = null,
     addAction: Action? = null,
     content: @Composable () -> Unit
@@ -180,12 +180,15 @@ data class WidgetDayChrome(
 private const val TODAY_BACKGROUND_TINT_ALPHA = 0.22f
 
 /**
- * The day-grouped list every records widget renders: one card per day with a
+ * The day-grouped list of the calendar and the expenses widget: one card per day with a
  * [DaySeparatorLabel] heading, chrome per [WidgetDayChrome], and the app's own rows inside.
  * Grouping/ordering stays with the caller — which days appear, in which order, what today pins
- * to, is each widget's semantics ("recent" vs "upcoming"); this renders whatever arrives, in
- * the order it arrives. [dayItemsContent] receives the whole day's items rather than one at a
+ * to, is each widget's semantics ("recent" vs "upcoming"); this renders the days that arrive, in
+ * the order they arrive. [dayItemsContent] receives the whole day's items rather than one at a
  * time, so a widget can interleave its own furniture between rows (the calendar's now-splitter).
+ *
+ * A day is one lazy item with all of its rows in one Column. Glance caps how many children a Column
+ * can hold and leaves the rest out, so a day with many rows is cut short.
  */
 @Composable
 fun <T> WidgetDayCards(
@@ -222,8 +225,8 @@ fun <T> WidgetDayCards(
 
             when {
                 (chrome.borderEnabled && !isToday) || showTodayRing -> {
-                    // Bordered card: historical days use borderColor, today (when the effect's
-                    // style calls for a ring) uses todayColor instead.
+                    // Bordered card: today uses todayColor (when the effect's style calls for a
+                    // ring), every other day borderColor.
                     val ringColor = if (showTodayRing) chrome.todayColor else chrome.borderColor
                     Box(
                         modifier = GlanceModifier
@@ -274,7 +277,7 @@ fun <T> WidgetDayCards(
                     }
                 }
                 else -> {
-                    // Clean layout: no highlight for today, or border disabled and today-effect off.
+                    // Clean layout: today without an effect, or another day with the border off.
                     Column(modifier = GlanceModifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).padding(bottom = gap)) {
                         dayContent()
                     }

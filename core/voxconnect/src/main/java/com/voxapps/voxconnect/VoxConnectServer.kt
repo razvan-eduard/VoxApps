@@ -44,13 +44,14 @@ import java.util.Collections
  * command language.
  *
  * Every route requires `Authorization: Bearer <deviceId>` naming an entry in [deviceStore] —
- * including `/events`, checked manually right after the WebSocket upgrade since Ktor's `webSocket {}`
- * DSL has no route-level auth hook the way `get`/`post` do. POST bodies are [AesGcmCipher]-encrypted
- * with that device's session key (so is every response), even on a trusted LAN — defense in depth,
- * since the transport itself is plain HTTP. GET routes carry no request payload to encrypt; only
- * their responses are. This server has no role in *establishing* a pairing — the PC generates the
- * pairing QR and the phone pushes its credential to a temporary listener the PC runs for that one
- * handshake (see [VoxConnectPairing]); this server only ever serves an already-paired device.
+ * including `/events`, checked manually right after the WebSocket upgrade, since [authenticated]
+ * works on the call of a plain route. The body of `/command` is [AesGcmCipher]-encrypted with that
+ * device's session key, and so is each response to a paired device, even on a trusted LAN — defense
+ * in depth, since the transport itself is plain HTTP. The rest travels in the clear: the device id,
+ * the action in the path of `/media/{action}`, the refusal of an unknown device and what `/events`
+ * pushes. This server has no role in *establishing* a pairing — the PC generates the pairing QR and
+ * the phone pushes its credential to a temporary listener the PC runs for that one handshake (see
+ * [VoxConnectPairing]); this server only ever serves an already-paired device.
  */
 class VoxConnectServer(
     private val context: Context,
@@ -69,13 +70,11 @@ class VoxConnectServer(
 
     fun start(port: Int) {
         if (server != null) return
-        // Without this, Ktor CIO's NIO selector binds a genuinely IPv6-only socket on this Android
-        // runtime (confirmed via `netstat`: `tcp6 [::]:PORT`, not dual-stack) even though the host
-        // is left as the "0.0.0.0" default — a desktop VoxConnect client connecting over plain IPv4
-        // then gets a silent TCP-level connect timeout (ICMP ping to the phone still succeeds; only
-        // the port is unreachable), which is indistinguishable from the phone actually being off the
-        // network. Forcing IPv4 here is a known, standard fix for this class of dual-stack binding
-        // mismatch and must be set before the very first socket opens.
+        // Without this, Ktor CIO's NIO selector binds a genuinely IPv6-only socket on the Android
+        // runtime, not a dual-stack one, even though the host is left as the "0.0.0.0" default — a
+        // desktop VoxConnect client connecting over plain IPv4 then gets a silent TCP-level connect
+        // timeout, though a ping to the phone succeeds: only the port is unreachable. It must be
+        // set before the very first socket opens.
         System.setProperty("java.net.preferIPv4Stack", "true")
         acquireLocks()
         server = embeddedServer(CIO, port = port) {
@@ -117,12 +116,14 @@ class VoxConnectServer(
         Logger.log("VoxConnect Bridge stopped", TAG)
     }
 
-    /** Confirmed on-device: without these, the WiFi radio's power-save mode on screen-off wedges
-     *  the embedded server's accept loop — the process survives and the socket stays bound, but no
-     *  new connection completes, and it never self-heals even once the screen wakes back up and WiFi
-     *  latency recovers; only a full app restart clears it. Held only while the bridge is enabled
-     *  (released in [stop]), a deliberate battery-for-reachability tradeoff — this server exists
-     *  specifically to stay reachable from a desktop client at any time. */
+    /** The WiFi radio's power-save mode on screen-off wedges the embedded server's accept loop: the
+     *  process survives and the socket stays bound, but no new connection completes, and it never
+     *  self-heals even once the screen wakes back up and WiFi latency recovers; only a full app
+     *  restart clears it. Of the two locks against that, the wake lock alone acts while the screen
+     *  is off: Android honours [WifiManager.WIFI_MODE_FULL_LOW_LATENCY] only with the screen on and
+     *  the app in the foreground. Held only while the bridge is enabled (released in [stop]), a
+     *  deliberate battery-for-reachability tradeoff — this server exists specifically to stay
+     *  reachable from a desktop client at any time. */
     private fun acquireLocks() {
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG:bridge").apply {
@@ -173,14 +174,12 @@ class VoxConnectServer(
     }
 
     private suspend fun RoutingContext.authenticated(block: suspend (PairedDevice) -> Unit) {
-        // Confirmed on-device: this Android CIO build leaves keep-alive HTTP connections in
-        // CLOSE_WAIT after VoxConnect's periodic polling (MediaCard every 15s, SyncEngine every
-        // 60s) is done with them — they're never reaped, and enough of them piling up eventually
+        // On Android, Ktor CIO leaves keep-alive HTTP connections in CLOSE_WAIT after VoxConnect's
+        // periodic polling is done with them — they're never reaped, and enough of them piling up
         // starves the server into accepting connections but never responding. Every plain HTTP
         // route (everything but the persistent /events WebSocket) is short-lived request/response
         // anyway, so there's no real cost to declaring the connection closed and letting each poll
-        // open a fresh one — cheap on a LAN, and it sidesteps the leak entirely rather than trying
-        // to reap it after the fact.
+        // open a fresh one — cheap on a LAN, and it leaves nothing to reap.
         call.response.header(HttpHeaders.Connection, "close")
         val header = call.request.header("Authorization")
         val deviceId = header?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotBlank() }

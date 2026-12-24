@@ -8,9 +8,8 @@ import org.junit.Test
 /**
  * The switch, stated as a table.
  *
- * Worth writing out in full rather than testing the interesting cases: this rule existed three times
- * in three shapes before it existed once, and every disagreement between those shapes was a case
- * nobody had written down. A table is the artefact that makes the next disagreement visible.
+ * Worth writing out in full rather than testing the interesting cases: a case that is not written
+ * down here is one where the rule can change without this test failing.
  */
 class RecordFlowPolicyTest {
 

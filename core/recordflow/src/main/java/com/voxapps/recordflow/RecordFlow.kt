@@ -10,10 +10,10 @@ private const val TAG = "RecordFlow"
  *
  * It comes in two halves because the flow genuinely has two halves. Asking a model crosses the
  * process boundary and comes back later through a broadcast, so no single call can carry a capture
- * from beginning to record. [dispatch] ends either with a record or with a request in flight;
- * [deliver] resumes when the answer arrives. Papering that over with one suspending call would
- * hide the only part of this flow that can fail silently — the answer that never comes — which is
- * why the durable queue exists in the first place.
+ * from beginning to record. [dispatch] ends with the capture written, kept for a person or dropped,
+ * or with a request in flight; [deliver] resumes when the answer arrives. Papering that over with
+ * one suspending call would hide the only part of this flow that can fail silently — the answer
+ * that never comes — which is why the durable queue exists in the first place.
  */
 object RecordFlow {
 

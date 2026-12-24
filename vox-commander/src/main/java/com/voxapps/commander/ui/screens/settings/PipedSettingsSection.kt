@@ -64,8 +64,8 @@ fun PipedSettingsSection(
              *
              * NewPipe parses YouTube on device, so what breaks is the parsing rather than the network,
              * and no HTTP status can report that — its test runs a real search and looks at the
-             * results. Routed through the same prober so it is bounded and logged like every other
-             * test, and shown in the same card so the screen does not need to know the difference.
+             * results. Routed through the same prober so it is logged like every other test, and
+             * shown in the same card.
              */
             if (selectedBackend?.isBuiltIn == true) {
                 Text(

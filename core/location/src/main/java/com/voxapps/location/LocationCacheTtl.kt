@@ -5,8 +5,8 @@ import java.util.concurrent.TimeUnit
 /**
  * How long a cached GPS fix stays usable before [VoxLocationResolver] falls through to Home Town.
  * [NONE] means "never trust the cache" (every resolve either gets a live fix or falls to Home
- * Town); [FOREVER] means a cached fix never expires on its own (only an explicit refresh replaces
- * it).
+ * Town); [FOREVER] means a cached fix never expires on its own (the next live fix replaces it all
+ * the same).
  */
 enum class LocationCacheTtl(private val maxAgeMillis: Long?) {
     NONE(0L),

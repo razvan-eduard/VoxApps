@@ -8,7 +8,7 @@ import com.voxapps.expenses.receiver.RescanGuard
 import com.voxapps.expenses.ui.widget.ExpensesWidget
 
 /**
- * Refreshes [ExpensesWidget] once a day, aligned to local midnight (scheduled by
+ * Refreshes [ExpensesWidget] once a day, the first run timed for local midnight (scheduled by
  * [WidgetMidnightRefreshScheduler]). Without this, the widget's "Today" label/highlight only
  * updates when unrelated data changes trigger a redraw (see ExpensesContainer's reactive
  * updateAll() collector) or the OS's own 30-minute updatePeriodMillis floor happens to fire, so it
