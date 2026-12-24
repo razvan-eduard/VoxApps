@@ -10,11 +10,11 @@ package com.voxapps.datahygiene
  * ```
  *
  * These are a **wire contract between two devices**, not incidental strings: the writing side and the
- * reading side are separate code paths in separate apps, and until now both spelled every key as a
- * raw literal. A typo on one side produces no compile error and no runtime exception — the reader
- * simply finds nothing under the misspelled key and silently syncs zero records, which looks
- * identical to "the peer had no changes". Naming them here makes the two sides fail to compile
- * instead of failing quietly.
+ * reading side are separate code paths — a satellite's export on one phone, its merge on the other,
+ * and vox-hub in between on both. With raw literals, a typo on one side produces no compile error and
+ * no runtime exception — the reader simply finds nothing under the misspelled key and silently syncs
+ * zero records, which looks identical to "the peer had no changes". Naming the keys here makes that
+ * typo fail to compile instead of failing quietly.
  *
  * vox-hub's `SyncOrchestrator` uses [EMPTY_DELTA] from here as well, so the empty case can't drift
  * from the populated one.
@@ -43,9 +43,9 @@ object SyncDeltaKeys {
      *  reads it back; Hub just loops until it stops appearing. */
     const val NEXT_CURSOR = "nextCursor"
 
-    /** Merge-result counters — every `OP_SYNC_MERGE` reply's [text] is `{"inserted":n,"updated":n,
-     *  "deleted":n}` so Hub can sum a paged session into one per-app summary without scraping
-     *  free-form prose. */
+    /** Merge-result counters — the `text` of a successful `OP_SYNC_MERGE` reply is
+     *  `{"inserted":n,"updated":n,"deleted":n}`, so Hub can sum a paged session into one per-app
+     *  summary without scraping free-form prose. A refused merge carries a message there instead. */
     const val INSERTED = "inserted"
     const val UPDATED = "updated"
     const val DELETED = "deleted"

@@ -29,10 +29,10 @@ import java.time.LocalDate
 
 /** Preset swatches (index into [VoxColorPalette.presets]) auto-applied the moment a color-using
  *  effect is turned on from [TodayEffect.NONE] — orange for Fire, cyan for Glow, blue for Waves,
- *  magenta for Neon Pulse — so the color picker never opens with nothing visibly selected (the raw
- *  default color didn't line up with any preset swatch, so switching effects left the picker looking
- *  unset even though a color was stored). Rainbow has no entry since [TodayEffect.usesColor] is
- *  false for it — the pre-select logic is skipped generically, not by name. */
+ *  magenta for Neon Pulse — so each effect starts in a color of its own, whatever color is stored. A
+ *  change from one effect to another keeps the color. Rainbow has no entry since
+ *  [TodayEffect.usesColor] is false for it — the pre-select logic is skipped generically, not by
+ *  name. */
 private const val FIRE_PRESET_INDEX = 1
 private const val GLOW_PRESET_INDEX = 5
 private const val WAVES_PRESET_INDEX = 6
@@ -78,8 +78,8 @@ data class TodayEffectSettings(
     val primaryColor: Long,
     val secondaryColor: Long?,
     val speedMultiplier: Float,
-    /** Whether the effect also draws in the home-screen widget's static "today" card, independent
-     *  of whether it's on in-app. `null` (with [onShowInWidgetChange] also `null`) hides the toggle
+    /** Whether the effect also draws in the home-screen widget's static "today" card; off, it draws
+     *  in the app alone. `null` (with [onShowInWidgetChange] also `null`) hides the toggle
      *  entirely — for callers (Notes) whose widget has no today-effect rendering to gate at all. */
     val showInWidget: Boolean? = null,
     val onEffectChange: (TodayEffect) -> Unit,
@@ -91,10 +91,11 @@ data class TodayEffectSettings(
     val strings: TodayEffectStrings
 )
 
-/** The "highlight today" section on [ThemeSettingsScreen]: an effect picker (None/Fire/Glow), and —
- *  once one is chosen — a primary color picker plus an optional second color for a gradient. Reuses
- *  the existing [VoxColorSwatchPicker] (already used for widget-border color) rather than building a
- *  new one. The effect itself doesn't render anything yet — see [com.voxapps.design.effects.ApplyTodayEffect]. */
+/** The "highlight today" section on [ThemeSettingsScreen]: a live preview and an effect picker, and —
+ *  once an effect is chosen — a style picker, a primary color picker where [TodayEffect.usesColor],
+ *  an optional second color for a gradient where [TodayEffect.usesGradient], the speed while a style
+ *  is on, and the widget switch where the caller passes one. [ApplyTodayEffect] draws the effect, in
+ *  this preview as in the app. */
 @Composable
 fun TodayEffectSettingsCard(settings: TodayEffectSettings, modifier: Modifier = Modifier) {
     val strings = settings.strings
@@ -104,9 +105,9 @@ fun TodayEffectSettingsCard(settings: TodayEffectSettings, modifier: Modifier = 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TodayEffectPreview(settings)
 
-            // FlowRow, not Row — 6 chips (None/Fire/Glow/Waves/Rainbow/Neon Pulse) don't fit on one
+            // FlowRow, not Row — the chips (None/Fire/Glow/Waves/Rainbow/Neon Pulse) don't fit on one
             // line on a phone-width screen; a plain Row would let the overflow chips spill past the
-            // screen edge instead of wrapping, and left a large empty gap below before Style.
+            // screen edge instead of wrapping, and leave a large empty gap below before Style.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val options = listOf(
                     TodayEffect.NONE to strings.noneLabel,

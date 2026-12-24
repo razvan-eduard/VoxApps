@@ -36,10 +36,10 @@ class CategoryFallbackTest {
     }
 
     /**
-     * The seed leaves exactly one star, whatever it found.
+     * The seed clears every star it finds, then stars the seeded row by name.
      *
      * Read as statements rather than run, since this module has no database — but the order is the
-     * meaning: clear, then set, so a moment with two is impossible.
+     * meaning: a clear after the set would leave no star at all.
      */
     @Test
     fun `seeding inserts once and leaves exactly one star`() {

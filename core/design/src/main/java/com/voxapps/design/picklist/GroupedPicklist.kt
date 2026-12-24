@@ -29,7 +29,7 @@ fun <T> GroupedPicklistSheet(
     header: String?,
     items: List<T>,
     itemLabel: (T) -> String,
-    isDownloaded: @Composable (T) -> Boolean, // UPDATED TO @Composable
+    isDownloaded: @Composable (T) -> Boolean,
     isDefault: @Composable (T) -> Boolean = { false },
     isBuiltIn: (T) -> Boolean = { false },
     onDeviceLabel: String,
@@ -71,7 +71,7 @@ fun <T> GroupedPicklistSheet(
             items(items) { item ->
                 val label = itemLabel(item)
                 val builtIn = isBuiltIn(item)
-                val downloaded = builtIn || isDownloaded(item) // Now reactive @Composable
+                val downloaded = builtIn || isDownloaded(item)
                 val isDefault = isDefault(item)
                 val isDownloading = downloadingItem == item
 
@@ -186,7 +186,7 @@ fun <T> GroupedPicklistSheet(
 fun <T> GroupedPicklist(
     selectedItem: T?,
     itemLabel: (T) -> String,
-    isDownloaded: @Composable (T) -> Boolean, // UPDATED TO @Composable
+    isDownloaded: @Composable (T) -> Boolean,
     isDefault: @Composable (T) -> Boolean = { false },
     isBuiltIn: (T) -> Boolean = { false },
     onDeviceLabel: String,

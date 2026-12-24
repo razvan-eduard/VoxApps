@@ -10,26 +10,25 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * What a human has said messages of a given shape mean — the direction axis of the same idea the
- * merchant→category memory already applies to vendors.
+ * What a human has said messages of a given shape mean.
  *
  * A machine that sends messages sends them from fixed templates;
  * [com.voxapps.textmatch.extract.TemplateSkeleton] reduces one to its template's byte-shape. When a
  * person confirms what a record made from such a message is, that judgement is recorded against the
- * template, and the next message shaped exactly the same inherits it as a fact: the sender said the
+ * template, and a later message shaped exactly the same inherits it as a fact: the sender said the
  * same sentence again, and somebody already said what that sentence is. No language is parsed and
  * nothing is inferred.
  *
- * The verdict is an opaque string, because what is being decided differs by domain — a payment\'s
+ * The verdict is an opaque string, because what is being decided differs by domain — a payment's
  * direction in one app, something else in the next — while the rules for deciding it do not. The
- * app that owns the meaning maps its own type to and from this string; see vox-expenses\'
+ * app that owns the meaning maps its own type to and from this string; see vox-expenses'
  * TemplateDirectionMemory, which is the whole of that adaptation.
  *
  * The rules are certainty-or-decline throughout:
- *  - a template answers only after [MIN_CONFIRMATIONS] unanimous human confirmations;
- *  - the first conflicting confirmation quarantines the template permanently — a template whose
- *    meaning apparently varies is exactly one whose meaning lives outside what the skeleton
- *    normalizes, and it goes back to the model for good;
+ *  - a verdict is answered only after [MIN_CONFIRMATIONS] unanimous human confirmations;
+ *  - the first conflicting confirmation quarantines the template — a template whose meaning
+ *    apparently varies is exactly one whose meaning lives outside what the skeleton normalizes, and
+ *    no later confirmation frees it, only a person's [reteach] or [forget];
  *  - anything unknown answers null.
  *
  * Confirmations come only from human actions, never from the model's own unreviewed output —
@@ -37,9 +36,9 @@ import org.json.JSONObject
  */
 class TemplateVerdictMemory(
     /**
-     * Supplied rather than reached for: the keys below are the ones the owning app has always
-     * stored under, so pointing this at that app\'s own store keeps every template a person has
-     * already taught. Moving the code was never allowed to move the data.
+     * Supplied rather than reached for: the templates and the record links live in the owning app's
+     * own store, under the [Keys] below. With another store or a renamed key the memory reads as
+     * empty, and every template a person has taught is lost.
      */
     private val dataStore: DataStore<Preferences>
 ) {
@@ -50,8 +49,9 @@ class TemplateVerdictMemory(
     }
 
     companion object {
-        /** Two unanimous sightings: inheritance then rests on "the bank changed what a sentence
-         *  means between two occurrences", which templates exist to prevent. */
+        /** Two confirmations. For a verdict they have to agree: a single mistaken one answers
+         *  nothing, and a second that disagrees with it quarantines the template. Two that repeat a
+         *  mistake do answer. [lookupIsPayment] counts them whatever they say. */
         private const val MIN_CONFIRMATIONS = 2
 
         /** Links older than this are orphans of records the user never touched. */
@@ -62,11 +62,10 @@ class TemplateVerdictMemory(
         val direction: String,
         val confirmations: Int,
         val conflicted: Boolean,
-        /** The template's skeleton TEXT, for display only — matching is always by hash. Absent on
-         *  entries learned before it was recorded; backfilled by [noteSkeleton] the next time a
-         *  message with this hash arrives (confirmations come from record saves, where the
-         *  original message no longer exists — capture time is the only moment both the hash and
-         *  its text coexist). */
+        /** The template's skeleton TEXT, for display only — matching is always by hash. [confirm]
+         *  creates an entry without it, since a confirmation comes from a record save, which has the
+         *  hash and not the message. [noteSkeleton] fills it in the next time a message with this
+         *  hash arrives: capture time is the only moment both the hash and its text coexist. */
         val skeleton: String? = null
     )
 
@@ -104,7 +103,7 @@ class TemplateVerdictMemory(
     }
 
     /** A human confirmed [verdict] for [templateHash]. Unanimity grows the count; disagreement
-     *  quarantines the template permanently. */
+     *  quarantines the template until [reteach] or [forget]. */
     suspend fun confirm(templateHash: String?, verdict: String) {
         if (templateHash == null) return
         dataStore.edit { prefs ->

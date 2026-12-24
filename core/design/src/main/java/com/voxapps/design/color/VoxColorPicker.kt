@@ -72,9 +72,9 @@ private val SWATCH_STACK_PEEK_ALPHAS = listOf(0.75f, 0.5f, 0.3f)
  * When [collapsible] is true (the default), the picker starts collapsed — a single swatch showing
  * [selectedColor] with a few others peeking out from behind it — and expands into the full row on
  * tap, so an entity-color picker doesn't dominate a form before the user has asked to change it.
- * [showSelectionRing] controls whether the currently-selected preset draws its ring once expanded;
- * callers whose color is reassigned often/randomly (e.g. a single to-do task) can turn this off so
- * the ring doesn't anchor attention on a color that's about to be replaced anyway.
+ * [showSelectionRing] controls whether the currently-selected swatch draws its ring once expanded;
+ * a caller whose color is reassigned often/randomly can turn this off so the ring doesn't anchor
+ * attention on a color that's about to be replaced anyway.
  *
  * By default the expanded/collapsed state is managed internally. Callers whose surrounding
  * composition churns a lot on selection (e.g. reacting to a Room `Flow` write triggered by
@@ -93,8 +93,7 @@ fun VoxColorSwatchPicker(
     presetColors: List<Long> = VoxColorPalette.presets,
     collapsible: Boolean = true,
     /** Which way the swatches run. A column is the same picker on its side — vox-calendar's to-do
-     *  card needs one on the trailing edge of a row-shaped card, and used to carry its own copy of
-     *  this component to get it. */
+     *  card needs one on the trailing edge of a row-shaped card. */
     orientation: Orientation = Orientation.Horizontal,
     /** Swatch footprint. Smaller where the picker sits beside content rather than under it. */
     swatchSize: Dp = SWATCH_OUTER_SIZE,
@@ -117,9 +116,9 @@ fun VoxColorSwatchPicker(
     var showCustomDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    // Starts scrolled to whichever swatch is already selected (the randomly-picked default for a
-    // new category, or the category's own color when editing) so it isn't hidden off-screen the
-    // moment the row expands.
+    // Starts scrolled to whichever swatch is already selected (the preset picked for a new category,
+    // or the category's own color when editing) so it isn't hidden off-screen the moment the row
+    // expands.
     LaunchedEffect(expandedState) {
         if (!expandedState) return@LaunchedEffect
         val index = presetColors.indexOf(selectedColor)
@@ -210,7 +209,7 @@ fun VoxColorSwatchPicker(
 }
 
 /** Collapsed preview for [VoxColorSwatchPicker]: [selectedColor] up front, a few [peekColors]
- *  fanned out behind it (decreasing size/alpha) to hint that tapping reveals more. */
+ *  fanned out behind it (each fainter than the last) to hint that tapping reveals more. */
 @Composable
 private fun CollapsedSwatchStack(
     selectedColor: Long,
@@ -251,7 +250,7 @@ private fun CollapsedSwatchStack(
 }
 
 /** A fixed-footprint swatch so selecting one never reflows the row: unselected swatches fill the
- *  whole [SWATCH_OUTER_SIZE] circle; the selected one draws a ring on the outer edge and shrinks
+ *  whole [size] in the given [shape]; the selected one draws a ring on the outer edge and shrinks
  *  the solid color inward, leaving a visible gap — a genuine outline around the color rather than
  *  a border drawn on the color itself. */
 @Composable
@@ -299,11 +298,10 @@ private fun VoxCustomColorEntry(onClick: () -> Unit, size: Dp = SWATCH_OUTER_SIZ
 }
 
 /**
- * Full-screen custom-color picker: a live preview, the same [presetColors] row for a quick-pick
- * shortcut that seeds the sliders from that preset, then Hue/Saturation/Value sliders. Every label
- * defaults to English so a call site compiles without change, but should pass its own
- * `LocalLanguageManager`-resolved strings (matches [com.voxapps.design.rememberRequirementGate]'s
- * `requiredMessage` param convention) once translation keys exist for it.
+ * The custom-color sheet: a live preview, the same [presetColors] row for a quick-pick shortcut that
+ * seeds the sliders from that preset, then Hue/Saturation/Value sliders. Every label defaults to
+ * English, but a call site should pass its own `LocalLanguageManager`-resolved strings (matches
+ * [com.voxapps.design.rememberRequirementGate]'s `requiredMessage` param convention).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -325,9 +323,9 @@ fun VoxCustomColorDialog(
     var value by remember { mutableFloatStateOf(initValue) }
     val currentColor = remember(hue, saturation, value) { VoxColorPalette.hsvToArgb(hue, saturation, value) }
 
-    // A sheet rather than a dialog, so it goes away the way everything else that covers the screen
-    // does: dragged down. A full-screen dialog can only be dismissed by finding its own close
-    // button, which is a different gesture for the same intention.
+    // A sheet rather than a dialog, so it goes away the way the other sheets that cover the screen
+    // do: dragged down. A full-screen dialog has no such gesture: it goes by back or by its own close
+    // button, which has to be found first.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Surface(modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {

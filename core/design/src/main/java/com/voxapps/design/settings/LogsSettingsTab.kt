@@ -52,8 +52,8 @@ fun LogsSettingsTab(
 ) {
     val logs by Logger.verboseLogs.collectAsStateWithLifecycle()
 
-    // Mirrors Commander's own logging tab: turning the main switch off silences toasts too,
-    // rather than leaving a stale "toasts on" flag with nothing left to gate it.
+    // Turning the main switch off silences toasts too, rather than leaving a stale "toasts on" flag
+    // with nothing left to gate it.
     LaunchedEffect(enabled) {
         if (!enabled && toastsEnabled) onToastsEnabledChange(false)
     }

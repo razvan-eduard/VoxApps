@@ -24,10 +24,6 @@ import androidx.compose.ui.unit.dp
  * Tapping it does something other than typing: it opens a picker, a menu, a date dialog. That is why
  * it is not a text field — a text field that cannot be typed into spends the whole interaction
  * fighting the keyboard for a value the user is choosing rather than writing.
- *
- * The note and expense editors each had their own private copy, identical but for one parameter
- * apiece: one could be disabled, the other could show a suggestion chip. Both are here, and both
- * default to the behaviour the other one had.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -40,11 +36,12 @@ fun PaperTapField(
     trailingIcon: @Composable () -> Unit = {},
     /** Holding it, where the caller has something for that — renaming the value in place, say. */
     onLongClick: (() -> Unit)? = null,
-    /** An offer to fill this field — "the scan says Tesco, use it?" — beside the current value. */
+    /** An offer to fill this field — the date or the category that a rescan read, say — beside the
+     *  current value. */
     suggestion: (@Composable () -> Unit)? = null,
-    /** Whether [value] stands in for a value rather than being one — "Multiple values", "Leave
-     *  unchanged". Drawn in the muted colour captions use, so a glance separates what the field
-     *  says from what it is only reporting about itself. */
+    /** Whether [value] stands in for a value rather than being one — "Multiple values", or "None"
+     *  where nothing is set. Drawn in the muted colour captions use, so a glance separates what the
+     *  field says from what it is only reporting about itself. */
     placeholder: Boolean = false
 ) {
     Column(

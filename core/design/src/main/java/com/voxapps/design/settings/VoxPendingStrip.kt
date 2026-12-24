@@ -21,12 +21,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * One line saying the app is still working on something you gave it.
+ * One line saying that something is not finished yet — work the app still has in hand, or something
+ * that needs the person.
  *
- * The case it exists for: a person dictates an expense, the engine cannot answer yet, and the screen
- * shows nothing at all — so they assume they were not heard and say it again, which is how one
- * utterance becomes three queued requests. A capture that is waiting is not an error and not a
- * failure; it is work in progress, and the only thing missing was saying so.
+ * Without it, someone who dictates an expense that the engine cannot answer yet sees nothing at all,
+ * assumes they were not heard and says it again, and one utterance becomes several queued requests.
+ * A capture that is waiting is not an error and not a failure; it is work in progress, and this line
+ * says so.
  *
  * Absent when there is nothing waiting, rather than present and empty: a strip that is always there
  * is furniture, and furniture is not read.
@@ -39,8 +40,8 @@ fun VoxPendingStrip(
     /** Opens whatever shows them. A line that names something and cannot be followed is a line that
      *  gets read once and then ignored. */
     onClick: (() -> Unit)? = null,
-    /** Says "I have seen all of this". Drawn only when there is somewhere for it to lead — a strip
-     *  nobody can act on needs no way to act on all of it. */
+    /** Says "I have seen all of this". The button is drawn wherever this is given, whether or not
+     *  [onClick] leads anywhere. */
     onClearAll: (() -> Unit)? = null,
     clearContentDescription: String = ""
 ) {

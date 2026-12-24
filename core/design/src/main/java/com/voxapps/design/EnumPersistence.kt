@@ -6,22 +6,22 @@ package com.voxapps.design
  * name that no longer exists (a constant renamed or removed between versions, or a value written by
  * a newer build of a sibling app).
  *
- * [Enum.valueOf] throws on an unknown name, so every such read had to be spelled
- * `runCatching { SomeEnum.valueOf(raw) }.getOrDefault(SomeEnum.FALLBACK)`. That form repeats the
- * enum's name twice and buries the actual intent — pick this value, or this default — inside
- * exception plumbing. `reified` [E] lets the type come from the expected result instead, so the
- * call reads as the substitution it is.
+ * [Enum.valueOf] throws on an unknown name. Spelled out at the call site, the way around that is
+ * `runCatching { SomeEnum.valueOf(raw) }.getOrDefault(SomeEnum.FALLBACK)`, which names the enum
+ * twice and buries the actual intent — pick this value, or this default — inside exception plumbing.
+ * `reified` [E] lets the type come from the default instead, so the call reads as the substitution
+ * it is.
  *
- * Lives here rather than in a general utility module because most persisted enums in the apps are
- * this module's own ([VoxDarkMode], [com.voxapps.design.effects.TodayEffect],
- * [com.voxapps.design.effects.TodayEffectStyle]) and every app already depends on `:core:design`.
+ * Lives here rather than in a general utility module because every app already depends on
+ * `:core:design` and reads back enums of this module: [VoxDarkMode] in each of them,
+ * [com.voxapps.design.effects.TodayEffect] and [com.voxapps.design.effects.TodayEffectStyle] in some.
  */
 inline fun <reified E : Enum<E>> String?.toEnumOr(default: E): E =
     if (isNullOrBlank()) default else runCatching { enumValueOf<E>(this) }.getOrDefault(default)
 
 /**
- * As [toEnumOr], for the callers that treat an unrecognized name as "absent" and supply their own
- * behaviour for it rather than substituting a fixed constant.
+ * As [toEnumOr], but null for an unrecognized name — for a caller that has something to ask ahead of
+ * a fixed constant, such as the value that the local record already holds.
  */
 inline fun <reified E : Enum<E>> String?.toEnumOrNull(): E? =
     if (isNullOrBlank()) null else runCatching { enumValueOf<E>(this) }.getOrNull()

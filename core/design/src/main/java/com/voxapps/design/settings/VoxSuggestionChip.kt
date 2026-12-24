@@ -25,9 +25,9 @@ import com.voxapps.design.VoxSemanticColors
  * that will decide how every later message of the same shape is read. A person about to do the
  * second thing should never think they are doing the first.
  *
- * Shared because the same offer now appears in two places — beside a field being edited, and on a
- * capture waiting for review — and a colour that means "this is permanent" cannot be allowed to
- * drift between them. Strings arrive resolved: `:core:design` has no LanguageManager.
+ * Shared because the same offer appears beside a field being edited, on a capture waiting for review
+ * and in the rule editor, and a colour that means "this is permanent" cannot be allowed to drift
+ * between them. Strings arrive resolved: `:core:design` has no LanguageManager.
  */
 @Composable
 fun VoxSuggestionChip(

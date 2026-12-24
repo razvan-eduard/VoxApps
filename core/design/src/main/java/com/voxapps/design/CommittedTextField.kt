@@ -22,12 +22,13 @@ import androidx.compose.ui.text.input.VisualTransformation
  * each keystroke.
  *
  * Per-keystroke writes are wrong in the same way everywhere, and differently badly depending on what
- * reads them. A credential is stored a dozen times half-typed and truncates itself, because each
- * write returns through the store's change listener and re-initialises the field. An endpoint is
- * worse now that a URL is testable: every character produced a stored value, a new probe URL, and
- * therefore a request — `h`, `ht`, `htt`, each one asked of a host that does not exist.
+ * reads them. A credential would be stored a dozen times half-typed, and a field that follows its
+ * store would truncate it, because each write returns through the store's change listener and
+ * re-initialises the field. An endpoint that is tested as it changes is worse: from the scheme on,
+ * every character would produce a stored value, a new probe URL, and therefore a request, asked of
+ * a host spelled half way.
  *
- * Committing on focus loss and on leaving the screen is what both wanted all along.
+ * So the value is committed on focus loss and on leaving the screen.
  *
  * [identity] resets the editing state when the field starts describing something else — an engine
  * key, a provider name, a service id.
@@ -52,7 +53,8 @@ fun CommittedTextField(
     val latestCommit by rememberUpdatedState(onCommit)
     val commit = { if (latestValue != latestStored) latestCommit(latestValue) }
 
-    // Leaving the screen counts as finishing: a value typed and then navigated away from is kept.
+    // Leaving the screen counts as finishing: a value typed and then navigated away from is still
+    // handed to [onCommit].
     DisposableEffect(identity) { onDispose { commit() } }
 
     // An external change (an import, a restore) replaces what is shown — but never mid-edit.

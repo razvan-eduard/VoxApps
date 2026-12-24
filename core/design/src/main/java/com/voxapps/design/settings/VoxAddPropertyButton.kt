@@ -19,13 +19,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * The button that grows a rule: it offers only what the rule does not already use, and disappears
- * once nothing is left to add.
+ * The button that grows a rule: it opens a menu of what the caller offers, and disappears once that
+ * is nothing.
  *
  * A rule is written by naming the few fields that matter, so the fields it does not name should not
- * be on screen competing for attention. This is what replaces having them all drawn and greyed.
+ * be on screen competing for attention: they wait in this menu rather than stand drawn and greyed.
  *
- * [available] is (id, display text) — `:core:design` resolves no strings.
+ * [available] is (id, display text) — `:core:design` resolves no strings. A field that may be named
+ * once is left out by the caller when the rule has it; one that may repeat stays in.
  */
 @Composable
 fun VoxAddPropertyButton(

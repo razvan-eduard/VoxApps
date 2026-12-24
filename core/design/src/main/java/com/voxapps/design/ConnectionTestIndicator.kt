@@ -32,25 +32,30 @@ enum class ConnectionTestState {
     Testing,
     Online,
 
-    /** The service was reached and did not answer as it should. Something is known about it. */
+    /** The test failed — the service answered with an error or kept silent, say, or there was no
+     *  credential to ask it with. A test with only a boolean to give ends here whatever made it
+     *  fail. */
     Offline,
 
     /**
-     * The service was never reached — its name did not resolve.
+     * The service counts as never reached — its name did not resolve, or the socket to it failed, a
+     * refused connection included. A connection that timed out or failed over its certificate is
+     * [Offline].
      *
-     * Distinct from [Offline] because nothing was learned about the service: showing a red cross for
-     * a phone whose Wi-Fi had not finished associating blames the endpoint for the device. It
-     * happens on the first test after a cold start, which is exactly when a card first appears.
+     * Distinct from [Offline] because a fault on the phone says nothing about the service: showing a
+     * red cross for a phone whose Wi-Fi had not finished associating blames the endpoint for the
+     * device. It happens on the first test after a cold start, which is exactly when a card first
+     * appears.
      */
     NoNetwork
 }
 
 /**
- * Reusable inline status indicator — shows spinner / ✅ / ❌ with label.
- * Same visual pattern as PipedSettingsSection's status row.
+ * Reusable inline status indicator — shows spinner / ✅ / ❌ / ⚠️ with label, and nothing while
+ * [state] is Idle.
  *
- * Usage: pass the current [state] and optional [testingLabel]/[onlineLabel]/[offlineLabel].
- * Or use [ConnectionTestAuto] which auto-tests and manages state.
+ * Usage: pass the current [state] and optional [testingLabel]/[onlineLabel]/[offlineLabel]/
+ * [noNetworkLabel]. Or use [ConnectionTestAuto] which auto-tests and manages state.
  */
 @Composable
 fun ConnectionTestIndicator(
@@ -116,18 +121,19 @@ fun ConnectionTestIndicator(
 }
 
 /**
- * Tests an endpoint and shows the result, re-testing whenever anything that could change the answer
- * changes.
+ * Tests an endpoint and shows the result, re-testing whenever one of [keys] changes.
  *
  * [keys] is everything the result depends on — the selected item, and a fingerprint of the
  * credential it uses. A credential belongs in there because entering a key is exactly when the
- * previous ❌ stops being true, and the row otherwise kept showing a failure from before the key
- * existed. Pass a *fingerprint*, never the key itself: this ends up in a composition key.
+ * previous ❌ stops being true, and the row would otherwise go on showing a failure from before that
+ * key. Pass a *fingerprint*, never the key itself: this ends up in a composition key. A key replaced
+ * by one with the same fingerprint is not re-tested.
  *
- * Composition is the fourth trigger, and it comes for free: a dropdown that builds its rows when it
- * opens re-tests on opening. The tap-to-retry exists for what none of that covers — a network that
- * came back, or an endpoint that was simply down a moment ago. Without it, a target whose keys never
- * change (an extractor with no configuration) could be tested once per screen visit and never again.
+ * Entering the composition is a trigger too, and it comes for free: a row in a section that builds
+ * its content when it opens re-tests on opening. The tap-to-retry exists for what none of that
+ * covers — a network that came back, or an endpoint that was simply down a moment ago. Without it, a
+ * target whose keys never change (an extractor with no configuration) would be tested when its row
+ * appears and not again while it stays.
  *
  * The first entry in [keys] doubles as the identity: blank or null means nothing is selected, and
  * nothing is tested.

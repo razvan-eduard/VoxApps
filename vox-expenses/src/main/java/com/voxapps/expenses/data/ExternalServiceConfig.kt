@@ -90,8 +90,7 @@ data class ExternalServicesSchema(
  *
  * Loaded through the same [RemoteSchema] as Commander's catalogues, which means the entry can be
  * corrected from the repository rather than by shipping a release — the rate provider's endpoint and
- * the URL where a key is obtained are that provider's to change, not ours. It used to be read
- * straight from assets on every call, so a moved endpoint meant an app update.
+ * the URL where a key is obtained are that provider's to change, not ours.
  */
 object ExternalServiceConfig {
 
@@ -108,7 +107,9 @@ object ExternalServiceConfig {
 
     fun init(context: Context) = schema.init(context)
 
-    /** Asks the repository for a newer copy. Nothing else in this app decides to. */
+    /** Asks the repository for a newer copy of this schema alone. Nothing in this app calls it: the
+     *  launch and the settings screen refresh every schema through SchemaCatalog, which fetches the
+     *  signed manifest first. */
     suspend fun refresh(baseUrl: String) = schema.refresh(baseUrl)
 
     fun all(): List<ExternalService> = schema.value?.services.orEmpty()

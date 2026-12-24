@@ -1,18 +1,19 @@
 package com.voxapps.apppicker
 
 /**
- * Every UI string [AppPickerCard] needs, supplied by the caller from its own app's LanguageManager
- * — each app has its own, incompatible LanguageManager type, so this module stays free of either
- * app's localization dependency rather than picking one.
+ * Every UI string [AppPickerCard] needs but its `label`, supplied by the caller from its own app's
+ * LanguageManager, so this module takes no localization dependency.
  *
  * [defaultAppSummaryFormat]/[appsSelectedNoDefaultFormat]/[starredCountSummaryFormat] are
  * `String.format` templates:
  * - defaultAppSummaryFormat: one `%s` (the default app's name), one `%d` (count of other selected apps)
- * - appsSelectedNoDefaultFormat: one `%d` (count of selected apps) — used when the call site is in
- *   single-default mode ([AppPickerCard]'s `defaultPackage`/`onSetDefault`) and no default is set yet.
+ * - appsSelectedNoDefaultFormat: one `%d` (count of selected apps) — used when none of the selected
+ *   apps is the default and the call site is not in star mode: in single-default mode
+ *   ([AppPickerCard]'s `defaultPackage`/`onApplyDefault`), also while the default is set to an app
+ *   that is not selected, and where neither mode is wired up.
  * - starredCountSummaryFormat: two `%d` (count of selected apps, count of starred apps) — used when
  *   the call site is in independently-toggled star mode ([AppPickerCard]'s `starredPackages`/
- *   `onToggleStar`, e.g. "which of these payment apps are banks") instead of a single default.
+ *   `onApplyStarred`, e.g. "which of these payment apps are banks") instead of a single default.
  */
 data class AppPickerStrings(
     val searchPlaceholder: String,

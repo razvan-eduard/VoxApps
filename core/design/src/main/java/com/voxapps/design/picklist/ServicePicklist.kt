@@ -9,23 +9,22 @@ import com.voxapps.services.ServiceEntry
  *
  * Engines, search providers and rate providers are the same kind of thing — something declared, with
  * an optional credential, an optional endpoint to probe and optionally a list of files of its own.
- * Four screens assembled those three pieces by hand, in three different orders: search put the key
- * field above the test, currency put a help line above both, and the engine tabs put the test above
- * a key field that lived outside the picklist entirely. Here the order is fixed and each part
- * appears only when the selected entry declares it:
+ * The order of those parts is fixed here, so a screen that offers one kind shows them like a screen
+ * that offers another, and each part appears only when the selected entry declares it:
  *
  *  0. [notes], for anything no declaration covers;
  *  1. the credential field, when [ServiceEntry.requiresCredential];
  *  2. the connection test, when the entry gives a [ServiceEntry.probeSpec];
  *  3. [models], when [ServiceEntry.hasDownloadableModels].
  *
- * An entry that declares none of them renders nothing beneath the button, calls no lambda and makes
- * no request — an on-device engine, the platform TTS, a local model runtime.
+ * An entry that declares none of the last three gets its [notes] and nothing else beneath the
+ * button, and no request is made for it — the platform's own TTS, say. With no entry selected, the
+ * [notes] are not drawn either.
  *
  * [models] is a slot rather than something this component draws, because a model list is per-row
  * download state that only an app knows how to produce. Where a credential is *stored* is likewise
- * the caller's: [credentialFor] and [onCredentialCommit] take it, because a search provider borrows
- * the credential of the engine it is built on rather than owning one.
+ * the caller's: [credentialFor] and [onCredentialCommit] take it, because a search provider can
+ * borrow the credential of the engine it is built on rather than own one.
  */
 @Composable
 fun <T : ServiceEntry> ServicePicklist(
@@ -77,16 +76,18 @@ fun <T : ServiceEntry> ServicePicklist(
                 stored = credential.orEmpty(),
                 label = credentialLabel,
                 onCommit = { entered -> onCredentialCommit(entry, entered.ifBlank { null }) },
-                // The provider's own id, so switching provider empties the field instead of
-                // offering one service's key to another.
+                // Whoever owns the credential, so switching to a service with another owner starts
+                // the field over from what is stored for that one, instead of offering it the key
+                // typed for the last.
                 identity = entry.credentialOwnerId,
                 helpUrl = entry.apiKeyUrl,
                 helpText = helpTextFor(entry)
             )
         }
 
-        // The credential on screen is what gets tested, rather than whatever copy a registry was
-        // last handed — so the answer is about the key the user is looking at.
+        // What gets tested is the credential stored for this entry, the one the field above starts
+        // from, rather than whatever copy a registry was last handed. A key still being typed is
+        // not tested before it is stored.
         ConnectionTestCard(
             spec = entry.probeSpec(credential),
             timeoutSeconds = timeoutSecondsFor(entry),

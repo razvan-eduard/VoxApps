@@ -1429,10 +1429,9 @@ class ExpensesRepository(
         if (fallback != null) expenseDao.reassignCategory(category.id, fallback.id, System.currentTimeMillis())
         else expenseDao.clearCategory(category.id, System.currentTimeMillis())
         spendingLimitDao.clearCategory(category.id)
-        // Referential cleanup mirroring the old memory's clearCategory: rules lose the set-entry
-        // pointing at the deleted category, and a rule with nothing left to set is deleted — every
-        // LEARNED rule is, since category is all it ever sets; an authored rule that also rewrites
-        // other fields survives minus its category entry.
+        // Referential cleanup: rules lose the set-entry pointing at the deleted category, and a rule
+        // with nothing left to set is deleted, also where it alerts; a rule that rewrites other fields
+        // too survives minus its category entry.
         for (rule in remapRuleDao.getAll()) {
             val set = RemapRuleJson.decode(rule.setJson)
             if (set[ExpenseRemapFields.ID_CATEGORY_ID] != category.id.toString()) continue

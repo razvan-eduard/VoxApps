@@ -38,15 +38,20 @@ data class SchemaUpdatesStrings(
     val checkNow: String,
     /** Which repository this app follows. One argument: the host and path. */
     val followingFormat: String,
-    /** Everything the repository serves is what the app is already running. */
+    /** Shown after a check that could read every file, while at least one schema in force counts as
+     *  [RemoteSchema.Source.ACCEPTED]. A refused file does not change it; [problemFormat] names it. */
     val inStep: String,
     /** One argument: how many schemas the repository is currently supplying. */
     val servingFormat: String,
-    /** The repository could not be read at all — one argument: why. */
+    /** At least one file could not be read — one argument: why, for the first of them. */
     val unreachableFormat: String,
-    /** No check has succeeded yet this session. */
+    /** Shown while no schema in force counts as [RemoteSchema.Source.ACCEPTED] and no check has
+     *  finished in this section since it opened or was switched on. The check at launch does not
+     *  count. */
     val notCheckedYet: String,
-    /** Shown in place of everything else when the switch is off. */
+    /** Shown in place of everything else when the switch is off. When it is on, the status after a
+     *  check that could read every file, while no schema in force counts as
+     *  [RemoteSchema.Source.ACCEPTED]. */
     val usingBundled: String,
     /** "%1$s — %2$s": which file, and what went wrong with it. */
     val problemFormat: String,
@@ -175,9 +180,8 @@ fun SchemaUpdatesSection(
              * Two facts, kept apart on purpose.
              *
              * *Which* repository this app follows is a choice about the whole set. *Whether it
-             * answered* is what a check tells you. Neither is a per-file property, which is what the
-             * earlier "this file came from assets, that one from the repository" line implied — and
-             * with the repository as the source of truth, every file comes from it anyway.
+             * answered* is what a check tells you. Neither says where a single file came from; the
+             * files that did not make it are named below.
              */
             val results = lastResults
             val serving = remember(refreshedAt) {
@@ -210,9 +214,10 @@ fun SchemaUpdatesSection(
                  *
                  * Every way a repository can be wrong — a private fork, a branch that is not main, a
                  * renamed folder, a list emptied to disable something, an unsigned change — reaches
-                 * the phone as the same nothing: the app keeps what it had and says "in step". That
-                 * is right as behaviour and useless as feedback, and it is the whole of what a
-                 * non-developer has to debug against.
+                 * the phone as the same nothing: the app keeps what it had. The status line gives one
+                 * reason for a file that could not be read, and after a refused one it can still say
+                 * "in step". That is right as behaviour and useless as feedback, so each such file
+                 * gets a line of its own, for a non-developer to debug against.
                  *
                  * Successes stay silent; only problems earn a line.
                  */

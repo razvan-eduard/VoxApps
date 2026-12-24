@@ -78,7 +78,7 @@ fun <R> RuleCardsSection(
     cancelLabel: String,
     deleteContentDescription: String,
     /** When set, a single rule's delete asks first — the dialog title, and a message format whose
-     *  `%1${'$'}s` receives the rule's name. Absent, delete stays immediate (legacy behavior). */
+     *  `%1${'$'}s` receives the rule's name. Absent, a delete is immediate. */
     deleteConfirmTitle: String? = null,
     deleteConfirmMessageFormat: String? = null
 ) {

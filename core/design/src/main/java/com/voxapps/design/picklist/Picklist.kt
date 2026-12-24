@@ -47,11 +47,9 @@ import androidx.compose.ui.unit.dp
 /**
  * Choose one of several things, with whatever describes the chosen one directly beneath.
  *
- * Every settings screen in every app had written this out for itself: a piece of state for whether
- * the menu is open, a button showing the current value, a menu of the alternatives, and a body that
- * has to remember to close the menu in each branch. Around twenty copies, and they had drifted —
- * some menus were full width and some were not, some anchors carried a ▾ and some did not, one
- * handled disabled rows, several hand-wrote their own "None" entry.
+ * The parts that every such choice needs are here, so a screen does not write them out for itself: a
+ * piece of state for whether the menu is open, an anchor showing the current value, the rows with
+ * their "None" and their disabled entries, and the closing of the menu once a row is chosen.
  *
  * [below] is where the selection describes itself — a credential field, a connection test, whatever
  * belongs to the chosen thing rather than to the list. It is deliberately not attached to the rows:
@@ -59,9 +57,9 @@ import androidx.compose.ui.unit.dp
  * services is a request per service per glance.
  *
  * [anchor] is what the user taps. The default is the full-width button most settings screens want;
- * [PicklistCompactAnchor] is the inline form for a value sitting at the end of a labelled row. An
- * app with its own field styling passes its own — that is how the note and expense editors keep
- * their paper-like fields without any of that styling reaching this module.
+ * [PicklistCompactAnchor] is the inline form for a value sitting at the end of a labelled row. A
+ * screen with its own field styling passes its own — that is how the calendar and expense editors
+ * keep their paper-like fields, with a [com.voxapps.design.PaperTapField] as the anchor.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,8 +76,8 @@ fun <T> Picklist(
     /** A hint on a row that can still be chosen — "needs an API key" and the like. The greyed-out
      *  reason is [disabledSuffix]; this is for what the user can act on by choosing it. */
     itemNote: (T) -> String = { "" },
-    /** When set, a first row meaning "none of them", and what the anchor shows while nothing is
-     *  selected. Callers wrote this row by hand and worded it three different ways. */
+    /** When set, a row meaning "none of them" ahead of the items, and what the anchor shows while
+     *  nothing is selected. */
     noneLabel: String? = null,
     onNoneSelected: () -> Unit = {},
     /** A row that does something other than select — "New category…", which opens a dialog. Drawn
@@ -104,7 +102,8 @@ fun <T> Picklist(
      * A name typed wrong once is lived with until there is somewhere to fix it, and the place a
      * person notices it is the record — not a settings page two menus away. Given, the value can be
      * edited in place: held, the closed field becomes a text box; opened, the list carries the same
-     * box at the top. Absent, the picklist behaves exactly as it did.
+     * box at the top. Absent, there is neither box. The hold also needs an [anchor] that takes its
+     * third argument, as the default one does.
      *
      * What arrives is trimmed and capitalized word by word, never blank — a name is a name whatever
      * keyboard typed it, and the caller stores what it is given.
@@ -116,11 +115,11 @@ fun <T> Picklist(
      *  than the button it drops from reads as belonging to the whole row rather than to the value. */
     menuFillsWidth: Boolean = true,
     /**
-     * When set, a box at the top of the menu that narrows the rows as you type, matched against
-     * [itemLabel]. Absent, the menu behaves exactly as it did.
+     * When set, a box above the rows that narrows the items as you type, matched against [itemLabel]
+     * and [itemSubtitle]. Absent, there is no box and every item stays listed.
      *
      * Worth having only where the list is as long as the data makes it — every vendor a person has
-     * ever paid, every place they have been. A fixed list of four engines is quicker to read than to
+     * ever paid, every place they have been. A fixed list of a few engines is quicker to read than to
      * search, and a box above it is one more thing between someone and the row they can already see.
      *
      * The query is cleared whenever the menu closes: it belongs to the act of finding a row, not to
@@ -130,33 +129,31 @@ fun <T> Picklist(
     /**
      * An extra row offered while a search narrows the list, taking the number of rows that survived
      * — "Show all 12 matching". For a caller whose selection can be a query rather than one value;
-     * [onSearchAll] receives the text as typed.
+     * [onSearchAll] receives the text as typed, trimmed.
      */
     searchAllLabel: ((Int) -> String)? = null,
     onSearchAll: (String) -> Unit = {},
-    /**
-     * Whether the rows arrive as a sheet rather than as a menu hanging off the anchor.
-     *
-     * Defaults to whether a search box was asked for, which is already this component's own signal
-     * that the list is as long as the data makes it — and a list that long covers the screen either
-     * way, so it should be dismissed the way everything else covering the screen is.
-     */
     /**
      * Rows a search can reach that the list does not show.
      *
      * A field naming a bank should offer the banks you deal with, not every bank there is — but the
      * one you are about to deal with for the first time has to be reachable too, and typing three
-     * letters is a smaller thing than scrolling seventy-six rows. Shown only while the query is
+     * letters is a smaller thing than scrolling through them all. Shown only while the query is
      * non-blank, after whatever the list itself matched, and never twice.
      */
     extraWhileSearching: List<T> = emptyList(),
+    /**
+     * Whether the rows arrive as a sheet rather than as a menu hanging off the anchor.
+     *
+     * Defaults to whether a search box was asked for, which is already this component's own signal
+     * that the list is as long as the data makes it — and a list that long covers the screen either
+     * way, so it should be dismissed the way the other sheets covering the screen are.
+     */
     asSheet: Boolean = searchPlaceholder != null,
     below: @Composable () -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
 
-    // The width belongs to the anchor, not to this box: a full-width button fills it, an inline one
-    // does not, and a box that always filled would stretch the second kind across its row.
     var query by remember { mutableStateOf("") }
     // What the name is being changed to, while it is being changed. Null is the ordinary state.
     var draft by remember { mutableStateOf<String?>(null) }
@@ -230,6 +227,8 @@ fun <T> Picklist(
         }
     }
 
+    // The width belongs to the anchor, not to this box: a full-width button fills it, an inline one
+    // does not, and a box that always filled would stretch the second kind across its row.
     Box(modifier = modifier) {
         // Held rather than tapped, the closed field becomes the box that renames it — the shortest
         // path there is from noticing a wrong name to correcting it.
@@ -258,9 +257,9 @@ fun <T> Picklist(
         }
 
         if (asSheet) {
-            // A list this long covers the screen whichever way it is drawn, and something covering
-            // the screen should leave the way everything else does — dragged down. A menu can only
-            // be dismissed by tapping the one place it is not.
+            // A list this long covers the screen whichever way it is drawn, and a sheet that covers
+            // the screen leaves the way the other sheets do — dragged down. A menu has no such
+            // gesture: it waits for back, or for a tap in the one place it is not.
             if (expanded) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(onDismissRequest = { close() }, sheetState = sheetState) {
@@ -375,7 +374,6 @@ fun PicklistCompactAnchor(
     }
 }
 
-/** One row of a picklist, the same whether it is drawn in a menu or in a sheet. */
 /**
  * A name being corrected: the text as it stands, a tick, a cross.
  *
@@ -409,6 +407,7 @@ private fun PicklistRenameRow(
     }
 }
 
+/** One row of a picklist, the same whether it is drawn in a menu or in a sheet. */
 @Composable
 private fun PicklistRow(
     text: String,

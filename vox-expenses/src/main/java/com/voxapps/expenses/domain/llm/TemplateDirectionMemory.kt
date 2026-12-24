@@ -8,14 +8,15 @@ import com.voxapps.fieldmemory.TemplateVerdictMemory
 /**
  * What a human has said this app's notification templates mean.
  *
- * The rules — two unanimous confirmations before a template answers, permanent quarantine on the
- * first disagreement, nothing ever learned from the model's own output — are not this app's and
- * live in [TemplateVerdictMemory]. What is this app's is the *meaning*: the thing a person is
- * confirming here is which way the money went, and no other satellite has that question.
+ * The rules — two unanimous confirmations before a direction is answered, quarantine from the first
+ * disagreement until [reteach] or [forget], nothing ever learned from the model's own output — are
+ * not this app's and live in [TemplateVerdictMemory]. What is this app's is the *meaning*: the
+ * thing a person is confirming here is which way the money went, and no other satellite has that
+ * question.
  *
  * So this is the adaptation and nothing else. It points the shared memory at this app's own
- * DataStore, under the keys it has always used, so every template already taught keeps answering;
- * and it turns the memory's opaque verdict into [TransactionDirection] and back.
+ * DataStore, which holds every template that a person has taught, and it turns the memory's opaque
+ * verdict into [TransactionDirection] and back.
  */
 class TemplateDirectionMemory(context: Context) {
 

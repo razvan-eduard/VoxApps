@@ -48,18 +48,17 @@ import com.voxapps.design.VoxFullscreenSheet
 
 /**
  * Reusable app picker: a card whose header shows the current selection, tap to open a full-screen
- * modal sheet with a search box + all/user/system filter + scrollable checkbox/radio list, plus a
- * Cancel/Done bar at the bottom. Ported from vox-commander's original `AppSelectorDropdown` — this
- * module carries only the generic rendering; app-specific behavior (e.g. vox-commander's Spotify-OAuth
- * interception or satellite-domain candidate filtering) stays in each app's own thin wrapper.
+ * modal sheet with a search box + all/user/system filter + scrollable list, plus a Cancel/Done bar
+ * at the bottom. This module carries only the generic rendering; app-specific behavior stays in the
+ * app, as vox-commander's Spotify-OAuth interception and satellite filtering do in its thin wrapper
+ * `AppSelectorDropdown`.
  *
- * A modal sheet (rather than expanding inline) is deliberate: callers place this card inside their
- * own scrollable screen, at whatever position it lands — often well below the fold. Expanding inline
- * left the search box and list fighting the parent screen's scroll position for visibility (confirmed
- * on-device in vox-expenses' Notification Capture settings: at best only the tail end of the list was
- * reachable). A full-screen modal sheet always opens fully visible regardless of where the card sits,
- * and a Cancel/Done bar means selections only commit when the user explicitly confirms, rather than
- * live-applying every tap (which also made "changed my mind" impossible without re-toggling).
+ * A modal sheet (rather than expanding inline) is deliberate: a caller can place this card anywhere
+ * in its own scrollable screen, often well below the fold. Expanded inline, the search box and the
+ * list would fight the parent screen's scroll position for visibility, and much of the list could
+ * stay out of reach. A full-screen modal sheet always opens fully visible regardless of where the
+ * card sits, and a Cancel/Done bar means a selection only commits when the user explicitly confirms:
+ * applied on every tap, a change of mind would have to be tapped back.
  *
  * Single-select variant: pick one app (or none).
  */
@@ -157,15 +156,13 @@ fun AppPickerCard(
  * the two star modes should be wired up per call site; leaving both null omits the star column
  * entirely (the right choice when the selection has no meaningful "starred" concept at all).
  *
- * Unlike the old per-tap `onToggleApp`, all changes are staged locally while the sheet is open and
- * only reach the caller once, in full, when Done is tapped ([onApply] gets the complete final list —
- * never called incrementally). This is deliberate, not just a style choice: replaying several
- * incremental toggle calls in a loop at commit time would each close over the same stale
- * `selectedPackages` snapshot (Compose doesn't recompose mid-callback), so only the last call would
- * "win" and earlier toggles in the same batch would silently vanish. A single bulk callback with the
- * full final list sidesteps that entirely — every real caller already persists via a "set the whole
- * list" method (`setDomainApps`, `setPaymentSourcePackages`, etc.), so this is also simpler at the
- * call site than the old manual diffing was.
+ * All changes are staged locally while the sheet is open and only reach the caller once, in full,
+ * when Done is tapped ([onApply] gets the complete final list — never called incrementally). This is
+ * deliberate, not just a style choice: one toggle callback per changed app, called in a loop at
+ * commit time, would close over the same stale `selectedPackages` snapshot each time (Compose
+ * doesn't recompose mid-callback), so only the last call would "win" and earlier toggles in the same
+ * batch would silently vanish. A single bulk callback with the full final list sidesteps that
+ * entirely, and it fits how the callers store a selection: they write the whole list.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -211,9 +208,10 @@ fun AppPickerCard(
                         defaultApp != null ->
                             strings.defaultAppSummaryFormat.format(defaultApp.displayName, selectedApps.size - 1)
                         // Star mode (starredPackages/onApplyStarred wired instead of a single default) —
-                        // show how many of the selected apps are actually starred, rather than the
+                        // show how many apps are selected and how many are starred, rather than the
                         // single-default fallback text (which talks about "no default", nonsensical
-                        // here since this call site never had a "default" concept to begin with).
+                        // for a call site without a "default" concept). The star count is the whole
+                        // set: a star outlives the deselection of its app.
                         onApplyStarred != null ->
                             strings.starredCountSummaryFormat.format(selectedApps.size, starredPackages.size)
                         else -> strings.appsSelectedNoDefaultFormat.format(selectedApps.size)

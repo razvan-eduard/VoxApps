@@ -341,12 +341,12 @@ fun ToDoNodeTimeline(
 }
 
 /** A horizontal "now" indicator line, inserted at [computeNowSplitterIndex]'s computed boundary — the
- *  small dot sits on the same node axis every connector/node is centered on, so it reads as part of
- *  the same timeline rather than an unrelated divider. */
+ *  small dot sits at the right edge of the node slot, beside the axis that every connector/node is
+ *  centered on, so it reads as part of the same timeline rather than an unrelated divider. */
 @Composable
 private fun NowSplitter(nowMillis: Long) {
     // The same line the day and week grids draw; this surface's gutter is the "up next" label
-    // column plus the node slot, so the dot lands on the axis every node is centred on.
+    // column plus the node slot less the width of the dot, so the dot ends where the slot does.
     NowLine(
         nowMillis = nowMillis,
         leadingWidth = UP_NEXT_LABEL_COLUMN_WIDTH + NODE_SLOT_SIZE - 8.dp,

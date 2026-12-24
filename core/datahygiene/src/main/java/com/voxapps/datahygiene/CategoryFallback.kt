@@ -3,16 +3,15 @@ package com.voxapps.datahygiene
 /**
  * The category records fall back to, and the rules that make it one.
  *
- * Every app that files records under categories needs the same three things to be true, and each
- * one had been decided separately: that exactly one category is the fallback, that it cannot be
- * deleted, and that a record whose category is deleted moves there rather than being left with
- * none. A record with no category drops out of every per-category total and reads as though it was
- * never filed, when what actually happened is that somebody deleted a label.
+ * Every app that files records under categories needs the same three things to be true: that exactly
+ * one category is the fallback, that it cannot be deleted, and that a record whose category is
+ * deleted moves there rather than being left with none. A record with no category drops out of every
+ * per-category total and reads as though it was never filed, when what actually happened is that
+ * somebody deleted a label.
  *
- * The rows themselves stay per app: Room entities are not shared across app databases in this
- * codebase, each app owning its own. What is shared is what the rows must mean — including the
- * seeded name and colour, so the fallback is recognisably the same thing in every app rather than
- * a coincidence of two migrations agreeing.
+ * The rows themselves stay per app: each has a category entity of its own, in its own database. What
+ * is shared is what the rows must mean — including the seeded name and colour, so the fallback is
+ * recognisably the same thing in every app rather than a coincidence of two migrations agreeing.
  */
 object CategoryFallback {
 
@@ -30,9 +29,10 @@ object CategoryFallback {
     /**
      * Where the records of a category about to be deleted belong.
      *
-     * Null only when there is no fallback at all — a database nobody seeded — and the caller then
-     * has no choice but to leave the records without one. [deletingId] is excluded so a caller
-     * cannot be told to move records onto the very row it is deleting.
+     * Null when no category is the fallback — a database nobody seeded, or one whose starred row a
+     * category merge deleted — and the caller then has no choice but to leave the records without
+     * one. Null too when [deletingId] is the fallback, so a caller cannot be told to move records
+     * onto the very row it is deleting.
      */
     fun <T> destinationFor(
         categories: List<T>,
@@ -47,12 +47,13 @@ object CategoryFallback {
     fun <T> deletable(category: T, isFallback: (T) -> Boolean): Boolean = !isFallback(category)
 
     /**
-     * The SQL that seeds the fallback and leaves exactly one, for a migration to run as written.
+     * The SQL that seeds the fallback and stars it, for a migration to run as written.
      *
-     * Idempotent on both halves — the insert is conditional on the row's absence and the star ends
-     * up in exactly one place — so running it from either of two migration paths is safe. Given as
-     * statements rather than executed here because this module knows nothing of any app's database;
-     * [table] and [starColumn] are the caller's own names for its own schema.
+     * The insert is conditional on the row's absence; the star is cleared everywhere and then set by
+     * name. Over an unchanged table a second run changes nothing. Where the user has moved the star,
+     * it moves back to [SEED_NAME]; where they have renamed that row, a second one is seeded and
+     * starred. Given as statements rather than executed here because this module knows nothing of any
+     * app's database; [table] and [starColumn] are the caller's own names for its own schema.
      */
     fun seedStatements(
         table: String = "categories",
