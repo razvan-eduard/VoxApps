@@ -195,9 +195,8 @@ def check(apk_path, platform=None, extra_dirs=()):
     """extra_dirs holds libraries that are not in the APK but will be present at run time.
 
     A `full`-mode build excludes its DLC libraries and downloads them at first launch, so the APK on
-    its own shows a bridge with no provider. Checking it that way would be weaker than checking a
-    `minimal` build, which is backwards: `full` is the mode where the runtime arrives separately and
-    can be stale against an APK built later.
+    its own shows a bridge with no provider, and the check fails on it though a device will have the
+    library. With the folder given, what arrives separately is checked against the APK as well.
     """
     blobs = {}
     if os.path.isdir(apk_path):

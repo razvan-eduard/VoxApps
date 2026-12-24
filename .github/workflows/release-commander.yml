@@ -8,11 +8,9 @@ on:
       - main
     paths:
       - 'vox-commander/build.gradle.kts'
-  # A dispatched run builds but does not publish, unless you tick this. Six accidental dispatches
-  # once published six GitHub Releases, which is why publishing was blocked here at all — but a
-  # blanket block also removes the only way to re-publish a release whose build succeeded and whose
-  # publish step failed. An explicit opt-in keeps the accident impossible and the deliberate case
-  # available.
+  # A dispatched run builds but does not publish, unless you tick this. An explicit opt-in keeps a run
+  # that is started by accident from publishing, and leaves a way to publish a release again whose
+  # build succeeded and whose publish step failed.
   workflow_dispatch:
     inputs:
       publish:
@@ -25,10 +23,10 @@ on:
         options: ['', 'minimal', 'full']
         default: ''
 
-# One release at a time per app. Two pushes landing close together would both force-move the same
-# tag and both delete the same release before recreating it — whichever finished second would win,
-# and which one that was would depend on runner scheduling. Queued rather than cancelled: a publish
-# interrupted half way leaves a tag pointing at a release that no longer exists.
+# One release at a time per app. Two runs of one version that overlap in their last steps would both
+# force-move the same tag and both delete the same release before recreating it — whichever finished
+# second would win, and which one that was would depend on runner scheduling. Queued rather than
+# cancelled: a publish interrupted half way leaves a tag pointing at a release that no longer exists.
 concurrency:
   group: release-commander
   cancel-in-progress: false
@@ -37,8 +35,8 @@ jobs:
   release:
     permissions:
       contents: write
-      # Provenance is signed with a short-lived OIDC identity and recorded in GitHub's
-      # transparency log; neither is possible without these two.
+      # `id-token` lets the job sign the provenance with a short-lived OIDC identity, and
+      # `attestations` lets it store the attestation with GitHub.
       id-token: write
       attestations: write
     uses: ./.github/workflows/reusable-release.yml
@@ -54,7 +52,7 @@ jobs:
       # no dependency edge into :vendor:ppocr-sdk or :vendor:docquad-sdk, the modules only vox-vision
       # consumes.
       submodules: vox-commander/src/main/cpp/whisper.cpp vendor/OpenCL-Headers
-      # build-tools for zipalign/apksigner.
+      # build-tools for apksigner: the check of the APK's signature runs the newest one installed.
       sdk-packages: cmake;3.22.1 build-tools;36.0.0
       published-runtimes: true
       upload-artifact: true

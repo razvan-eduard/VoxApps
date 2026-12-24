@@ -3765,7 +3765,7 @@ missing_gates() {
     grep -q 'attest-build-provenance' "$wf" || missing="$missing attestation"
     # Vision is the one exemption, and it has to say so beside the input that turns the gate off. The gate
     # boots an x86_64 image and reaches arm64-v8a libraries through translation; vision is the only
-    # app carrying OpenCV, and OpenCV does not survive that — the process dies about a second after
+    # app carrying OpenCV, and OpenCV does not survive that — the process dies right after
     # launch while the same APK runs on real arm64. No hosted runner can boot a real arm64 AVD
     # (Linux arm64 has no emulator package, arm64 macOS cannot nest the VM), so there is nowhere to
     # move it to. An exemption that is merely absent is indistinguishable from one somebody deleted,
@@ -3886,10 +3886,10 @@ for wf in .github/workflows/*.yml "$RELEASES"/*.yml; do
     fi
 done
 
-# A published tag is an address installed APKs still resolve — the DLC downloader builds its URLs
-# from the version it was compiled with. The guard that refuses to repoint one must exist in every
-# release workflow, or a build at an unbumped version silently replaces the assets behind every
-# installed APK's download URL.
+# A published tag is an address: the download link of its APK holds it, and the DLC downloader of a
+# `full` Commander or Vision builds its URLs from the version it was compiled with. The guard that
+# refuses to repoint one must exist in every release workflow, or a build at an unbumped version
+# silently replaces the assets behind every one of those addresses.
 #
 # `releases_with PATTERN` prints the number of releases with a line that matches PATTERN.
 releases_with() { grep -l "$1" "$RELEASES"/release-*.yml 2>/dev/null | wc -l | tr -d ' '; }

@@ -80,11 +80,10 @@ jobs:
           # true/false/recursive), and no build reads them all. The next step checks out the ones the
           # caller names.
           submodules: false
-          # Shallow on purpose: full history (fetch-depth: 0) was pulling ~1.6GB of main-repo
-          # history per run that the build never needs. The version-bump check below no longer
-          # needs any git history either (it checks GitHub Releases directly, not HEAD~1), so
-          # this can be the true minimum (1) — the changelog step further down deepens on demand
-          # only when a release is actually being cut (see "Deepen checkout for changelog").
+          # Shallow on purpose: no step ahead of the changelog reads the history of this repository,
+          # and the version-bump check below asks GitHub Releases. A run that builds fetches the
+          # history further down (see "Deepen checkout for changelog"), and a run that skips the
+          # build does without it.
           fetch-depth: 1
 
       - name: Checkout the submodules the caller names
@@ -117,11 +116,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Checks whether a GitHub Release already exists for this exact version, instead of
-          # diffing versionCode against git's HEAD~1 — the old approach silently broke whenever
-          # a push landed more than one commit at once (HEAD~1 then lands *inside* the same
-          # push, already showing the bumped value, so prev==curr and the build gets skipped
-          # even though this version has never been released).
+          # Checks whether a GitHub Release already exists for this exact version. A diff of
+          # versionCode against git's HEAD~1 cannot tell: in a push of more than one commit HEAD~1
+          # can land *inside* the same push and already show the bumped value, so the build of a
+          # version that has no release would be skipped.
           TAG="${{ steps.version.outputs.tag }}"
           # On a line of its own, where a lookup that fails ends the step.
           STATE=$(./scripts/vox release state "$TAG")
@@ -171,11 +169,10 @@ jobs:
         if: steps.check_bump.outputs.changed != 'false'
         run: echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
 
-      # The mode is declared once, in gradle.properties, and read here. It used to be declared here
-      # too, because Gradle and a shell packaging script each needed it and a mismatch shipped an APK
-      # missing libraries nothing would fetch. That script is gone — Gradle packages both modes now —
-      # so the only thing this workflow still needs the mode for is deciding whether to attach the
-      # .so release assets. Needing to know it is not a reason to declare it again.
+      # The mode is declared once, in gradle.properties, and read here, unless a dispatch names one
+      # for its run. The build gets this answer as -PvoxDlc and the steps below go by it too, so that
+      # the release has the DLC libraries as assets when its APK leaves them out: the app has no
+      # other source for them.
       - name: Resolve DLC mode
         id: dlc
         if: steps.check_bump.outputs.changed != 'false' && inputs.dlc-mode != ''
@@ -192,11 +189,11 @@ jobs:
           echo "Building in '$MODE' mode"
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
 
-      # Signed by Gradle, and packaged by AGP. There is no post-build step: the DLC libs are excluded
-      # at merge time (see vox-commander/build.gradle.kts's androidComponents block), which the APK
-      # zip surgery this used to do could never achieve for the .aab — that shipped ~37MB of
-      # libraries the APK did not have. In `full`, assembleRelease also stages the excluded libs for
-      # upload via the app's collectDlcLibs.
+      # Signed by Gradle, and packaged by AGP. No later step repacks either file: what a release
+      # leaves out is excluded at merge time (see vox-commander/build.gradle.kts's androidComponents
+      # block), ahead of both the APK and the bundle, so the two leave out the same libraries. In
+      # `minimal` the DLC libs ship inside both. In `full` they are left out too, and assembleRelease
+      # also stages them for upload via the app's collectDlcLibs.
       #
       # The build has the workflow's token only where it reads the digests of the published runtimes.
       - name: Build release APK and AAB
@@ -247,10 +244,9 @@ jobs:
             exit 1
           fi
 
-      # The digests the app verifies its downloads against ride inside the APK as generated
-      # assets. Nothing else fails when the wiring that stages them is lost — build, suite and
-      # release all stay green while every install downloads unverified — so the APK is opened
-      # and checked here.
+      # The digests that verify the native libraries the app downloads ride inside the APK as
+      # generated assets. An APK without them installs and runs, and takes each of those libraries
+      # unverified with no more than a line in the log, so the APK is opened and checked here.
       - name: Verification assets are inside the APK
         if: steps.check_bump.outputs.changed != 'false' && steps.dlc.outputs.mode == 'full'
         run: |
@@ -347,11 +343,6 @@ jobs:
             ${{ inputs.artifact }}-*.apk
             CHANGELOG.md
 
-      # Publishing is for a push, not for a dispatch. `check_bump` only runs on a push to main, so
-      # its output is empty on a manual run — and an empty value is not 'false', which meant every
-      # "just build it and see" dispatch tagged the commit and cut a release at whatever version
-      # happened to be current, walking straight around the guard that exists to prevent exactly
-      # that. Building and testing still run: that is what a dispatch is for.
       # The one question no APK inspection can answer: does this build install and survive a
       # cold launch? Runs before anything publishes, so a red smoke means no release at all.
       # The x86_64 Android 11 image executes the arm64-v8a libraries through its ARM binary
@@ -376,47 +367,48 @@ jobs:
           # scripts/smoke_launch_check.sh and this only names it.
           script: ./scripts/vox check smoke ${{ inputs.artifact }}-*.apk com.voxapps.${{ inputs.app }}
 
-      # What went into the APK: every resolved dependency, plus the vendored sources this app
-      # compiles at build time, which appear in no Gradle configuration and would otherwise be
-      # missing. Generated before the attestation so it is signed alongside the artifacts.
+      # The app's bill of materials: every module on its release runtime classpath, plus what the
+      # Gradle plugin does not list and would otherwise be missing: the vendored sources it compiles
+      # at build time, those of a library its APK leaves out included, and a library it takes from a
+      # file. Generated before the attestation so it is signed alongside the artifacts.
       - name: Generate SBOM
         if: steps.check_bump.outputs.changed != 'false'
         run: ./scripts/vox release sbom ${{ inputs.app }}
 
       # The Whisper libraries are not in the APK — AGP excludes them from every release build and the
-      # app downloads them from the `whisper-libs` release. That release is published by hand, so the
-      # pin can move without it, and then this APK is built against one whisper.cpp while every
-      # install runs another. The SBOM published beside it names the pin, so the release would make a
-      # provenance claim about a runtime it does not serve.
+      # app downloads them from the `whisper-libs-<pin12>` release, named for the build pin of this
+      # source. That release is published by hand, so the pin can move without it, and then a
+      # download asks for a release that does not exist and leaves the install without Whisper. The
+      # SBOM published beside the APK names whisper.cpp at the commit of this source, so it would
+      # make a provenance claim about a runtime that no install can get.
       #
-      # A release predating the provenance marker reports `unknown` rather than failing, so this
-      # gates on a definite mismatch only.
+      # The gate fails closed: a lookup that fails stops the run, as a release that lacks one of the
+      # libraries does.
       - name: The published Whisper runtime matches this source
         if: steps.check_bump.outputs.changed != 'false' && inputs.published-runtimes
         run: ./scripts/vox check whisper-published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same gate for the llama runtime, in `full` alone: that mode leaves libllama.so out of the APK,
-      # and the app downloads it from its per-commit release, published by hand — so the pin can move
-      # without the runtime moving. A `minimal` APK holds the library.
+      # Same gate for the llama runtime, in `full` alone: that mode leaves libllama.so out of the
+      # APK, and the app downloads it from the `llama-libs-<pin12>` release, named for the build pin
+      # of this source and published by hand — so the pin can move without the runtime moving. A
+      # `minimal` APK holds the library.
       - name: The published llama runtime matches this source
         if: steps.check_bump.outputs.changed != 'false' && inputs.published-runtimes && steps.dlc.outputs.mode == 'full'
         run: ./scripts/vox check llama-published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # The last thing between a built APK and a published one. A library that cannot resolve its
-      # dependencies produces an APK that installs, runs, and fails the moment the feature using it
-      # is touched — which is how a broken wake word reached two releases.
+      # The last check of the APK itself. A library that cannot resolve its dependencies produces an
+      # APK that installs, runs, and fails the moment the feature using it is touched.
       - name: Native libraries satisfy each other
         if: steps.check_bump.outputs.changed != 'false'
         run: |
           set -euo pipefail
           # In `full` the DLC libraries are not in the APK — they are downloaded at first launch —
           # so they are added to the set being checked. Without them the APK looks as though its
-          # JNI bridge has no runtime, which would make `full` checked less thoroughly than
-          # `minimal`, exactly backwards.
+          # JNI bridge has no runtime, and the check fails on it.
           #
           # Where the runtimes are published, libllama.so is not in the APK either, and no other
           # library needs it, so the check cannot tell that it was not given: the step looks for the
@@ -435,10 +427,16 @@ jobs:
           # shellcheck disable=SC2086
           ./scripts/vox check pairing ${{ inputs.artifact }}-*.apk $EXTRA
 
-      # A published tag is an address installed APKs still resolve — the DLC downloader builds its
-      # URLs from the version it was compiled with. Moving such a tag to a different commit
-      # replaces the assets behind every one of those addresses in place. Republishing the same
-      # commit (a fresh publish date) is fine; anything else needs a version bump.
+      # From here on each step asks for a run that publishes: a push, or a dispatch that is told to.
+      # `check_bump` runs on a push to main alone, so its output is empty on a dispatch, and an empty
+      # value is not 'false': without the second half of the condition, a dispatch meant only to
+      # build would go on to publish. Building and testing still run: that is what a dispatch is for.
+      #
+      # A published tag is an address: the download link of its APK holds it, and the DLC downloader
+      # of a `full` Commander or Vision builds its URLs from the version it was compiled with. Moving
+      # such a tag to a different commit replaces the assets behind every one of those addresses in
+      # place, since the steps below put a new release under it. The same commit goes through, for a
+      # fresh publish date; anything else needs a version bump.
       - name: Refuse to move a published tag
         if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
         env:
@@ -466,7 +464,7 @@ jobs:
       # Ties these exact bytes to this commit, this workflow and this runner, signed. A downloader
       # runs `gh attestation verify <artifact>-<tag>.apk --repo ${{ github.repository }}` and learns
       # the APK came from this build — rather than trusting it because of where it was hosted. Same
-      # guard as publishing: an artifact nobody can download needs no provenance.
+      # guard as publishing: a build that is not published gets no provenance.
       - name: Attest build provenance
         if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
         uses: actions/attest-build-provenance@v4
@@ -485,9 +483,9 @@ jobs:
           # GITHUB_TOKEN can never hold the `workflows` scope, and what that forbids is making a ref
           # point at a tree whose .github/workflows content differs from the repository's own. It
           # bites when a workflow edit lands while a release is building: the tag then moves to a
-          # commit whose workflow files are already stale. Going through the git/refs API was tried
-          # and is subject to the same rule — it only trades an error naming the offending file for
-          # a bare 403, so this is a push again. Tag the tip and nothing is stale.
+          # commit whose workflow files are already stale. The git/refs API is subject to the same
+          # rule and answers with a bare 403, so this is a push, whose error names the offending
+          # file. Tag the tip and nothing is stale.
           git tag -f "$TAG"
           git push origin "$TAG" --force
 
@@ -503,8 +501,8 @@ jobs:
       # generated digests asset), which stages the upload set into the app's build/dlc-libs/ from
       # the same selection whose digests went into the APK. Uploading from that staging directory —
       # not from src/main/jniLibs — keeps the published assets, the app's download list and the
-      # recorded digests one selection. In `minimal` these libraries are inside the APK and
-      # publishing them as assets would add ~43MB to Vision's release that nothing ever downloads.
+      # recorded digests one selection. In `minimal` these libraries are inside the APK, and as assets
+      # they would be files that nothing ever downloads.
       - name: Create GitHub Release
         if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
         uses: softprops/action-gh-release@v3
