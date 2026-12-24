@@ -1,8 +1,9 @@
 name: Verify signed schemas
 
-# The apps fetch remote-schemas/ at every launch and adopt what they get. Those files name engine
-# endpoints and carry the NLU prompt, so a change to them changes what every install does, with no
-# app update and nothing for the user to accept.
+# Commander and Expenses fetch their schemas from remote-schemas/ at launch, while the setting for
+# it is on, and adopt a changed one of this repository only when the signed manifest covers it.
+# Those files name engine endpoints and carry the NLU prompt, so a signed change to them changes
+# what these installs do, with no app update and nothing for the user to accept.
 #
 # This job does NOT sign. Signing happens on a developer machine, with a key that never goes near
 # GitHub, and this checks the result.

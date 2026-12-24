@@ -1,18 +1,17 @@
 name: Compute release tag
 description: >
-  Single source of truth for this repo's "<app-prefix>-v<versionName>" release tag convention
-  (vision-v0.4, commander-v0.5-beta, etc.) — was previously duplicated as an ~12-line bash block in
-  every release-*.yml. A run on a branch (push to main / workflow_dispatch) reads versionName straight
-  from that app's vox-<app-prefix>/build.gradle.kts; a run on a tag passes that tag straight through
-  instead of recomputing it.
+  Gives the release tag of an app, "<app-prefix>-v<versionName>". A run on a branch (push to main /
+  workflow_dispatch) reads versionName straight from that app's vox-<app-prefix>/build.gradle.kts; a
+  run on a tag passes that tag straight through instead of recomputing it.
 
 inputs:
   app-prefix:
     description: >
       This app's tag prefix — also its module directory name without the "vox-" (e.g. "vision" for
-      vox-vision/build.gradle.kts, tag "vision-v<versionName>"). Change an app's prefix here AND in
-      that workflow's own `on.push.tags` pattern (GitHub Actions can't read trigger patterns from an
-      external file) AND in that app's NativeLibManager.kt/getReleaseTag() if it downloads DLC libs.
+      vox-vision/build.gradle.kts, tag "vision-v<versionName>"). Change an app's prefix in the
+      `app` that its release-<app>.yml passes AND in the `on.push.tags` pattern of that file (GitHub
+      Actions can't read trigger patterns from an external file) AND in the tagPrefix of that app's
+      NativeLibManager.kt if it downloads DLC libs.
     required: true
 
 outputs:

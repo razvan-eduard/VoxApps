@@ -2,10 +2,10 @@ name: CI
 
 # Every push to main, and every pull request against it.
 #
-# The release workflows only wake when an app's own build.gradle.kts changes — a version bump — so
-# until this existed, a commit that touched shared code and no app's build file was never compiled
-# or tested by anything. Most commits are exactly that shape: work in core/ that every app links.
-# The gap was invisible because it fails late, at the next release, and blames whoever released.
+# A release workflow starts when its app's own build.gradle.kts changes on main, on a version tag of
+# that app, or by hand. A commit that touches shared code and no app's build file starts none of
+# them, so this workflow is what compiles and tests it. Without it a fault in core/, which every app
+# links, would surface late, at the next release, and blame whoever released.
 on:
   push:
     branches: [main]
@@ -21,10 +21,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The Kotlin had hundreds of tests and the shell that gates every release had none. Three
-  # regressions in this machinery were each found by dispatching a real bot and reading the failure
-  # — production as the test environment. Its own job, and first, because it takes seconds: a typo
-  # in a script should not be reported after a ten-minute Android build.
+  # The scripts gate every release, so they are linted, and tested as the Kotlin is. A job of its
+  # own, beside the Android build and not behind it: a typo in a script is reported without waiting
+  # for that build.
   scripts:
     runs-on: ubuntu-latest
     steps:
@@ -51,17 +50,16 @@ jobs:
   verify:
     runs-on: ubuntu-latest
 
-    # gradle.properties asks for 4 GB, which is sized for building one app at a time on a developer
-    # machine. This job dexes all six in a single invocation, and D8 died with an OutOfMemoryError
-    # on vox-vision — the heaviest, carrying the OpenCV bindings, ONNX and Paddle. Raised here
-    # rather than in gradle.properties so a laptop is not asked to reserve 6 GB for every build.
+    # gradle.properties asks for a smaller heap, which is sized for building one app at a time on a
+    # developer machine. This job dexes every app in a single invocation, and D8 runs out of memory
+    # in that heap. Raised here rather than in gradle.properties so a laptop is not asked for 6 GB
+    # in every build.
     env:
       GRADLE_HEAP: -Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
-      # Used twice here — to install the toolchain, and as part of the OpenCV cache key, since
-      # native output built by one NDK is not interchangeable with another's and the version that
-      # produced a cache entry has to be the version that can restore it. Read from
-      # gradle/libs.versions.toml rather than written here, so a release and a CI run cannot compile
-      # the same library with different compilers, which is what they were doing.
+      # The CMake package that "Install NDK and CMake" takes from the SDK. gradle/libs.versions.toml
+      # has no pin for it, so the version stands here. It does not decide which CMake builds OpenCV:
+      # scripts/build_opencv_android.sh calls the cmake on the PATH, and no step of this job puts
+      # this package there. The OpenCV cache key does not hold it either.
       CMAKE_VERSION: 3.22.1
 
     steps:
@@ -81,14 +79,14 @@ jobs:
       # which is not in git — build_opencv_android.sh generates it. Unlike the whisper build this
       # one cannot be skipped: without it those two modules do not compile at all.
       #
-      # So build it once and keep it. The key covers everything that can make the output stale: the
+      # So build it once and keep it. The key covers what the script stamps its output with: the
       # pinned submodule commit (read out of the tree without cloning the submodule), the script
-      # that does the building, and the NDK that compiles it. A miss costs one long run; every push
-      # after it restores.
-      # Read rather than restated: gradle/libs.versions.toml is what scripts/lib/common.sh resolves
-      # the NDK from, so a CI run and a release cannot compile the same library with different
-      # compilers — which is exactly what they were doing, 27.1 here against whatever the release
-      # runner happened to carry.
+      # itself, and the NDK that compiles it. A miss costs one long run; a later run restores what
+      # that one saved.
+      #
+      # The NDK is read rather than restated: gradle/libs.versions.toml is what
+      # scripts/lib/common.sh resolves it from, so a CI run and a release cannot compile the same
+      # library with different compilers.
       # The call also sets NDK_VERSION for the steps after this one.
       - name: Resolve the pinned NDK
         run: ./scripts/vox native ndk-pin
@@ -123,15 +121,15 @@ jobs:
         if: steps.opencv_cache.outputs.cache-hit != 'true'
         run: sdkmanager --install "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
 
-      # Every module's tests, not one app's. The shared modules — design, services, ipc, backup,
-      # calendar, voxconnect — carry the checks that tie code to the shipped schemas, and the only
-      # workflow that ran them was the dependabot one. Human changes went untested; a bot's did not.
+      # Every module's tests, not one app's. A release runs the tests of its own app alone, so the
+      # tests of the shared modules in core/ run here.
       #
-      # -PvoxSkipNativePrep skips Commander's preBuild scripts: compiling whisper.cpp from its
-      # submodule (NDK + shaderc + an SDK symlink, minutes per run) and three JitPack queries about
-      # upstream versions. None of that verifies a commit — the release workflow does the native
-      # build for real, with its own prerequisites, before anything ships. Everything downstream of
-      # preBuild still runs, so a change that breaks Commander's Kotlin still fails here.
+      # -PvoxSkipNativePrep leaves autoCompileWhisper and autoCompileLlama out of Commander's
+      # preBuild, and nothing else. Each compiles an engine from its submodule, with CMake and the
+      # pinned NDK, and neither is needed to know whether the Kotlin compiles — the release workflow
+      # does the native build for real, with its own prerequisites, before anything ships.
+      # Everything downstream of preBuild still runs, so a change that breaks Commander's Kotlin
+      # still fails here.
       - name: Unit tests, all modules
         run: ./gradlew test --no-daemon -PvoxSkipNativePrep "$GRADLE_HEAP"
 
@@ -144,8 +142,8 @@ jobs:
             --no-daemon -PvoxDlc=full -PvoxSkipNativePrep "$GRADLE_HEAP"
 
       # Split restore/save so the build is kept even when a later step fails. The combined action
-      # saves in a post step that a failed job skips — which meant the first red run threw away the
-      # OpenCV build it had just spent minutes on, and the next run paid for it again.
+      # saves in a post step that a failed job skips: a red run would throw away the OpenCV build it
+      # made, and the next run would pay for it again.
       #
       # A build stamps its output last. Without the stamp there is no whole build to keep, and the two
       # folders can still be there: Gradle makes them before the build starts.
@@ -177,7 +175,8 @@ jobs:
       # inside somebody else's artifact — so the first sign is a dlopen failure on a user's device,
       # in whichever feature happens to use it.
       #
-      # Runs on every push and every pull request, which is where a dependency bump arrives.
+      # Runs on every push to main and every pull request against it, which is where a dependency
+      # bump arrives.
       - name: Native libraries satisfy each other
         run: |
           set -euo pipefail
