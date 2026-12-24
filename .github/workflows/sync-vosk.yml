@@ -2,17 +2,12 @@ name: Sync Vosk Version
 
 # Vosk (com.alphacephei:vosk-android, resolved from Maven Central) is a plain binary dependency — no
 # local patch, no native compile. Dependabot's Gradle updater does not reliably track this
-# coordinate (confirmed empirically: it has never opened a PR for it, unlike for other Maven Central
-# artifacts), which is why scripts/check_vosk_version.sh exists as a manual, local-only check. This
-# workflow runs the same check on a schedule and, if newer, bumps gradle/libs.versions.toml.
+# coordinate, which is why scripts/check_vosk_version.sh exists. This workflow runs that check on a
+# schedule and, if newer, bumps gradle/libs.versions.toml.
 #
-# Compiles and unit-tests the bump, then opens a PR for a person. It used to merge itself on
-# green; a green build here cannot speak to wake-word recognition at all — this
-# is the one sync-*.yml that does, since Vosk itself carries no local patch and isn't compiled
-# in-repo, the closest risk profile to a normal Dependabot bump. Accepted residual risk: a green
-# build can't confirm wake-word model-loading/recognition accuracy is unaffected, only that Vosk's
-# API surface still resolves and compiles — unlike Whisper/OpenWakeWord/ppocr-sdk/OpenCV, this one's
-# judged an acceptable trade for staying current automatically.
+# Compiles and unit-tests the bump, then opens a PR for a person. A green build here cannot speak to
+# wake-word recognition at all: no unit test loads a native model, so it says only that Vosk's API
+# surface still resolves and compiles.
 
 on:
   schedule:
@@ -28,7 +23,7 @@ on:
 permissions:
   contents: read
 
-# A native build that hangs must not be lapped by the next run — both would push the same
+# A build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
 # mid-flight leaves more mess than letting it finish.
 concurrency:
@@ -51,9 +46,8 @@ jobs:
           fetch-depth: 0
 
       # Detection lives in scripts/check_vosk_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:
@@ -103,10 +97,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # -x autoCompileWhisper etc.: these preBuild-wired tasks are unrelated to what this workflow
-      # is verifying (that vox-commander still compiles/passes tests against the new Vosk version).
-      # autoCompileWhisper in particular needs NDK/CMake/Vulkan setup this workflow doesn't install
-      # (unlike release-commander.yml) — same exclusion sync-openwakeword.yml already uses.
+      # -PvoxSkipNativePrep leaves autoCompileWhisper and autoCompileLlama out of preBuild, and
+      # nothing else. They are unrelated to what this workflow is verifying (that vox-commander still
+      # compiles/passes tests against the new Vosk version), and each of the two builds needs
+      # submodules, the pinned NDK and CMake, which this job does not set up.
       #
       # A build that fails does not end the job: the PR is opened, and its title and body say so.
       - name: Compile + run unit tests

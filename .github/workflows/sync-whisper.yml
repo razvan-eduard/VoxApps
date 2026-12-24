@@ -1,12 +1,13 @@
 name: Sync whisper.cpp Fork
 
 # vox-commander/src/main/cpp/whisper.cpp is vendored unmodified (no local patch, unlike
-# core/wakeword). This only checks for a new upstream stable tag, compiles it (to prove it still
-# builds against our CMake/OpenCL setup) and opens a PR bumping the submodule pin — it deliberately
-# does NOT call scripts/publish_whisper_libs.sh (that step publishes the compiled .so files as the
-# production DLC release real users download, and must stay a manual, reviewed action after the PR
-# is merged and someone has sanity-checked actual transcription quality on a device — CI can only
-# verify "it compiles", never "it still transcribes correctly").
+# core/wakeword). This checks for a new upstream stable tag, compiles it (to see whether it still
+# builds against our CMake/OpenCL setup) and opens a PR bumping the submodule pin. A version that
+# does not build gets a PR too, and its title and body say so. It deliberately does NOT call
+# scripts/publish_whisper_libs.sh (that step publishes the compiled .so files as the release the
+# app downloads them from, and must stay a manual, reviewed action after the PR is merged and
+# someone has sanity-checked actual transcription quality on a device — the build and the unit
+# tests here can verify "it compiles", never "it still transcribes correctly").
 
 on:
   schedule:
@@ -46,9 +47,8 @@ jobs:
           fetch-depth: 0
 
       # Detection lives in scripts/check_whisper_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:

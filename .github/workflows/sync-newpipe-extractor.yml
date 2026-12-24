@@ -2,15 +2,13 @@ name: Sync NewPipeExtractor Version
 
 # NewPipeExtractor (com.github.teamnewpipe:NewPipeExtractor, resolved via JitPack) is a plain binary
 # dependency — no local patch, no native compile — exactly like sync-vosk.yml's Vosk. Dependabot's
-# Gradle updater does not reliably track this JitPack-style coordinate (same reasoning as Vosk), which
-# is why scripts/check_newpipe_extractor_version.sh exists as a manual, local-only check. This
-# workflow runs the same check on a schedule and, if newer, bumps gradle/libs.versions.toml.
+# Gradle updater does not reliably track this JitPack-style coordinate either, which is why
+# scripts/check_newpipe_extractor_version.sh exists. This workflow runs that check on a schedule
+# and, if newer, bumps gradle/libs.versions.toml.
 #
-# Compiles and unit-tests the bump, then opens a PR for a person. It used to merge itself on green,
-# and this dependency is the worst candidate in the repo for that: NewPipeExtractor breaks when
-# YouTube changes its page structure, not when its API changes, so a green build cannot see the
-# failure mode that actually happens. It says the API surface still resolves
-# and compiles.
+# Compiles and unit-tests the bump, then opens a PR for a person. NewPipeExtractor breaks when
+# YouTube changes its page structure, which a compile cannot see: a green build says only that the
+# API surface still resolves and compiles.
 
 on:
   schedule:
@@ -26,7 +24,7 @@ on:
 permissions:
   contents: read
 
-# A native build that hangs must not be lapped by the next run — both would push the same
+# A build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
 # mid-flight leaves more mess than letting it finish.
 concurrency:
@@ -49,9 +47,8 @@ jobs:
           fetch-depth: 0
 
       # Detection lives in scripts/check_newpipe_extractor_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:
@@ -101,11 +98,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # -x autoCompileWhisper etc.: these preBuild-wired tasks are unrelated to what this workflow
-      # is verifying (that vox-commander still compiles/passes tests against the new
-      # NewPipeExtractor version). autoCompileWhisper in particular needs NDK/CMake/Vulkan setup
-      # this workflow doesn't install (unlike release-commander.yml) — same exclusion
-      # sync-openwakeword.yml already uses.
+      # -PvoxSkipNativePrep leaves autoCompileWhisper and autoCompileLlama out of preBuild, and
+      # nothing else. They are unrelated to what this workflow is verifying (that vox-commander still
+      # compiles/passes tests against the new NewPipeExtractor version), and each of the two builds
+      # needs submodules, the pinned NDK and CMake, which this job does not set up.
       #
       # A build that fails does not end the job: the PR is opened, and its title and body say so.
       - name: Compile + run unit tests

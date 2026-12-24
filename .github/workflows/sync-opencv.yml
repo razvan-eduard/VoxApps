@@ -2,12 +2,12 @@ name: Sync OpenCV Fork
 
 # vendor/opencv is a git submodule pointing at opencv/opencv directly, used UNMODIFIED (no local
 # patch, unlike core/wakeword or vendor/ppocr-sdk) — vendor/ppocr-sdk builds it from source via
-# scripts/build_opencv_android.sh (see its own commit-stamped staleness check) rather than depending
+# scripts/build_opencv_android.sh (see its own stamp-based staleness check) rather than depending
 # on a prebuilt Maven artifact. Since there's no patch, this is structurally closer to
 # sync-whisper.yml (submodule + tag bump + compile-check) than to sync-openwakeword.yml/
-# sync-ppocr-sdk.yml (which also apply a stored patch).
+# sync-ppocr-sdk.yml (which also apply stored patches).
 #
-# When a new upstream tag appears, this workflow bumps the vendor/opencv submodule pin and confirms
+# When a new upstream tag appears, this workflow bumps the vendor/opencv submodule pin, checks that
 # the new version still builds (autoCompileOpenCv runs for real as part of the compile-check below,
 # since vendor/ppocr-sdk's Kotlin source directly imports the generated org.opencv.* bindings) and
 # opens a PR — ready to review if it compiles, flagged if it doesn't. Never auto-merges.
@@ -49,9 +49,8 @@ jobs:
           fetch-depth: 0
 
       # Detection lives in scripts/check_opencv_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:
@@ -92,7 +91,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
 
           # Force a rebuild even if a stale prior build's output happens to exist on this runner —
-          # the commit-stamped staleness check in build_opencv_android.sh would already catch this
+          # the stamp-based staleness check in build_opencv_android.sh would already catch this
           # correctly, but a clean slate keeps this workflow's build step unambiguous either way.
           rm -rf vendor/ppocr-sdk/opencv vendor/opencv-android-build
 
@@ -120,8 +119,8 @@ jobs:
 
       # Compiles vendor/ppocr-sdk (which triggers autoCompileOpenCv as a preBuild dependency, building
       # OpenCV from the newly-bumped submodule for real) and vox-vision (its consumer). No patch to
-      # apply here — OpenCV is used unmodified — so this is the only correctness gate before opening
-      # the PR. Expect this step to take a few minutes (a real OpenCV native build).
+      # apply here — OpenCV is used unmodified — so this is the only check the new version gets here.
+      # A build that fails does not end the job: the PR is opened, and its title and body say so.
       - name: Compile
         id: build
         run: |

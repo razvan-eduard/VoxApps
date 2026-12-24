@@ -1,23 +1,27 @@
 name: Sync PaddleOCR ppocr-sdk Fork
 
 # vendor/ppocr-sdk vendors + locally patches PaddlePaddle/PaddleOCR's Android SDK (see
-# vendor/ppocr-sdk/NOTICE). The byte-loading patch is maintained as a real, storable diff
-# (vendor/ppocr-sdk/patches/0001-load-models-from-bytes.patch — regenerate with
-# scripts/regen_ppocr_sdk_patch.sh whenever the patch itself changes).
+# vendor/ppocr-sdk/NOTICE). Local patches are maintained as real, storable diffs under
+# vendor/ppocr-sdk/patches/ (regenerate them with scripts/regen_ppocr_sdk_patch.sh whenever a patch
+# itself changes).
 #
-# Unlike OpenWakeWord's small, focused fork, PaddleOCR is a ~2GB monorepo — we only need its
-# deploy/ppocr-android/ppocr-sdk subdirectory, so vendor/paddleocr-upstream is a blobless, sparse
-# submodule (see scripts/check_ppocr_sdk_version.sh for the same reasoning), and PaddleOCR has no
-# release tags for this path — upstream is tracked by comparing commit SHAs on its default branch.
+# Unlike OpenWakeWord's small, focused fork, PaddleOCR is a large monorepo — we only need its
+# deploy/ppocr-android/ppocr-sdk subdirectory, so this workflow clones vendor/paddleocr-upstream
+# blobless and sparse. PaddleOCR has no release tags for this path, so upstream is tracked by the
+# commits of its default branch: scripts/check_ppocr_sdk_version.sh takes the newest one that is at
+# least STALENESS_FLOOR_DAYS old, and says why.
 #
-# When upstream's default branch moves, this workflow: bumps the pristine vendor/paddleocr-upstream
-# submodule (re-fetched sparse + shallow at the new commit), re-vendors ALL of
-# vendor/ppocr-sdk/src/main from it, and tries to `git apply` the stored patch.
-#   - If it applies cleanly AND the module still compiles -> opens a PR that's already ready to
-#     review/approve (the common case — nothing for a human to hand-merge).
-#   - If the patch conflicts (upstream changed the exact patched lines) -> opens a PR with the
-#     conflicting hunk attached, clearly marked as needing a manual merge.
-#   - If it applies but something else broke -> opens a PR with the build failure attached.
+# When the pin's history lacks that commit, this workflow: bumps the pristine
+# vendor/paddleocr-upstream submodule (re-fetched sparse + shallow at the new commit), re-vendors
+# ALL of vendor/ppocr-sdk/src/main from it, and merges every stored patch in.
+#   - If all apply cleanly AND the module and vox-vision, its consumer, still compile -> opens a PR
+#     that's ready to review/approve, with nothing for a human to hand-merge. A patch with nothing
+#     left in it, since upstream has the same change, is named there: a person deletes it before
+#     the merge.
+#   - If any patch does not apply cleanly -> opens a PR with that patch's reject output, clearly
+#     marked as needing a manual merge — the other patches still apply independently, so only the
+#     files of that patch need hand-merging. Nothing is compiled.
+#   - If all apply but the build fails -> opens a PR with the end of its log.
 # Never auto-merges — always a PR for review.
 
 on:
@@ -35,8 +39,9 @@ permissions:
   contents: read
 
 env:
-  # How far behind upstream's tip this sync deliberately stays. See the "Determine current pin"
-  # step for why a default-branch tip is not something to follow the same day.
+  # For the text of the PR alone. How far behind upstream's tip this sync deliberately stays is set
+  # by scripts/check_ppocr_sdk_version.sh, in a STALENESS_FLOOR_DAYS of its own that this one must
+  # match. The reason not to follow a default-branch tip the same day stands there.
   STALENESS_FLOOR_DAYS: 7
 
 # A native build that hangs must not be lapped by the next run — both would push the same
@@ -62,9 +67,8 @@ jobs:
           fetch-depth: 0
 
       # Detection lives in scripts/check_ppocr_sdk_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:
@@ -115,8 +119,9 @@ jobs:
           cd "$GITHUB_WORKSPACE"
 
           # Full re-vendor: vendor/ppocr-sdk/src/main becomes upstream's, without our patches. The next
-          # step merges them in. What lies outside of that folder, build.gradle.kts first of all, is a
-          # VoxApps adaptation and no part of the re-vendor.
+          # step merges them in. What lies outside of that folder is no part of the re-vendor, and
+          # what upstream changes there does not come along: build.gradle.kts is a VoxApps adaptation,
+          # and proguard-rules.pro a copy of upstream's that no sync refreshes.
           ./scripts/vox patches revendor ppocr-sdk --section "$RUNNER_TEMP/file-set.md"
 
       # Every patch of the fork's patches/ folder, in name order, is merged three-way: a change of
@@ -167,10 +172,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # Only run the build when the patch applied cleanly — a conflict already means "needs manual
+      # Only run the build when every patch applied cleanly — a conflict already means "needs manual
       # merge", so there's nothing meaningful to compile yet. This runs autoCompileOpenCv for real
       # (ppocr-sdk's Kotlin source imports its generated org.opencv.* bindings, unlike OpenWakeWord's
-      # self-contained module) — expect this step to take a few minutes.
+      # self-contained module).
       - name: Compile (only if the patch applied cleanly)
         if: steps.apply.outputs.status == 'clean'
         id: build

@@ -1,11 +1,12 @@
 name: Sync llama.cpp Fork
 
 # vox-commander/src/main/cpp/llama.cpp is vendored unmodified (no local patch, like whisper.cpp).
-# This only checks for a new upstream release tag, compiles it (to prove it still builds against
-# our CMake setup) and opens a PR bumping the submodule pin — it deliberately does NOT call
-# scripts/publish_llama_libs.sh (that step publishes the compiled .so as the production release
-# real users download, and must stay a manual, reviewed action after the PR is merged and someone
-# has sanity-checked actual intent-parsing quality on a device — CI can only verify "it compiles",
+# This checks for a new upstream release tag, compiles it (to see whether it still builds against
+# our CMake setup) and opens a PR bumping the submodule pin. A version that does not build gets a PR
+# too, and its title and body say so. It deliberately does NOT call scripts/publish_llama_libs.sh
+# (that step publishes the compiled .so as the release the app downloads it from, and must stay a
+# manual, reviewed action after the PR is merged and someone has sanity-checked actual
+# intent-parsing quality on a device — the build and the unit tests here can verify "it compiles",
 # never "it still answers correctly").
 
 on:

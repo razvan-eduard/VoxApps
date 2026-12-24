@@ -1,19 +1,19 @@
 name: Sync OpenWakeword Fork
 
-# core/wakeword vendors + locally patches xyz.rementia/openwakeword-android-kt (see
+# core/wakeword vendors + locally patches github.com/Re-MENTIA/openwakeword-android-kt (see
 # core/wakeword/NOTICE). Local patches are maintained as real, storable diffs under
-# core/wakeword/patches/ — one per patched file (0001-rms-silence-gate.patch for
-# AudioRecorder.kt, 0002-wakeword-engine-params.patch for WakeWordEngine.kt — regenerate both
-# with scripts/regen_openwakeword_patch.sh whenever either patch itself changes).
+# core/wakeword/patches/ — one per patched file (regenerate them with
+# scripts/regen_openwakeword_patch.sh whenever a patch itself changes).
 #
 # When a new upstream tag appears, this workflow: bumps the pristine vendor/openwakeword-android-kt
-# submodule, re-vendors ALL sources into core/wakeword, and tries to `git apply` every stored patch.
-#   - If all apply cleanly AND the module still compiles + tests pass -> opens a PR that's already
-#     ready to review/approve (the common case — nothing for a human to hand-merge).
-#   - If any patch conflicts (upstream changed the exact patched region) -> opens a PR with the
-#     conflicting hunk(s) attached, clearly marked as needing a manual merge — the other patch(es)
-#     still apply independently, so only the conflicting file needs hand-merging.
-#   - If all apply but something else broke -> opens a PR with the build/test failure attached.
+# submodule, re-vendors ALL of core/wakeword/src/main from it, and merges every stored patch in.
+#   - If all apply cleanly AND the module still compiles + tests pass -> opens a PR that's ready to
+#     review/approve, with nothing for a human to hand-merge. A patch with nothing left in it, since
+#     upstream has the same change, is named there: a person deletes it before the merge.
+#   - If any patch does not apply cleanly -> opens a PR with that patch's reject output, clearly
+#     marked as needing a manual merge — the other patches still apply independently, so only the
+#     files of that patch need hand-merging. Nothing is compiled.
+#   - If all apply but the build or the tests fail -> opens a PR with the end of their log.
 # Never auto-merges — always a PR for review.
 
 on:
@@ -30,7 +30,7 @@ on:
 permissions:
   contents: read
 
-# A native build that hangs must not be lapped by the next run — both would push the same
+# A build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
 # mid-flight leaves more mess than letting it finish.
 concurrency:
@@ -54,9 +54,8 @@ jobs:
           fetch-depth: 0
 
       # Detection lives in scripts/check_openwakeword_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:
@@ -140,11 +139,14 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # Only run the build when the patch applied cleanly — a conflict already means "needs manual
-      # merge", so there's nothing meaningful to compile yet. compileDebugKotlin/testDebugUnitTest
-      # (not assembleDebug) deliberately skip the unrelated whisper.cpp native build and Vosk/OWW
-      # version-check tasks wired into preBuild — this workflow only needs to prove the OpenWakeWord
-      # module and its consumer still compile and pass unit tests.
+      # Only run the build when every patch applied cleanly — a conflict already means "needs manual
+      # merge", so there's nothing meaningful to compile yet.
+      #
+      # -PvoxSkipNativePrep leaves autoCompileWhisper and autoCompileLlama out of preBuild, and
+      # nothing else. This workflow only needs to know whether the OpenWakeWord module and its
+      # consumer, vox-commander, still compile and vox-commander's unit tests pass. That takes
+      # neither engine, and each of the two builds needs submodules, the pinned NDK and CMake, which
+      # this job does not set up.
       - name: Compile + test (only if the patch applied cleanly)
         if: steps.apply.outputs.status == 'clean'
         id: build
