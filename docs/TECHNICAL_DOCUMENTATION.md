@@ -1,6 +1,6 @@
 # VoxCommander — Technical Documentation
 
-> Part of the **VoxApps** monorepo (module `:vox-commander`, `com.voxapps.commander`, source under `vox-commander/`). Sibling apps (e.g. `:vox-notes`) are fully independent products — the only cross-app link is the optional **Vox contract** (`:core:ipc`, a contracts-only library): a satellite app self-registers voice capabilities and Commander routes commands to it over a local JSON bus. See [§19 Vox Apps Ecosystem](#19-vox-apps-ecosystem-cross-app-contract). This document covers `:vox-commander`.
+> Part of the **VoxApps** monorepo (module `:vox-commander`, `com.voxapps.commander`, source under `vox-commander/`). Sibling apps (e.g. `:vox-notes`) are fully independent products — the only cross-app link is the optional **Vox contract** (`:core:ipc`, a contracts-only library): a satellite app self-registers voice capabilities and Commander routes commands to it over a local JSON bus. See [§19 Vox Apps Ecosystem](#19-vox-apps-ecosystem-cross-app-contract). Sections 1 to 18 are about `:vox-commander`; the later ones take in the other apps, the `:core:*` modules they share and the release process.
 
 ## Table of Contents
 
@@ -30,7 +30,7 @@
 24. [Record Creation (`:core:recordflow`, `:core:suggestions`)](#24-record-creation-corerecordflow-coresuggestions)
 25. [Document Reading (`:core:docread`)](#25-document-reading-coredocread)
 26. [Where a Record Happened (`:core:location`)](#26-where-a-record-happened-corelocation)
-27. [Backup, and Sync Between Two Phones (`:core:backup`, `:core:voxconnect`)](#27-backup-and-sync-between-two-phones-corebackup-corevoxconnect)
+27. [Backup (`:core:backup`), Sync Between Two Phones, and the Bridge to a PC (`:core:voxconnect`)](#27-backup-corebackup-sync-between-two-phones-and-the-bridge-to-a-pc-corevoxconnect)
 28. [Home-Screen Widgets (`:core:widget`)](#28-home-screen-widgets-corewidget)
 
 ---
@@ -48,27 +48,35 @@ Audio → Wake Word → STT → NLU → Intent Router → App Launch
 ### Process Model
 
 - **`WakeWordService`** — Android foreground service (`FOREGROUND_SERVICE_TYPE_MICROPHONE`). Runs persistently, hosts the wake word engine and orchestrates the entire voice pipeline.
-- **`VoxApplication`** — Application subclass. Handles memory pressure callbacks, releases heavy native models (Whisper, Vosk) on `TRIM_MEMORY` events.
-- **`AppContainer`** — Dependency injection container. Initializes all services, loads settings, wires up the `IntentRouter` and `IntentDecisionMap`.
+- **`VoxApplication`** — Application subclass. Initializes the registries at startup and releases the heavy native models on `TRIM_MEMORY` events (see [§14](#14-memory-management)).
+- **`AppContainer`** — Dependency injection container. Builds the settings repository, the managers, the intent engines and the view models, and wires up the `IntentRouter` and `IntentDecisionMap`.
 
 ### Startup Flow
 
 ```
-VoxApplication.onCreate()
-  → AppContainer.init()
-    → SettingsRepository (DataStore + EncryptedPrefs)
-    → AppRegistry (PackageManager scan or cached JSON)
-    → RemoteModelRegistry (parse models.json)
-    → SearchProviderRegistry (parse search_definitions.json)
-    → IntentCatalog (parse intents.json — before the AppRegistry probe scan)
-    → ApiIntegrationRegistry (parse api_integrations.json — declarative per-service API defs)
+VoxApplication.onCreate()            (the :gpuprobe process gets a logger and nothing else)
+  → AppContainer
+    → SettingsRepository (DataStore + EncryptedPrefs) and its one-time migrations
+    → AppRegistry.initFromCache() (cached JSON; without one the splash screen scans PackageManager)
     → SpotifyRemoteManager (set client ID; App Remote SDK, separate from the API integration below)
-    → OAuth2Manager (init + load Spotify's persisted tokens)
     → NewPipeExtractorHelper.warmUp() (if newpipe engine selected)
     → PipedSearchHelper.useNewPipe flag set
+    → VoxSatelliteRegistry.refresh() (installed Vox apps)
+  → RemoteModelRegistry (parse models.json and virtual_models.json)
+  → NativeLibManager.loadAll() (what is on the device; the splash screen fetches the rest)
+  → SearchProviderRegistry (parse search_definitions.json)
+  → MediaServiceRegistry (parse media_services.json)
+  → IntentCatalog (parse intents.json — before the splash screen's app scan, which probes against it)
+  → ApiIntegrationRegistry (parse api_integrations.json — declarative per-service API defs)
+  → OAuth2Manager (init + load Spotify's persisted tokens)
+  → in the background:
     → reconcileDownloadedModels() (clear stale on-device flags vs disk)
-    → WakeWordService started (if enabled)
+    → warm-up of the selected on-device LLM (if its model is on disk)
+    → SchemaCatalog.refreshAll() (if useRemoteSchemas)
 ```
+
+`WakeWordService` is no part of it: the user starts it on the Service page, or an external trigger does
+(see [§16](#16-external-voice-trigger)).
 
 ### Key Classes
 
@@ -76,7 +84,7 @@ VoxApplication.onCreate()
 |-------|------|------|
 | `AppContainer` | `di/AppContainer.kt` | DI container, startup wiring |
 | `WakeWordService` | `service/WakeWordService.kt` | Foreground service, pipeline orchestration |
-| `VoiceManager` | `domain/voice/VoiceManager.kt` | STT recording + Whisper inference |
+| `VoiceManager` | `domain/voice/VoiceManager.kt` | STT recording + engine lifecycle |
 | `IntentDecisionMap` | `domain/intent/IntentDecisionMap.kt` | Triple AI Brain orchestrator |
 | `IntentRouter` | `domain/intent/router/IntentRouter.kt` | Intent dispatcher |
 | `AppResolver` | `domain/intent/resolver/AppResolver.kt` | App resolution with aliases |
@@ -104,19 +112,19 @@ interface IWakeWordEngine : VoxEngine {
 Identity and lifecycle come from `VoxEngine`/`BaseVoxEngine` (engine key, `load`/`unload`/`release`,
 observable `EngineState`, the shared load mutex); the interface adds only what listening itself needs.
 The model and the wake phrase arrive together as a `ModelSpec.WakeWordModel` (`modelId`,
-`entryPoint` — null for a keyword built into the engine — `keyword`, `language`), so all three engines
+`entryPoint` — null for a keyword built into the engine, and for a catalogue model of openWakeWord,
+which that engine locates by its id — `keyword`, `language`), so all three engines
 get both at load time and "the user changed the wake word" is expressed as `load(newSpec)`.
 
-`ParallelWakeWordEngine` (`:core:wakeword`) is the openWakeWord path's own arrangement rather than a
-fourth engine: the mel spectrogram, the embedding model and the per-word classifier run as a pipeline
-over one audio stream, so several wake words are watched for at once without decoding the audio once
-per word. `DetectionMode` and `WakeWordScore` are what a caller tunes and reads — a score per word
-rather than a single boolean, because "did it hear something" and "which of these did it hear" are
-different questions.
+The openWakeWord path goes through the `WakeWordEngine` of `:core:wakeword`: the mel spectrogram, the
+embedding model and the classifier run as a pipeline over the audio stream. Commander hands it one model,
+the selected wake word, in `DetectionMode.SINGLE_BEST`. The library itself takes several models, each with
+a pipeline of its own, and gives a `WakeWordScore` per model. Its `ParallelWakeWordEngine` has no caller
+here.
 
 ### Available Engines
 
-All three wake engines are defined in `models.json` (`wake_vosk`, `wake_openwakeword`, `wake_porcupine`) and are selected by **capability**, not by hardcoded engine names. Relevant capabilities:
+All three wake engines are defined in `models.json` (`wake_vosk`, `wake_openwakeword`, `wake_porcupine`). What sets them apart is declared there as **capabilities**. Relevant ones:
 
 | Capability | Meaning |
 |------------|---------|
@@ -126,12 +134,13 @@ All three wake engines are defined in `models.json` (`wake_vosk`, `wake_openwake
 | `builtin_keywords` | Ships fixed built-in keywords (Porcupine) |
 | `requires_api_key` | Blocks Start until a key is set (Porcupine → Picovoice AccessKey) |
 
-`WakeWordService.startWakeWordDetection()` dispatches to the concrete engine class by engine key; everything else (which models exist, whether an API key is required, whether the model or a typed word is the trigger) is read from the schema via `RemoteModelRegistry.hasCapability(...)`.
+`WakeWordService.startWakeWordDetection()` takes the engine class from the table `WakeWordEngines`, by engine key. Which models exist, whether an API key is required and whether the model or a typed word is the trigger are read from the schema, via `RemoteModelRegistry.getModels(...)` and `hasCapability(...)`.
 
 #### Vosk (`WakeWordEngine.kt`)
 
-- **Template Mode + Voice Print** — DTW (Dynamic Time Warping) matches the acoustic template of the user's wake word recording.
-- **Voice Print Verification** — After template match, spectral features are compared against the user's voice print (threshold: 0.65 similarity). Rejects TTS audio and other speakers.
+- **Template Mode** — with a calibrated voice profile, DTW (Dynamic Time Warping) matches each stretch of speech against the acoustic template of the user's wake word recording. Vosk's recognizer is not asked.
+- **Text match** — without a template, Vosk decodes the speech against a small grammar that holds the typed wake word.
+- **Voice Print Verification** — a text match under a profile with a voice print counts only when the spectral features of the speech resemble that print (threshold: 0.65 similarity). A template match is not checked against it.
 - **Calibration** — `WakeWordCalibrator` measures ambient noise floor and sets a calibrated detection threshold.
 - **Adaptive noise gate** — shares `:core:audio`'s `AdaptiveNoiseGate` with OpenWakeWord's patched
   `AudioRecorder.kt` (see [OpenWakeWord Fork & Sync](#openwakeword-fork--sync)) rather than each engine
@@ -140,9 +149,9 @@ All three wake engines are defined in `models.json` (`wake_vosk`, `wake_openwake
 
 #### Picovoice Porcupine (`PorcupineWakeWordEngine.kt`)
 
-- Uses Picovoice's Porcupine SDK. The 13 built-in keywords (alexa, jarvis, computer, …) are defined as **non-remote models in `models.json`** (`wake_porcupine` engine) — no longer injected in Kotlin. Selecting one sets it as the wake word.
-- Requires a Picovoice Access Key (`picovoiceAccessKey`); the Service page disables **Start** and shows a warning until the key is entered (driven by the `requires_api_key` capability).
-- Also supports custom `.ppn` model files in assets.
+- Uses Picovoice's Porcupine SDK. The 13 built-in keywords (alexa, jarvis, computer, …) are defined as **non-remote models in `models.json`** (`wake_porcupine` engine). Selecting one sets it as the wake word.
+- Requires a Picovoice Access Key, kept in the encrypted store under the engine key; the Service page disables **Start** and shows a warning until the key is entered (driven by the `requires_api_key` capability).
+- Takes no custom `.ppn` file: one is licence-locked to the account that generated it, and no code reads it.
 
 #### OpenWakeWord (`OpenWakeWordEngine.kt`)
 
@@ -158,23 +167,25 @@ All three wake engines are defined in `models.json` (`wake_vosk`, `wake_openwake
 
 The low/medium/high **Wake Word Sensitivity** setting maps to a per-engine threshold in one shared, unit-tested helper. Note the engines disagree on direction:
 
-| Setting | OpenWakeWord (score ≥ threshold) | Porcupine (`setSensitivities`) | Vosk template DTW |
+| Setting | OpenWakeWord (score > threshold) | Porcupine (`setSensitivities`) | Vosk template DTW |
 |---------|------|------|------|
 | high | 0.25 (easier) | 0.7 (more sensitive) | 0.35 |
 | medium | 0.5 | 0.5 | 0.45 |
 | low | 0.7 (stricter) | 0.3 (less sensitive) | 0.55 |
 
-Sensitivity is baked in at engine `initialize()`, so changing it requires an engine reload. The Service page shows a **confirmation dialog** on change and, if the service is running, persists the value (awaiting the write and the reactive-state propagation) and then hot-reloads the engine so the new threshold applies immediately.
+Vosk takes the lower of its value and the threshold in the voice profile. Calibration stores 0.45 there, so `low` gives the threshold of `medium`; the margin of its noise gate follows the setting at every level.
+
+OpenWakeWord and Porcupine take the sensitivity when the model loads (`load()`), so changing it requires an engine reload; Vosk reads it each time it starts to listen. The Service page shows a **confirmation dialog** on change and then persists the value (awaiting the write and the reactive-state propagation). If the service is running and not paused, the page then hot-reloads the engine so the new threshold applies immediately. After a change made during a pause, OpenWakeWord and Porcupine keep the old threshold until the engine loads again.
 
 ### Debounce & Notification
 
 - **App-level debounce** — `WakeWordService.onWakeWordDetected()` drops triggers arriving within 2.5 s of the last accepted one (a full wake→command cycle always exceeds this).
-- **Foreground notification** shows what actually triggers the wake, capability-driven: Vosk manual word → `Listening for '<word>'`; Vosk voice profile → `Listening <profileName>`; `builtin_models` engines → the selected model label (first ASCII-letter block, version suffix stripped, e.g. `hey_jarvis_v0.1.onnx` → `Hey Jarvis`).
+- **Foreground notification** shows what actually triggers the wake, capability-driven: Vosk manual word → `Listening for '<word>'...`; Vosk voice profile → `Vox is listening... <profileName>`; `builtin_models` engines → `Listening for '<label>'...`, with the label of the selected model cut ahead of its first digit, `.`, `-` or `(`.
 
 ### Wake Word Profile
 
 `WakeWordProfile` stores:
-- Template audio samples (for Vosk DTW)
+- The wake word template: a sequence of spectral features (for Vosk DTW)
 - Voice print features (for speaker verification)
 - Calibration data (noise floor, threshold)
 
@@ -182,12 +193,10 @@ Serialized as JSON in `wakeWordProfileJson` setting.
 
 ### OpenWakeWord Fork & Sync
 
-**Why forked:** upstream (`Re-MENTIA/openwakeword-android-kt`) runs its full ONNX pipeline on every
-buffer regardless of silence, with no exposed gating hook — a real, measurable battery cost for an
-always-on service. Vosk already had bandpass+RMS VAD gating; Porcupine is closed-source and
-purpose-built as a lightweight DSP algorithm (not prioritized — small expected gain, unverifiable
-internals). OpenWakeWord was the one engine that actually needed the fix, and fixing it required
-owning the source.
+**Why it is a fork:** upstream (`Re-MENTIA/openwakeword-android-kt`) runs its full ONNX pipeline on every
+buffer regardless of silence, with no exposed gating hook — a battery cost for an always-on service. The
+gate has to sit inside the library, and that takes its source. The other two engines need no fork: the
+Vosk loop gates on bandpass+RMS in this app's own code, and Porcupine is closed-source.
 
 **Structure:**
 
@@ -195,33 +204,38 @@ owning the source.
 |------|------|
 | `vendor/openwakeword-android-kt` | Git submodule — pristine upstream source at a pinned tag. Reference only, never compiled directly. |
 | `core/wakeword/` | Local Gradle module (`android-library`) — vendored + patched copy of the upstream `:wakeword` module, compiled into `vox-commander`. |
-| `core/wakeword/src/main/kotlin/.../audio/AudioRecorder.kt` | Patched file #1. An RMS silence gate drops buffers below an energy floor *before* the short→float conversion and *before* anything is emitted — so `WakeWordEngine`'s ONNX inference never runs on silence. Layered with an *adaptive* margin above the live ambient noise floor (`:core:audio`'s `AdaptiveNoiseGate`, also shared by the Vosk engine — see below), so the gate keeps closing in a sustained noisy room where a fixed floor alone stops helping. Both the fixed floor (`rmsGate`) and the adaptive margin (`noiseGateMargin`) are derived from the user's Wake Word Sensitivity setting via `WakeWordSensitivity.openWakeWordRmsGate()`/`.noiseGateMargin()`; `0f`/upstream defaults preserve stock behavior. |
-| `core/wakeword/src/main/kotlin/.../WakeWordEngine.kt` | Patched file #2 (the vendored library's own engine class — not to be confused with `vox-commander`'s separate Vosk `WakeWordEngine.kt`). Just forwards `rmsGate`/`noiseGateMargin` through its public constructor to `AudioRecorder`, which is the only place that actually acts on them. |
-| `core/wakeword/patches/0001-rms-silence-gate.patch`, `0002-wakeword-engine-params.patch`, `0003-audioprocessor-score-logging.patch` | The three patches — the two files above plus `AudioProcessor.kt`'s per-buffer prediction-score logging (scores above 0.05 only, so "near misses" show up in logs without flooding them) — each maintained as a real unified diff (not just "the current file"); regenerate all of them together with `./scripts/vox patches regen wakeword`. |
-| `core/wakeword/NOTICE` / `LICENSE` | Apache 2.0 attribution chain (OpenWakeWord, Google Speech Embedding Model, ONNX Runtime). |
+| `core/wakeword/src/main/kotlin/.../audio/AudioRecorder.kt` | Patched. An RMS silence gate holds back buffers below an energy floor, *before* the short→float conversion. In the tail after speech and at the start of a session it emits zeros in their place, which go through the inference; after that it emits nothing, so `WakeWordEngine`'s ONNX inference does not run on lasting silence. Layered with an *adaptive* margin above the live ambient noise floor (`:core:audio`'s `AdaptiveNoiseGate`, also shared by the Vosk engine), so the gate keeps closing in a sustained noisy room where a fixed floor alone does not help. Both the fixed floor (`rmsGate`) and the adaptive margin (`noiseGateMargin`) are derived from the user's Wake Word Sensitivity setting via `WakeWordSensitivity.openWakeWordRmsGate()`/`.noiseGateMargin()`; an `rmsGate` of `0f`, the default, switches the gate off. The audio source is a parameter too, for the AEC setting. |
+| `core/wakeword/src/main/kotlin/.../WakeWordEngine.kt` | Patched (the vendored library's own engine class — not to be confused with `vox-commander`'s separate Vosk `WakeWordEngine.kt`). Just forwards `rmsGate`, `noiseGateMargin` and `audioSource` through its public constructor to `AudioRecorder`, which is the only place that actually acts on them. |
+| `core/wakeword/patches/*.patch` | The patches, one per patched file: the two files above, `AudioProcessor.kt` (a prediction score is logged above 0.05 only, so "near misses" show up in logs without flooding them) and `ParallelWakeWordEngine.kt` (two comments). Each is maintained as a real unified diff (not just "the current file"); regenerate all of them together with `./scripts/vox patches regen wakeword`. |
+| `core/wakeword/NOTICE` / `LICENSE` | Attribution chain: OpenWakeWord, Google Speech Embedding Model and Apache Commons Math under Apache 2.0, ONNX Runtime under MIT. |
 
 **Keeping it in sync with upstream releases:**
 
 - `scripts/check_openwakeword_version.sh` — local, non-destructive dry-run: checks for a newer upstream
-  tag and whether the stored patches would still `git apply --check` cleanly against it, without touching
-  the working tree either way. Runnable on demand as the `autoCheckOpenWakeWord` Gradle task —
+  tag and whether the stored patches would still apply to it. It merges them with the new version in a
+  scratch repository and says of each that it applies, would conflict or cannot be applied. For the update
+  by hand, check out the new tag in the submodule and stage it. Then run `./scripts/vox patches revendor wakeword`,
+  which copies what the submodule has checked out, and `patches apply` and `patches regen` of the same
+  module. The script prints these steps when it finds an update. Runnable on demand as the `autoCheckOpenWakeWord` Gradle task —
   deliberately **not** a `preBuild` dependency: "a newer upstream exists" is a maintenance fact, not a
   build fact, and it is delivered by the scheduled sync workflows. `./gradlew :vox-commander:checkUpstream`
-  runs every upstream check (Vosk, NewPipe, OpenWakeWord, OpenCV, PaddleOCR, whisper) in one command.
+  runs every check that `scripts/check_upstream.sh` lists, in one command.
 - `.github/workflows/sync-openwakeword.yml` — weekly scheduled (+ manual dispatch) workflow: on a new
-  upstream tag, bumps the submodule, fully re-vendors `core/wakeword`'s sources, and tries to `git apply`
-  the stored patch. If it applies cleanly *and* the module compiles + unit tests pass, it opens a PR
-  that's already ready to review/approve — nothing to hand-merge in the common case. It only surfaces a
-  manual-merge PR (with the reject hunk attached) if the patch genuinely conflicts with an upstream
-  change to the same lines. Never auto-merges.
-- The same pattern (scheduled sync workflow, PR-per-update, never auto-merged) covers every tracked
-  upstream dependency (`vendor/docquad-sdk` is the deliberate exception — a language port cannot be
-  patch-tracked, so `./scripts/vox check docquad` reports drift for a human to judge): Whisper.cpp (`sync-whisper.yml`, monthly — compiles/tests only, deliberately never
-  publishes the production `.so` DLC), llama.cpp (`sync-llama.yml`, monthly, a day after the whisper
-  run), Vosk (`sync-vosk.yml`, weekly) and NewPipe Extractor (`sync-newpipe-extractor.yml`, weekly) —
+  upstream tag, bumps the submodule, fully re-vendors `core/wakeword`'s sources, merges every stored patch
+  in and, when all of them apply cleanly, regenerates them, so that the PR carries the patches too. Then
+  it compiles the module and Commander and runs Commander's unit tests. It opens a PR in each case: ready
+  to review when that passes, with "build failed" in the title when it does not, and for a manual merge,
+  with the reject output attached, when a patch does not apply cleanly. Never auto-merges.
+- The same pattern (scheduled sync workflow, PR-per-update, never auto-merged) covers Whisper.cpp
+  (`sync-whisper.yml`, monthly) and llama.cpp (`sync-llama.yml`, monthly), which build the library but
+  deliberately never publish the production `.so` DLC; Vosk (`sync-vosk.yml`, weekly) and NewPipe
+  Extractor (`sync-newpipe-extractor.yml`, weekly) —
   both plain binary dependencies, so their PRs bump `gradle/libs.versions.toml` rather than apply a
   patch — plus OpenCV (`sync-opencv.yml`, weekly) and the PaddleOCR fork (`sync-ppocr-sdk.yml`, weekly)
-  for the vendored native SDKs.
+  for the vendored native SDKs. `vendor/docquad-sdk` has no sync workflow — a language port cannot be
+  patch-tracked, so `./scripts/vox check docquad` reports drift for a human to judge. The days, and what
+  watches the dependencies without a workflow, stand in
+  [BUILD_TIME_DEPENDENCIES.md](BUILD_TIME_DEPENDENCIES.md#sync-schedule).
 
 ---
 
@@ -232,23 +246,24 @@ owning the source.
 - **Native libraries**: `libwhisper.so` (ggml linked in statically, OpenCL backend included with embedded Adreno kernels —
   compiled via CMake with `BUILD_SHARED_LIBS OFF`) plus `libomp.so`, its one shared dependency
 - **Engine**: `WhisperCppSttEngine` in `domain/engine/whisper/`
-- **Models**: Downloaded on-demand from HuggingFace (`ggml-tiny.bin`, `ggml-base.bin`, `ggml-small.bin`)
-- **Release builds**: the two whisper libs are excluded from the APK via variant-scoped
-  `jniLibs.excludes` (`androidComponents.onVariants`) and downloaded as real, user-facing DLC
-  (~29 MB for libwhisper.so + libomp.so on arm64, fetched by `WhisperEngineManager` when the user
-  enables Whisper, verified against
+- **Models**: Downloaded on-demand (`ggml-tiny.bin`, `ggml-base.bin`, `ggml-small.bin`) from the
+  addresses in `models.json`, a release of this repository
+- **Release builds**: the two whisper libs are excluded from the APK in both `voxDlc` modes, via
+  variant-scoped `jniLibs.excludes` (`androidComponents.onVariants`), and downloaded as real, user-facing
+  DLC (fetched by `WhisperEngineManager` when the user enables Whisper, verified against
   digests recorded in the APK as `assets/whisper-libs.sha256`) — the model download above is the
-  user-visible part of the same mechanism, The llama.cpp runtime is packaged by `voxDlc` mode: in `minimal` (the
-  default) `libllama.so` (~6 MB, no `libomp.so` — OpenMP is compiled out and the library has no
-  non-platform `DT_NEEDED`) ships inside every APK; in `full` it is excluded and fetched on demand
-  by `LlamaEngineManager` from its fingerprint-addressed `llama-libs-<pin12>` release when a local
-  LLM engine is selected — see [§13](#13-model-management). LiteRT-LM's `liblitertlm_jni.so`
-  (~21 MB) is the exception to all of this: it ships inside the APK in both modes, because the
+  user-visible part of the same mechanism. The llama.cpp runtime is packaged by `voxDlc` mode: in `minimal` (the
+  default) `libllama.so` (no `libomp.so` — OpenMP is compiled out and the library has no
+  non-platform `DT_NEEDED`) ships inside the APK; in `full` it is excluded and fetched
+  by `LlamaEngineManager` from the `llama-libs-<pin12>` release of its build pin when a llama.cpp model
+  loads — see [§13](#13-model-management). LiteRT-LM's `liblitertlm_jni.so`
+  is the exception to all of this: it ships inside the APK in both modes, because the
   vendor SDK loads it by name and only the APK's own library directory is searched. onnxruntime, Vosk, and sherpa-onnx-jni
-  aren't DLC in that sense: they're mandatory libraries the app needs to function. In `minimal` DLC
-  mode (the default) they ship inside the APK; in `full` mode they're excluded the same way and
-  silently fetched once at first launch by `core:nativelibs` (see
-  `docs/BUILD_TIME_DEPENDENCIES.md`).
+  aren't DLC in that sense: they're libraries the app needs from the start. In `minimal`
+  they ship inside the APK; in `full` they're excluded the same way and the splash screen fetches them
+  (`:core:nativelibs`, see `docs/BUILD_TIME_DEPENDENCIES.md`). A debug build packs all of them in either
+  mode. The sizes stand in
+  [BUILD_AND_RELEASE.md](BUILD_AND_RELEASE.md#how-much-ships-inside-the-apk-voxdlc)
 - **OpenCL**: opt-in GPU acceleration via the ggml OpenCL backend inside `libwhisper.so` — a
   per-engine toggle, off by default, proven per device by a sandboxed compatibility probe (see
   [§4 GPU Acceleration](#gpu-acceleration-opencl))
@@ -258,19 +273,23 @@ owning the source.
 ```
 VoiceManager.startListening()
   → AudioRecord (16kHz, 16-bit PCM, mono)
-  → Record until silence detected (configurable timeout)
-  → WhisperSttEngine.transcribe(audioBytes)
-    → JNI call to whisper.cpp
-    → Returns text transcript
+  → Record until 2 s pass without a sound above the silence threshold
+  → SttEngine.transcribe(audio, langCode) of the selected engine
+    → Whisper: JNI call to whisper.cpp
+    → No usable transcript: the configured voice fallback, on the same audio
   → Text passed to IntentDecisionMap
 ```
+
+With Google's recognizer selected, Android's `SpeechRecognizer` records and transcribes instead.
 
 ### Sensitivity
 
 `sttSensitivity` setting controls the silence detection threshold:
-- **low** — Requires louder audio to start, stops quickly on silence
+- **low** — Only louder audio counts as speech
 - **medium** — Balanced
-- **high** — Sensitive to quiet speech, longer silence timeout
+- **high** — Quiet speech counts too
+
+The silence timeout moves with it for Google's recognizer alone, shorter at `low` and longer at `high`.
 
 ### Multilingual Support
 
@@ -297,8 +316,8 @@ L3: Offline Fallback Attempt — User's configured secondary engine (usually Loc
 #### L1: FastMap (`FastMapEngine.kt`)
 - Regex-based pattern matching against user-defined rules.
 - Confidence: always 1.0 (exact match).
-- Stored in Room (`FastIntentEntity`).
-- Editable via UI (Settings → Rules).
+- Stored in Room (`FastMapRule`).
+- Editable via UI (the rules panel, opened from the main screen).
 
 #### L2: Primary Engine
 The first AI attempt. User selects via `aiProcessor` setting:
@@ -307,25 +326,26 @@ The first AI attempt. User selects via `aiProcessor` setting:
 |-----------|--------|-------------|
 | `OPENAI` | `OpenAiInterpreter` | OpenAI Chat Completions API (Cloud) |
 | any `local_llm` key with `backend: "llamacpp"` | `LocalLlmInterpreter` | On-device LLM (llama.cpp, GGUF, grammar-constrained) |
-| any `local_llm` key with `backend: "litertlm"` | `LiteRtLlmInterpreter` | On-device LLM (LiteRT-LM, `.task`/`.litertlm`, constrained decoding) — gated on `googleServicesEnabled` |
+| any `local_llm` key with `backend: "litertlm"` | `LiteRtLlmInterpreter` | On-device LLM (LiteRT-LM, `.task`/`.litertlm`, constrained decoding) — offered while `googleServicesEnabled` is on |
 
 Both on-device interpreters implement `LocalLlmEngine` (`backendId`, `lastErrorReason`, `preload`),
 and `AiEngineResolver` maps a key to the one whose `backendId` matches the engine's declared
-`backend`. A key that declares none resolves to the first — what it resolved to when there was only
-one implementation — so a remote schema older than the app keeps working. Before loading a model an
-interpreter asks its peers to release theirs; a peer serving a request declines, so two
-gigabyte-class models are never resident at once.
+`backend`. A key that declares none, or one that neither of them has, resolves to the first, so a
+remote schema that names no backend keeps working. Before loading a model an
+interpreter asks its peers to release theirs, so that two gigabyte-class models are not resident at once.
+A peer that is serving a request declines, and the second model then loads beside the first.
 
 All interpreters implement `AssistantEngine`:
 
 ```kotlin
-interface AssistantEngine {
-    suspend fun processCommand(spokenText: String, modelFilterLang: String?): NluIntent?
+interface AssistantEngine : MemoryManagedComponent {
+    suspend fun processCommand(spokenText: String, modelFilterLang: String? = null): NluIntent?
+    suspend fun rawPrompt(promptText: String, imageUri: String? = null): String?
 }
 ```
 
 #### L3: Offline Fallback Mechanism
-If L2 fails (e.g., no internet for Cloud engines, or a Local engine crash), the system automatically retries using the engine configured in `defaultIntentFallbackProcessor`. This ensures the assistant remains functional in challenging environments. It skips the retry if the fallback engine is the same as the primary one.
+If L2 fails (e.g., no internet for Cloud engines, or a Local engine crash), the system automatically retries using the engine configured in `defaultIntentFallbackProcessor`. This ensures the assistant remains functional in challenging environments. It skips the retry if the fallback is the same engine on the same model as the primary one.
 
 ### NluIntent Data Model
 
@@ -350,12 +370,12 @@ data class NluIntent(
 
 ### Intent Taxonomy (`IntentTaxonomy`)
 
-Single source of truth for domains and actions:
+The domains and actions of the NLU vocabulary. The lists come from `intents.json` (see [§17](#17-dynamic-json-configuration)), and the satellites add theirs:
 
 | Domain | Actions |
 |--------|---------|
 | `audio` | play, pause, stop, next, prev |
-| `settings` | volume_up, volume_down, wifi_toggle, bluetooth_toggle, gps_toggle |
+| `settings` | volume_up, volume_down, wifi_toggle, bluetooth_toggle, gps_toggle, flashlight_on, flashlight_off, flashlight_toggle, airplane_mode_toggle, dnd_on, dnd_off, dnd_toggle, nfc_toggle, auto_rotate_on, auto_rotate_off, auto_rotate_toggle, silent_mode_on, silent_mode_off, silent_mode_toggle |
 | `maps` | navigate |
 | `messaging` | send |
 | `search` | query |
@@ -380,12 +400,12 @@ self-describing). This means **any rule — including `SATELLITE OVERRIDE` — m
 `Examples:` marker in `models.json`, or the LLM silently never sees it.** An override placed after
 `Examples:` is cut before the model ever reads it, and every satellite `create` command then loses its
 category/content extraction with no error anywhere — see the tests in `PromptProviderTest.kt` (`a rule appended after Examples never reaches the model`,
-`the real models json prompt keeps SATELLITE OVERRIDE before the Examples cut`), which read the actual
-`remote-schemas/commander/models.json` and assert the rule survives the cut.
+`the real models json prompt keeps SATELLITE OVERRIDE before the Examples cut`), of which the second reads the actual
+`remote-schemas/commander/models.json` and asserts the rule survives the cut.
 
-**Shared rule vs. per-satellite hint.** `SATELLITE OVERRIDE` (in `models.json`) is intentionally
-domain-agnostic — the universal create/read stripping semantics for *any* companion-app domain — and
-does not need to grow as more satellites are added. Anything domain-*specific* (e.g. Vox Notes' spoken
+**Shared rule vs. per-satellite hint.** `SATELLITE OVERRIDE` (in `models.json`) holds the create/read
+stripping semantics for companion-app domains, and names `notes` and `expenses` in its text. Anything
+domain-*specific* (e.g. Vox Notes' spoken
 `category`) instead belongs in that satellite's own `nluHint` manifest declaration, surfaced via
 `buildSatelliteHints()` — see [§19 Domain-specific NLU hints](#domain-specific-nlu-hints-nluhint).
 
@@ -406,9 +426,9 @@ Gradle task — see [§18](#18-dependency-graph)). The Kotlin side talks to it t
 - **Two KV sequences (slots).** `LlamaBridge.complete` takes a `slot` parameter: `SLOT_NLU` (0) for
   grammar-constrained NLU completions and `SLOT_RAW` (1) for free-text raw-prompt completions (the
   satellite LLM hook — [§19](#19-vox-apps-ecosystem-cross-app-contract)). Each slot keeps its own
-  cached prompt prefix in the KV, so the two kinds of call stop evicting each other's resident
-  prompt — under one sequence, every hook call evicted the preloaded NLU prefix and the next voice
-  command repaid the whole prefill (and vice versa). The slots share one KV pool of `n_ctx` cells
+  cached prompt prefix in the KV, so the two kinds of call do not evict each other's resident
+  prompt: their prompts share no prefix, and in one sequence each would evict the other's and repay
+  its whole prefill. The slots share one KV pool of `n_ctx` cells
   (4096 — every model in the lineup is served with at least a 4096-token context); when a call plus
   every cell the *other* slot holds (its prompt, the tokens it generated and what a cancelled call
   left) cannot coexist, the other slot is evicted and repays its prefill on its own next call.
@@ -420,13 +440,12 @@ Gradle task — see [§18](#18-dependency-graph)). The Kotlin side talks to it t
   *not* scoped to the utterance (`PromptProvider.getNluSystemPrompt` is called with an empty
   `spokenText`): per-utterance domain/app scoping saves prompt tokens, but a prompt that varies with
   the spoken text diverges early and repays most of the prefill per command, while a stable prompt is
-  prefilled once and every command pays only its own `Input:` tail. The prompt still changes — and
+  prefilled once and a command that finds it resident pays only its own `Input:` tail. The prompt still changes — and
   the cache rebuilds from the divergence point — when its real inputs change (installed apps, custom
   domains, search providers, the language hint, the schema-served template).
 - **Preload prefill.** `LocalLlmInterpreter.preload()` warms the engine up front — runtime load,
   model mmap, and one dummy decode that leaves the system prompt's KV prefix resident — so the first
-  real command doesn't pay the full prefill (~25s of prompt evaluation for the ~1900-token NLU
-  prompt on a mid-range phone, measured).
+  real command doesn't pay the full prefill.
 - **Action-first GBNF grammar.** Every NLU completion is constrained by a GBNF grammar built in
   Kotlin (`buildNluGrammar`): the `action`/`domain` pair is emitted as a single combined rule —
   action first, with each action's alternative constrained to the domains that actually declare it
@@ -434,34 +453,34 @@ Gradle task — see [§18](#18-dependency-graph)). The Kotlin side talks to it t
   cannot produce an action/domain combination outside the taxonomy, and the remaining `NluIntent`
   fields are optional keys in a fixed order.
 
-### GPU Acceleration (OpenCL)
-
 #### LiteRT-LM
 
 `LiteRtLlmInterpreter` runs `.task` and `.litertlm` models through Google's `litertlm-android` AAR
 (the SDK sniffs the container, so both formats load through one `EngineConfig`). It is Google-built
-software, so both its engine keys declare the `google_service` capability and nothing about them is
-reachable until the user turns on *Google on-device support*; neither is ever the derived default.
+software, so both its engine keys declare the `google_service` capability: the picker offers them only
+while *Google on-device support* is on, and turning it off clears a selected one. The gate stands at the
+selection alone, so an imported settings file that selects one runs it whatever the switch says. In the
+shipped schema neither is the derived default.
 
-- **No rewind API.** LiteRT-LM 0.15.0 exposes no reset/clone/checkpoint, and a `Conversation`'s KV
-  cache only grows — reusing one across unrelated commands degrades within two or three calls, since
-  the ~2000-token system prompt plus a turn or two already approaches the context cap. Every call
-  therefore closes the conversation and rebuilds it from the cached `systemInstruction`. That repays
+- **No rewind API.** LiteRT-LM exposes no reset/clone/checkpoint, and a `Conversation`'s KV
+  cache only grows. The system prompt takes a large part of the model's context, so a conversation
+  reused across unrelated commands would soon reach the cap. Every call
+  therefore closes the conversation it used, and the next one builds its own from a new prompt. That repays
   the prompt's prefill each time but never the one-time XNNPACK weight-cache compile.
 - **Constrained decoding.** `ResponseFormat.json(schema)` with `enableResponseFormat = true`, the
-  `domain`/`action` fields enum-constrained to the taxonomy — the same guarantee llama.cpp's grammar
-  gives, expressed in the SDK's own terms.
+  `domain`/`action` fields enum-constrained to the taxonomy, each on its own: unlike llama.cpp's grammar,
+  the schema does not tie the two together.
 - **Raw prompts run unconstrained.** A satellite hook's prompt carries its own framing, so
   `rawPrompt` opens a fresh conversation with no system instruction, no sampler config and no output
   cap: the reply budget is whatever `maxNumTokens` (4096) leaves after the prompt.
-- **Packaging.** `liblitertlm_jni.so` (~21 MB) ships inside the APK in both `voxDlc` modes, unlike
-  every other native library here. The SDK loads it with `System.loadLibrary("litertlm_jni")`, which
+- **Packaging.** `liblitertlm_jni.so` ships inside the APK in both `voxDlc` modes. The SDK loads it with
+  `System.loadLibrary("litertlm_jni")`, which
   searches only the APK's own native library directory — a copy downloaded into `filesDir` cannot
   satisfy it, because we do not control the load call the way our own whisper/llama wrappers do.
 
-### GPU acceleration
+### GPU Acceleration (OpenCL)
 
-Covers both on-device engines. `libwhisper.so` and `libllama.so` are hybrid CPU+OpenCL builds
+Covers Whisper and llama.cpp; LiteRT-LM runs on the CPU. `libwhisper.so` and `libllama.so` are hybrid CPU+OpenCL builds
 (ggml's OpenCL backend with Adreno-tuned kernels embedded at build time) — one library carries
 both backends, and the backend is chosen per model load, so the CPU path is always available as
 the fallback. GPU use is a **per-engine boolean**, not an engine of its own: two
@@ -492,8 +511,9 @@ GPU entry.
   an APK asset (`gpu_probe_model.gguf`) — no network involved, and the multi-GB active model is
   never duplicated into a second process. The switch shows a progress/verdict modal while the
   probe runs (`GpuTestModal`). Verdicts are `COMPATIBLE`, `INCOMPATIBLE` (which also snaps the
-  toggle back off), `NO_GPU_BACKEND` (the dlopen found no vendor driver — no GPU path exists on
-  this device), and `UNDECIDED`.
+  toggle back off), `NO_GPU_BACKEND` (from the llama probe alone: the build carries no GPU backend, or the
+  backend finds no device; the toggle goes back off and no verdict is stored), and `UNDECIDED`. When the
+  selected voice model is not on disk there is nothing to test Whisper with, and the test is put off.
 - **A probe-process death is attributed, not assumed.** The probe process is an ordinary LMK
   target, so a death without a reply is classified through
   `ActivityManager.getHistoricalProcessExitReasons` (API 30+): a crash reads as `INCOMPATIBLE`,
@@ -501,14 +521,16 @@ GPU entry.
   death is treated as `INCOMPATIBLE` — in a process whose only work is the inference under test,
   that is the overwhelmingly likely cause.
 - **`UNDECIDED` persists an attempt count and never auto-refires.** Re-enabling the toggle re-arms
-  the probe until `MAX_GPU_PROBE_ATTEMPTS` (3); past the cap, enabling skips the probe and the
-  runtime crash cookie guards the first real use.
+  the probe until `MAX_GPU_PROBE_ATTEMPTS` (3); past the cap, enabling skips the probe and real use
+  gives the verdict, with the runtime crash cookie as the guard.
 - **Capacity check.** Before offloading, `LocalLlmInterpreter` compares the model's size against
   the GPU's reported memory budget; a model larger than the budget stays on the CPU with a
   recorded skip reason.
-- **Runtime crash cookie.** A native GPU crash mid-inference cannot be caught in-process, so
-  every *unverified* GPU inference journals a per-engine cookie to disk synchronously before it
-  starts (`setGpuRuntimeAttemptSync`) and clears it after; a success sets `*GpuRuntimeVerified`
+- **Runtime crash cookie.** A native GPU crash mid-inference cannot be caught in-process, so on an
+  *unverified* device the calls that carry real work journal a per-engine cookie to disk synchronously
+  before they start (`setGpuRuntimeAttemptSync`) and clear it after: `transcribe` for Whisper,
+  `processCommand`, `rawPrompt` and the model load for llama. The warm-up and the benchmark decode of
+  llama and the GPU load of Whisper run without one. An inference that succeeds sets `*GpuRuntimeVerified`
   and ends the bookkeeping. `AppContainer` checks for a surviving cookie at construction and
   attributes the previous main-process death through the OS exit record — only an attributed
   `REASON_CRASH_NATIVE` counts a strike (`*GpuCrashStrikes`), and at `GPU_CRASH_STRIKE_LIMIT` (2)
@@ -529,15 +551,15 @@ GPU entry.
 - **`WHISPER_VULKAN` engine-key rewrite.** `SettingsRepositoryImpl.migrateWhisperVulkanRetirement`
   (one-shot, guarded by `gpuStateMigrated`, called from `AppContainer`) rewrites a stored
   `voiceProcessor` of `WHISPER_VULKAN` into `stt_whisper` plus `whisperGpuEnabled`;
-  `normalizeEngineKey` performs the same remap on backup import.
+  `normalizeEngineKey` maps the key alone, without the GPU wish, on a backup import.
 
 ### NluIntentParser (`NluIntentParser.kt`)
 
-Post-processes LLM output:
-- Validates domain and action against `IntentTaxonomy`
-- Normalizes target app names
-- Infers missing fields from anatomy (e.g., if action_verb is "search" → domain=search)
-- Handles edge cases (generic subjects, multi-word proper nouns)
+Turns the text of an LLM into an `NluIntent`:
+- Strips a markdown fence and takes the first `{ … }` block
+- Maps synonyms of a domain or an action to the taxonomy's words (e.g. `music` → `audio`, `vol_up` → `volume_up`). Any other value passes lower-cased: nothing here checks it against `IntentTaxonomy`
+- Takes a reply with neither a domain nor an action, or one that does not parse, as no intent
+- Reads two other reply shapes besides the one the prompt asks for: `{domain, action, targetApp, parameters, …}` and `{category, actionType, …}`. The second goes through `IntentTaxonomy.LegacyMapper` in place of the two steps above: a value that the mapper does not know passes as it is, and blank values still give an intent
 
 ---
 
@@ -551,7 +573,7 @@ Central dispatcher that:
 2. Calls `AppResolver.resolve(intent, settings)` to get the target `AppEntry`
 3. Iterates registered `IntentHandler` implementations
 4. First handler where `canHandle(intent) == true` executes the intent
-5. If `returnAfterActionApps` contains the resolved package, saves foreground app and relaunches it after 1.5s
+5. If `returnAfterActionApps` contains the resolved package and Commander itself is on screen, opens Commander again 1.5s after the handler is done (see [§15](#15-return-to-previous-app))
 
 ### Handler Registration Order
 
@@ -592,43 +614,47 @@ Handles `domain=audio` with actions: play, pause, stop, next, prev.
 
 1. **Declarative API integration** (`AudioPlaybackHelpers.tryApiIntegrationPlaySearch`) — If the resolved
    app has a loaded, authorized `ApiIntegration` (§8) declaring a `play_${mediaType ?: "track"}`
-   capability, search + play via that service's own API (no UI), falling back to `play_track` if the
-   service has no dedicated slot for the requested media type. Spotify ships as the first integration
-   today.
+   capability, the app is brought to the foreground and search + play run via that service's own API,
+   falling back to `play_track` if the
+   service has no dedicated slot for the requested media type. Spotify is the integration that ships.
 2. **MEDIA_PLAY_FROM_SEARCH** — Android standard media search intent
 3. **YouTube search** (NewPipe or Piped) — Resolves query to videoId, launches `youtu.be/{id}` in target app
 4. **URI template** — Uses app's `uriTemplate` with query substitution
-5. **Launch app directly** — Fallback: just open the app
+5. **Launch app directly** — just open the app
+6. **Market search** — the last resort: `market://search` for the query
 
-**Media controls** (pause, stop, next, prev):
-- Sends media key events via `MediaSessionManager`
-- Targets active media session or explicitly named app
+**Media controls** (pause, stop, next, prev, and play without a query) go where `mediaControlType` says:
+- `active_session` (default) — the transport controls of the top active media session; without one, a media button broadcast to the explicitly named app, else `AudioManager.dispatchMediaKeyEvent()`
+- `default_app` — the session of the explicitly named app, else a broadcast to it; without a named app, as `active_session`
+- `audio_button` — `AudioManager.dispatchMediaKeyEvent()` at once
+
+Play without a query also launches the resolved app when no media session is active.
 
 ### NavigationIntentHandler (`NavigationIntentHandler.kt`)
 
 Handles `domain=maps` with action: navigate.
 
-- Constructs `geo:` URI with destination
-- Launches Waze (`waze://`) or Google Maps (`google.navigation:`) deep link
-- Falls back to `geo:0,0?q={destination}` implicit intent
+- Needs location switched on: when it is off, opens the location settings and stops
+- Fills the destination into a URI template, the rule's own or else the resolved app's (`waze://`, `google.navigation:`, `geo:`)
+- Falls back to `geo:0,0?q={destination}` in the resolved app, then as an implicit intent
 
 ### SystemIntentHandler (`SystemIntentHandler.kt`)
 
 Handles `domain=settings`, `domain=system`, `domain=home`.
 
-- **Volume** — `AudioManager.adjustVolume()` with `STREAM_MUSIC`
-- **WiFi** — `WifiManager.setWifiEnabled()` (or Settings panel on Android 10+)
-- **Bluetooth** — `BluetoothAdapter.enable()` / `disable()`
-- **GPS** — Launches location settings (can't toggle directly on modern Android)
-- **Home** — `ACTION_HOME` or smart home device toggles
+- **Volume** — `AudioManager.adjustStreamVolume()` with `STREAM_MUSIC`
+- **WiFi, Bluetooth, GPS, airplane mode, NFC** — Opens the matching system settings screen; the app toggles none of them itself
+- **Flashlight** — `CameraManager.setTorchMode()`; `flashlight_toggle` flips the state that the handler set last
+- **Do Not Disturb, silent mode** — Set directly; without notification policy access, opens the screen that grants it
+- **Auto-rotate** — Written to `Settings.System`; without the permission to modify system settings, opens the screen that grants it
+- `toggle` and `status`, the actions of `system` and `home`, have no implementation
 
 ### MessagingIntentHandler (`MessagingIntentHandler.kt`)
 
 Handles `domain=messaging` with action: send.
 
-- Constructs `ACTION_SEND` intent with `EXTRA_TEXT` = message body
-- Targets WhatsApp, Telegram, SMS, etc. by package name
-- Falls back to chooser dialog
+- Fills the digits of the contact into a URI template, the rule's own or else the resolved app's (WhatsApp's `https://api.whatsapp.com/send?phone={contact}`), with `EXTRA_TEXT` = message body
+- Falls back to `ACTION_SEND` in the resolved app, then without a target app
 
 ### SearchIntentHandler (`SearchIntentHandler.kt`)
 
@@ -636,15 +662,16 @@ Handles `domain=search` with action: query.
 
 - Routes to `SearchProviderRegistry` based on `intent.category`
 - Categories: general, news, knowledge, weather
-- Opens results in browser or dedicated app
+- Resolves a location first for a provider that needs one
+- Keeps the results in `SearchResultsHolder` and speaks them through TTS
 
 ### GenericLaunchHandler (`GenericLaunchHandler.kt`)
 
-Fallback handler — launches any app by name or package.
+Fallback handler — takes every intent that no handler above claims.
 
-- Resolves app name via `AppRegistry.resolveByName()`
-- Launches with `packageManager.getLaunchIntentForPackage()`
-- Supports URI templates for deep linking
+- Target: `intent.targetApp`, else the app that `AppResolver` found
+- Without an `intentAction`: hands the query to an app that declares `com.voxapps.action.HANDLE`, else launches with `packageManager.getLaunchIntentForPackage()`
+- With one, as a FastMap rule can set it: play from search, view, search and web search have steps of their own, URI templates for deep linking among them; any other action is fired with the query as an extra. For all but the web search, a Piped search for the query comes first
 
 ---
 
@@ -652,24 +679,25 @@ Fallback handler — launches any app by name or package.
 
 ### AppRegistry (`AppRegistry.kt`)
 
-- **Dynamic scan** — `PackageManager` scan at startup, caches results as JSON (`appCacheJson`)
+- **Dynamic scan** — `PackageManager` scan on the splash screen while there is no cache, and on request in the App Manager; caches results as JSON (`appCacheJson`)
 - **Capability probing** — For each installed app, `KnownIntents.probeSupported()` fires each catalog entry against `queryIntentActivities` (by probe URI / MIME type / bare action) to discover which intents that app actually supports, plus a "launch" fallback.
 - **Domain mapping** — Deduced from each supported entry's `templateAction` via `template_action_domains` (navigate→maps, search→audio, send→messaging).
 - **URI templates** — Taken from the matched catalog entries (e.g., a browser `VIEW`/`https` → `https://www.youtube.com/watch?v={query}`).
 
 **The probe catalog is data-driven** — see `IntentCatalog` (`domain/intent/registry/IntentCatalog.kt`), which loads `intents.json` (`remote-schemas/commander/` → assets → filesDir → remote, hot-reloadable like `models.json`; see §17). A compact hardcoded seed is used only if the asset read fails. The behavioral handlers (§6) stay in code; the catalog only feeds them.
 
-`AppSelectorDropdown.kt` (the domain-app picker UI used by the Default Apps / App Manager / Rules Manager screens) is now a thin wrapper around the shared `:core:apppicker` card component — it keeps Commander-specific concerns (satellite/domain-aware candidate filtering, Spotify OAuth interception) and delegates all rendering (search, all/user/system filter, checkbox+star list) to the shared module. See [§20 Shared UI Modules](#20-shared-ui-modules-corecalendar-coreapppicker-coredesign-color-picker).
+`AppSelectorDropdown.kt` (the app picker UI used by the App Manager and Rules Manager screens) is a thin wrapper around the shared `:core:apppicker` card component — it keeps Commander-specific concerns (satellite/domain-aware candidate filtering, Spotify OAuth interception) and delegates all rendering (search, all/user/system filter, checkbox+star list) to the shared module. See [§20 Shared UI Modules](#20-shared-ui-modules-corecalendar-coreapppicker-coredesign-color-picker).
 
 ### AppResolver (`AppResolver.kt`)
 
 Resolution order:
 
-1. **Alias rules** — Check `appAliasRules` for user-defined name mappings (e.g., "youtube" → `com.github.libretube`)
-2. **Explicit targetApp** — If user said "on Spotify", resolve to `com.spotify.music`
+1. **Explicit targetApp** — If user said "on Spotify", resolve to `com.spotify.music`: by package name, then by display name
+2. **Alias rules** — When no installed app answers to that name, check `appAliasRules` for user-defined name mappings (e.g., "youtube" → `com.github.libretube`)
 3. **Domain default** — Use `defaultAppPackages[domain]` (user's preferred default per domain)
 4. **Domain apps** — Pick first from `domainAppPackages[domain]`
-5. **System default** — Implicit intent (let Android choose)
+5. **First installed app of the domain** — As the scan's probes found them
+6. **System default** — Implicit intent (let Android choose)
 
 ### App Aliases
 
@@ -685,7 +713,7 @@ data class AppAliasRule(
 )
 ```
 
-When user says "play Scorpions on YouTube", and alias rule maps "youtube" → `com.github.libretube`, the resolver returns LibreTube's `AppEntry`. The handler then uses LibreTube's package name for the intent.
+When user says "play Scorpions on YouTube", no installed app is called that, and alias rule maps "youtube" → `com.github.libretube`, the resolver returns LibreTube's `AppEntry`. The handler then uses LibreTube's package name for the intent. With the YouTube app installed, its own name is found first.
 
 ---
 
@@ -694,20 +722,26 @@ When user says "play Scorpions on YouTube", and alias rule maps "youtube" → `c
 ### Declarative API Integration Engine
 
 Controlling an external app's own service API (search a catalog, start playback via that service's
-*backend*, not just a local intent) is defined entirely in `api_integrations.json`
+*backend*, not just a local intent) is defined in `api_integrations.json`
 (`remote-schemas/commander/`, copied into `assets/schemas/` by `copyShippedSchemas` — same convention
 as `intents.json`/`models.json`, see §17) and executed by two generic engines.
-Adding a new OAuth-based service (Deezer, Tidal, ...) needs **zero new Kotlin** — just a new entry in
-the JSON, as long as it fits the capability-slot model below.
+A new OAuth-based service (Deezer, Tidal, ...) is a new entry in the JSON, as long as it fits the
+capability-slot model below, and two lines of Kotlin: `AudioPlaybackHelpers.clientIdFor()` says where its
+client ID comes from, and `VoxApplication` loads its persisted tokens at startup
+(`OAuth2Manager.loadPersisted()`).
 
 #### Capability slots (`ApiIntegrationRegistry.kt`)
 
 Every service definition fills in only the slots it actually supports out of a fixed set:
-`search_track`, `search_album`, `search_artist`, `play_track`, `play_album`, `pause`, `next`, `prev`,
-`stop`. An **absent** slot isn't an error — it means "no override, fall back to the existing generic
-mechanism" (the `AudioIntentHandler` fallback chain in §6, or `MediaSessionListenerService` for
-transport controls). This mirrors `ITtsEngine`'s "fixed interface, silent no-op for unsupported parts"
+`search_track`, `search_album`, `search_artist`, `play_track`, `play_album`, `play_artist`, `pause`,
+`next`, `prev`, `stop`. An **absent** slot isn't an error — it means "no override, fall back to the
+existing generic mechanism" (the `AudioIntentHandler` fallback chain in §6). This mirrors `ITtsEngine`'s
+"fixed interface, silent no-op for unsupported parts"
 pattern already used elsewhere in this codebase.
+
+A voice command runs the `play_*` slots, and through them the `search_*` ones. No code runs a transport
+slot: pause, next, prev and stop take the way of the media controls in [§6](#6-intent-handlers), whatever
+an entry declares.
 
 A slot's value is one of:
 - `api_call` — one authenticated HTTP request (`method`/`path`/`body`/`response_path`, plus an
@@ -724,12 +758,11 @@ A slot's value is one of:
   `prefer: [{field, equals}, ...]` predicates tried in order, first match wins, else first item.
 - `queue_array` (step type only) — best-effort, never fails the sequence: queues up to `limit` items
   from a prior step's stored array (skipping one matching value, e.g. the track just played) via
-  `queue_path`. Used by `play_track` to queue a few of the played track's artist's other top tracks —
-  Spotify's real Recommendations endpoint was deprecated in November 2024 and is unavailable to new
-  apps, so top-tracks is the honest, still-live substitute.
-- `deep_link` — a URI template (reuses `intents.json`'s substitution mechanism), no auth. This is how
-  a service with no remote-play API (e.g. Deezer) would express playback: resolve an ID via a real API
-  search call, then hand off to the installed app via deep link.
+  `queue_path`. Used by `play_track` to queue a few of the played track's artist's other top tracks:
+  Spotify's Recommendations endpoint is not available to new apps.
+- `deep_link` — a URI template (reuses `intents.json`'s placeholder syntax). The executor returns the
+  filled-in URI and does not open it. No entry that ships has one, and the one caller,
+  `AudioPlaybackHelpers`, does not open it either.
 
 ```json
 "play_track": {
@@ -737,7 +770,7 @@ A slot's value is one of:
   "steps": [
     { "capability": "search_track" },
     { "type": "api_call", "method": "GET", "path": "/me/player/devices", "response_path": "devices", "as": "devices", "optional": true },
-    { "type": "device_select", "from": "devices", "prefer": [{"field": "type", "equals": "Smartphone"}], "id_field": "id", "as": "device_id", "optional": true },
+    { "type": "device_select", "from": "devices", "prefer": [{"field": "type", "equals": "Smartphone"}, {"field": "is_active", "equals": true}, {"field": "type", "equals": "Computer"}], "id_field": "id", "as": "device_id", "optional": true },
     { "type": "api_call", "method": "PUT", "path": "/me/player", "body": "{\"device_ids\":[\"{device_id}\"],\"play\":false}", "optional": true },
     { "type": "api_call", "group": "play", "method": "PUT", "path": "/me/player/play?device_id={device_id}", "body": "{\"uris\":[\"{search_track.result}\"]}", "delay_before_ms": 500, "retry": {"times": 1, "delay_ms": 2000} },
     { "type": "api_call", "group": "play", "method": "PUT", "path": "/me/player/play", "body": "{\"uris\":[\"{search_track.result}\"]}" },
@@ -764,43 +797,37 @@ no dedicated slot for the requested type) — so "play the album Nevermind" corr
 
 #### `OAuth2Manager.kt`
 
-Generic OAuth2 Authorization-Code(+PKCE) client, parameterized per service (`auth.type` in JSON:
-`oauth2_pkce` — no client secret, e.g. Spotify; `oauth2_authorization_code` — wants a client secret,
-e.g. Deezer's confidential-client flow). Tokens are stored in `EncryptedSharedPreferences`, keyed by
-service id (`"${serviceId}_access_token"` etc — Spotify's pre-existing `spotify_access_token` keys
-already matched this format, so no migration was needed).
+Generic OAuth2 Authorization-Code(+PKCE) client, parameterized per service (`auth.flow` in JSON:
+`pkce` — no client secret, e.g. Spotify; `authorization_code` — for a service that wants a client secret,
+e.g. Deezer's confidential-client flow, though no declaration can supply one). Tokens are stored in
+`EncryptedSharedPreferences`, keyed by service id (`"${serviceId}_access_token"` etc).
 
 **Shared OAuth redirect URI**: every service's `redirect_uri` can be the same literal string
-(`voxcommander://oauth/callback`, one manifest `<intent-filter>`, registered once ever) because service
+(`voxcommander://oauth/callback`, one manifest `<intent-filter>`) because service
 identity travels through the standard OAuth2 `state` parameter (`state=<serviceId>:<nonce>`, the nonce
-doubling as CSRF protection) instead of the URI itself. `MainActivity.handleOAuthRedirect()` resolves
-the target service from `state` regardless of which host actually caught the redirect — Spotify keeps
-using its own pre-existing `voxcommander://spotify/callback` manifest entry (unchanged, so no existing
-Spotify Developer Dashboard config needs updating), but still round-trips through the same `state`
-mechanism, proving it end-to-end without requiring a second service to exist yet.
+doubling as CSRF protection) instead of the URI itself. `MainActivity.handleOAuthRedirect()` hands the
+redirect to `OAuth2Manager.handleRedirect()`, which resolves
+the target service from `state` regardless of which host actually caught it. Spotify has a
+redirect URI of its own, `voxcommander://spotify/callback`, with its own manifest entry, and goes through
+the same `state` mechanism.
 
 #### Spotify (`api_integrations.json`, id `"spotify"`)
 
-The first — and so far only — integration. Search/play migrated fully onto the generic engine described
-above (`AudioPlaybackHelpers.tryApiIntegrationPlaySearch()`); `SpotifyPkceManager.kt`/`SpotifyWebApi.kt`
-were deleted once the migration was verified against real Spotify playback (search → device discovery →
-transfer → play, matching the original hand-written retry sequence). Client ID storage is not yet
-generalized — `AudioPlaybackHelpers.clientIdFor()` still reads Spotify's client id via
-`SpotifyRemoteManager.getClientId()` specifically; generalizing that (and adding a second service) is
-deferred, real follow-on work.
+The integration that ships. Search and play go through the generic engine described
+above (`AudioPlaybackHelpers.tryApiIntegrationPlaySearch()`): search → device discovery →
+transfer → play, with the retry and the device-less fallback that the JSON declares. The client ID comes
+from `SpotifyRemoteManager.getClientId()`.
 
 #### Spotify App Remote SDK (`SpotifyRemoteManager.kt`)
 
 Separate from the API integration above — a persistent, stateful SDK connection with push-based
 callbacks, which can't be expressed as a declarative REST endpoint regardless of schema design. Out of
-scope for the declarative engine; used independently for `AppSelectorDropdown`'s OAuth-nudge dialog and
-kept exactly as it was.
+scope for the declarative engine; used for `AppSelectorDropdown`'s OAuth-nudge dialog.
 
 - Uses Spotify's App Remote SDK (`spotify-app-remote.aar`)
 - Connection requires Spotify app installed on device
-- `connect()` — blocking, 30s timeout (internal use)
-- `connectAsync()` — non-blocking, 60s timeout (UI use, for OAuth)
-- Once connected: `playSearch()`, `playUri()`, `resume()`, `pause()`, `skipNext()`, `skipPrevious()`
+- `connect()` — blocking, 30s timeout; the dialog calls it on `Dispatchers.IO`
+- `connectAsync()` (non-blocking, 60s timeout), `playSearch()`, `playUri()`, `resume()`, `pause()`, `skipNext()` and `skipPrevious()` have no caller
 
 ### YouTube / LibreTube
 
@@ -819,9 +846,9 @@ kept exactly as it was.
 
 - On-device YouTube parsing (no external API) — a device-local library, so it stays compiled in
   rather than schema-declared: it has no endpoint a schema could usefully carry
-- Uses `com.github.teamnewpipe:NewPipeExtractor:v0.27.1`
+- Uses `com.github.teamnewpipe:NewPipeExtractor`, its version pinned in `gradle/libs.versions.toml`
 - `OkHttpDownloader` — custom `Downloader` implementation using OkHttp
-- `warmUp()` — pre-fetches `base.js` (YouTube's player JavaScript) to cache Rhino JS engine output. First query is slow (5-10s), subsequent queries are fast.
+- `warmUp()` — pre-fetches `base.js` (YouTube's player JavaScript) to cache Rhino JS engine output, which the first query otherwise waits for
 - `searchAndPlay()` — searches YouTube, gets first video result, launches `youtu.be/{id}`
 - `testConnection()` — runs a test search, validates results contain video URLs
 
@@ -836,7 +863,7 @@ User selects via `youtubeUrlEngine` setting:
 ### Media Session Control (`MediaSessionListenerService.kt`)
 
 - Uses `MediaSessionManager` to monitor active media sessions
-- Requires `android.permission.MEDIA_CONTENT_CONTROL` or notification listener permission
+- Requires the notification listener permission
 - Enables pause/resume/next/prev on any active media app
 
 ---
@@ -846,10 +873,12 @@ User selects via `youtubeUrlEngine` setting:
 ### Engine Abstraction (`ITtsEngine.kt`)
 
 ```kotlin
-interface ITtsEngine {
-    fun speak(text: String, language: String)
+interface ITtsEngine : VoxEngine {
+    fun speak(text: String, utteranceId: String? = null, onDone: (() -> Unit)? = null)
     fun stop()
     fun isSpeaking(): Boolean
+    fun setSpeechRate(rate: Float)
+    fun setPitch(pitch: Float)
 }
 ```
 
@@ -857,20 +886,19 @@ interface ITtsEngine {
 
 - Uses Android's `TextToSpeech` engine
 - Supports speech rate and pitch adjustment
-- Language set per utterance
+- Language set when the engine loads
 
 ### Piper TTS (`PiperTtsEngine.kt`)
 
 - On-device neural TTS via `sherpa-onnx`
-- Voice models downloaded on-demand (`.onnx` + `.tokens` files)
+- Voice models downloaded on-demand, each an archive with the `.onnx` weights, `tokens.txt` and `espeak-ng-data/`
 - Higher quality than Android TTS
 - Models stored in app files directory
 - **Voice selection (`piperVoiceModelId`)** — the user's explicit pick from the Piper voice picker in
-  Settings, persisted like the STT/wake-word active-model settings. `TtsManager` tracks which voice id
-  the live engine instance was actually built with and rebuilds it when the setting changes;
-  `PiperTtsEngine.preferredVoiceId` (set by `TtsManager` before `initialize()`) wins over the engine's
-  own language-only fallback heuristic (which prefers a "low" quality voice for the current language if
-  nothing was ever explicitly selected).
+  Settings, persisted like the STT/wake-word active-model settings. `TtsManager` resolves it to a file
+  (`EngineSpecs`) and hands that to the engine, which looks for nothing itself; when the setting changes, the
+  engine loads the new voice in place of the old one. If nothing was ever explicitly selected, `TtsManager`
+  takes the first voice of the catalogue that is downloaded, whatever its language.
 
 ### Audio Focus (`ttsAudioFocusMode`)
 
@@ -880,10 +908,10 @@ interface ITtsEngine {
 
 ### TtsManager (`TtsManager.kt`)
 
-- Manages TTS engine lifecycle
-- Handles language switching
-- Queues utterances
-- Integrates with `VoiceManager` for response playback
+- Manages TTS engine lifecycle: an engine that cannot load gives way to Android TTS, and one that memory pressure released is loaded again ahead of the next utterance
+- Handles language switching: a new voice language loads the engine anew
+- Normalizes each text (`TextNormalizer`, [§17](#normalizationjson)) and hands it to the engine at once, without a queue
+- Publishes what is being spoken for the overlay (`isSpeakingFlow`, `currentTextFlow`); `stop()` serves the barge-in
 
 ---
 
@@ -904,7 +932,7 @@ interface ITtsEngine {
 | Knowledge | Wikipedia, OpenAI |
 | Weather | WeatherAPI, Open-Meteo |
 
-API keys stored encrypted in `EncryptedSharedPreferences` (`searchProviderApiKeys` map).
+API keys stored encrypted in `EncryptedSharedPreferences`, one entry per provider name. A provider that declares a `shared_key_engine` uses the key of that engine instead.
 
 ---
 
@@ -914,19 +942,19 @@ API keys stored encrypted in `EncryptedSharedPreferences` (`searchProviderApiKey
 
 - **Jetpack DataStore** — Most settings (preferences, JSON-serialized maps/lists)
 - **EncryptedSharedPreferences** — Sensitive data (API keys, Spotify tokens)
-- **Room** — FastMap rules (`FastIntentEntity`)
+- **Room** — FastMap rules (`FastMapRule`)
 
 ### AppSettings (`AppSettings.kt`)
 
-Immutable data class containing all persisted settings. Emitted as a `Flow` via `settingsFlow`. Key groups:
+Immutable data class containing all persisted settings but the credentials, which are read through `credentialsFlow` and `getCredentialsSnapshot()`. Emitted as a `Flow` via `settingsFlow`. Key groups:
 
 | Group | Fields |
 |-------|--------|
-| API/Cloud | `apiKey`, `engineApiKeys` (per-engine key map) |
+| API/Cloud | `apiKey`, `engineApiKeys` (per-engine key map) — filled in a backup alone, empty in what `settingsFlow` emits |
 | Language | `language`, `voiceLanguage`, `voiceLanguageAutoDetect`, `modelFilterLang` |
 | Voice Engine | `voiceProcessor`, `activeVoiceModelId`, `isWhisperSystemEnabled` |
 | Intent Engine | `aiProcessor`, `activeIntentModelId` |
-| Engine gating | `cloudIntelligenceEnabled` (gates every engine whose schema declares `runtime: "cloud"`), `googleServicesEnabled` (gates every engine declaring the `google_service` capability) — both default off. Switching either off also clears every stored selection it gated back to schema defaults: `AppStateManager.setCloudIntelligenceEnabled()`/`setGoogleServicesEnabled()` compute the gated engine keys from the schema and call `SettingsRepository.clearEngineSelections`. Which engines a gate covers is the schema's call, never a key list in code. |
+| Engine gating | `cloudIntelligenceEnabled` (gates every engine whose schema declares `runtime: "cloud"`), `googleServicesEnabled` (gates every engine declaring the `google_service` capability) — both default off. Switching either off also clears the stored selections it gated, but for the wake-word engine, back to schema defaults: `AppStateManager.setCloudIntelligenceEnabled()`/`setGoogleServicesEnabled()` compute the gated engine keys from the schema and call `SettingsRepository.clearEngineSelections`. Which engines a gate covers is the schema's call, never a key list in code. |
 | Wake Word | `wakeWord`, `wakeWordEnabled`, `wakeWordModelPath`, `wakeWordEngineType`, `wakeWordSensitivity`, `wakeWordAecEnabled` |
 | Offline Fallback | `offlineFallbackTimeout`, `defaultOfflineModel`, fallback processors/models |
 | Default Apps | `defaultAppPackages`, `domainAppPackages`, `customDomains`, `domainAppFilters` |
@@ -940,8 +968,8 @@ Immutable data class containing all persisted settings. Emitted as a `Flow` via 
 
 ### Sync vs Async
 
-- **Sync getters** (`getXxxSync()`) — Use `runBlocking { dataStore.data.first() }`. Called from non-suspend contexts (UI, service).
-- **Async setters** (`suspend fun setXxx()`) — Use `dataStore.edit { }`. Called from coroutines.
+- **Sync reads** — `getSettingsSnapshot()` answers from a cache that `settingsFlow` keeps warm, and blocks in `runBlocking` until it is. It also blocks when the cached snapshot names no intent engine although the model registry can name one by then. Of the `getXxxSync()` getters some read that snapshot, some the encrypted store, and the rest use `runBlocking { dataStore.data.first() }`. They serve code that cannot suspend; suspending code reads the snapshot too.
+- **Async setters** (`suspend fun setXxx()`) — Use `dataStore.edit { }`, or the encrypted store for a credential. Called from coroutines.
 
 ---
 
@@ -970,22 +998,23 @@ routes to them — has no bands, no dividers and no bare headings: every section
 so a group is delimited by the logic it contains rather than by a rule drawn across the screen. A
 section that already arrives as its own card from `:core:design` (notifications, backup, the log
 viewer, the location picker, permission items) is left alone rather than double-wrapped. The
-convention holds across all six apps; `ThemeSettingsBody`, `SchemaUpdatesSection` and
-`LogsSettingsTab` card themselves in `:core:design` so no caller has to.
+convention holds across all six apps; `ThemeSettingsBody` and
+`LogsSettingsTab` card themselves in `:core:design` so no caller has to, while `SchemaUpdatesSection` is
+wrapped by its caller.
 
 | Menu section | Entry (page) | File | Content |
 |---|---|---|---|
-| General | General | `GeneralSettingsTab.kt` | Language, voice-language auto-detect; theme settings render at the end of the page via the shared `ThemeSettingsBody` (`:core:design`) |
+| General | General | `GeneralSettingsTab.kt` | Schema updates, language, voice language and its auto-detect; theme settings render at the end of the page via the shared `ThemeSettingsBody` (`:core:design`) |
 | Engines & Models | AI & Models | `ModelsSettingsTab.kt` | Voice/intent engine selection, model downloads, imports, fallbacks |
-| Engines & Models | Service | `ServiceSettingsTab.kt` | Wake word engine/model config, sensitivity, service start/stop |
-| Apps & Integrations | App Manager | `AppManagerTab.kt` | Default apps per domain, media session permission, return-to-previous-app, external trigger |
+| Engines & Models | Service | `ServiceSettingsTab.kt` | Wake word engine/model config, sensitivity, service start/stop; the TTS settings on a second tab |
+| Apps & Integrations | App Manager | `AppManagerTab.kt` | Default apps per domain, app aliases, media session permission, return-to-previous-app, external trigger |
 | Apps & Integrations | Integrations | `SettingsScreen.kt` (submenu) | Routes to the three below |
 | ↳ | Connected apps | `IntegrationsTab.kt` | Spotify OAuth, Vox Apps discovery/refresh |
 | ↳ | Media services | `PipedSettingsSection.kt` | YouTube URL backend, Piped instance/region |
 | ↳ | Search providers | `SearchSettingsSection.kt` | Provider categories, location field |
 | System | Permissions | `PermissionsSettingsTab.kt` | Runtime permissions management |
-| System | Advanced | `AdvancedSettingsTab.kt` | Offline fallback (its timeout now beside the "clear default" that acts on it), the Engine & Model Management card — the cloud/Google consent toggles (the Google one labeled "Google on-device support", key `google_services_title`), the two per-engine "GPU acceleration (Experimental)" switches with their verdict line and "Test again" action ([§4](#gpu-acceleration-opencl)) — maintenance, and the tutorial. Logging moved to its own page. |
-| System | Logs | shared `LogsSettingsTab` (`:core:design`) | The debug-logging and debug-toast switches plus `LogViewerCard` — its own page in every app now, rather than three hand-rolled copies riding at the bottom of an unrelated one |
+| System | Advanced | `AdvancedSettingsTab.kt` | Download preference, offline fallback (the timeout, the fallback models in force and the button that clears those models), the Engine & Model Management card — the cloud/Google consent toggles (the Google one labeled "Google on-device support", key `google_services_title`), the two per-engine "GPU acceleration (Experimental)" switches with their verdict line and "Test again" action ([§4](#gpu-acceleration-opencl)) — maintenance, and the tutorial |
+| System | Logs | shared `LogsSettingsTab` (`:core:design`) | The debug-logging and debug-toast switches plus `LogViewerCard`, a page of its own in every app |
 | Data | Backup | `BackupSettingsSection.kt` | `VoxBackupSettingsCard` alone |
 | Data | Diagnostics | `BenchmarkSettingsTab.kt` | Engine benchmark, native library inventory, runtime diagnostics |
 
@@ -1004,20 +1033,20 @@ one anchor, one menu, and one place for a related API-key field or connection te
 | Component | What it is |
 |---|---|
 | `Picklist` | The flat one-of-N picker. Slots for the anchor (`PicklistButtonAnchor`, `PicklistCompactAnchor`, `PicklistFieldAnchor`), an optional "none" entry, a per-item note and leading icon, an action row, and a `below` slot for anything that belongs under the selection. |
-| `GroupedPicklist` | The grouped variant, used where items arrive in labelled sections. Unchanged in behaviour — it was moved here, not rewritten, because it carries the per-row download/delete/progress UI. |
+| `GroupedPicklist` | The picker for an engine's models: a row shows whether its model is on the device, and carries the download/delete/progress UI. The rows open in `GroupedPicklistSheet`. |
 | `ServicePicklist` | `Picklist` plus everything a *declared service* says about itself. |
 
 `ServicePicklist` renders, in a fixed order and only when the selected entry declares each part:
 notes → credential field (`requiresCredential`) → `ConnectionTestCard` (`probeSpec()` non-null) →
-a `models` slot (`hasDownloadableModels`). An entry declaring none of them draws nothing beneath the
-button, calls no lambda and makes no request — an on-device engine, the platform TTS, a local model
-runtime. Before this, four screens assembled the same three pieces by hand in three different orders,
-and one of them tested the credential a registry had last been handed rather than the one on screen.
+a `models` slot (`hasDownloadableModels`). An entry declaring none of the last three gets its notes and
+nothing else beneath the button, and no request is made for it — the platform TTS, say. The component
+fixes the parts and their order, so the screens that use it show them alike, and what gets tested is the
+credential stored for the entry on screen, not a copy that a registry was last handed.
 
 The model list is a *slot* rather than something the component draws: per-row download state is
 something only an app knows how to produce. Where a credential is stored is likewise the caller's
-(`credentialFor` / `onCredentialCommit`), because a search provider borrows the credential of the
-engine it is built on rather than owning one.
+(`credentialFor` / `onCredentialCommit`), because a search provider can borrow the credential of the
+engine it is built on rather than own one.
 
 ### `ServiceEntry` (`:core:services`)
 
@@ -1030,8 +1059,8 @@ type is a key or a name; a schema-parsed class implements the interface directly
 
 **Declarations only.** What a service *is* belongs there; what is currently true about it does not —
 the stored credential, whether a model is on disk, whether this device can run it, all stay live
-lookups at the call site. A snapshot of those inside an entry is exactly how a screen once came to
-test a stale credential.
+lookups at the call site. A snapshot of those inside an entry goes stale, and a test would then use
+another credential than the one on screen.
 
 ### State Management
 
@@ -1069,8 +1098,8 @@ test a stale credential.
 - `downloadedModelIds` — Set of downloaded model IDs in settings
 - `customModelPaths` — Map of custom local model paths (user-provided)
 - Download preference: `wifi_only` or `wifi_and_metered`
-- **Archive extraction** — `.zip` (Vosk) / `.tar.bz2` (Piper) are unpacked, then `flattenNestedDir()` collapses a single wrapper directory (`model/model/…` → `model/…`) using a `renameTo` move with a `copyRecursively` fallback. (A plain `File.copyTo` is non-recursive for directories, which used to leave a Vosk model's `am/ conf/ graph/` empty → "Failed to create a model".)
-- **Validation** — `validateModel()` requires a *populated* `am/` for Vosk/zip models; if it finds a nested wrapper it self-heals by flattening in place, otherwise it deletes the corrupt dir and returns false.
+- **Archive extraction** — `.zip` (Vosk) / `.tar.bz2` (Piper) are unpacked, then `flattenNestedDir()` collapses a single wrapper directory (`model/model/…` → `model/…`) using a `renameTo` move with a `copyRecursively` fallback. (A plain `File.copyTo` is non-recursive for directories: it would leave a Vosk model's `am/ conf/ graph/` empty → "Failed to create a model".)
+- **Validation** — `validateModel()` looks in the model's directory, subfolders included, for the entry point that the schema declares for the engine (the `am` directory for Vosk, the `.onnx` file for Piper), the same resolution that the engine loads through. If it is not there, or the marker of an interrupted extraction still is, it deletes the corrupt dir and returns false. An engine that declares no entry point passes when the directory exists.
 
 ### Imported models are models (`domain/model/ImportedModel.kt`)
 
@@ -1079,40 +1108,48 @@ weight: selected the same way, deleted by the same trash icon, and loaded **beca
 rather than because it exists.
 
 That last part is worth stating plainly: what is selected is what loads. `EngineSpecs.localSpec`
-resolves the selection, so an imported model runs when the imported id is selected and a registry
-model runs when a registry id is — the row in the list and the file in use never disagree.
+resolves the selection for speech-to-text and speech synthesis, and `LocalLlmInterpreter` does for the
+llama.cpp engines, so an imported model runs when the imported id is selected and a registry
+model runs when a registry id is. The wake word has two exceptions. `WakeWordService` asks for an import
+without its id, so one with a slugged id is not found and no engine starts. And where the selected Vosk
+model is not usable on disk, it loads the first downloaded model of the language instead.
 
 - **Id scheme** — `ImportedModelId`: every new import gets the slugged form
   `custom:<engineKey>:<lang-or-empty>:<slug>` — always four segments, so an empty language keeps its
   position and a slug can never be misread as a language. The slug is the filename stem sanitized to
   `[a-z0-9._-]` (which also keeps `:` out of it). The legacy one-slot forms `custom:<engineKey>` /
-  `custom:<engineKey>:<langCode>` are still parsed and selectable until the one-shot migration
-  (`MULTI_IMPORT_MIGRATED`) rewrites them. The id is also the key the model's path is stored under in
+  `custom:<engineKey>:<langCode>` are parsed and selectable too: the one-shot migration
+  (`MULTI_IMPORT_MIGRATED`) rewrites those of an engine's own slot and leaves the ones stored for a
+  language. A slugged id is also the key the model's path is stored under in
   `CUSTOM_MODEL_PATHS_JSON`, so the two can never disagree — a stored selection is recognised as an
   import without consulting anything and the engine is read back out of the id.
 - **Offered per declaration** — the import button appears only for engines whose schema declares the
-  `custom_model_import` capability. An imported row is labeled with its filename plus an
-  `" — imported"` suffix (translation key `model_imported_suffix`) and its measured on-disk size.
+  `custom_model_import` capability. An imported row carries an
+  `" — imported"` suffix (translation key `model_imported_suffix`) and its measured on-disk size. The
+  voice and wake word lists call it "Imported model", with its language if it has one, unless the model lies
+  in a folder of its own inside the import: then they show the name of that folder. The intent list
+  shows the name of the copied file.
 - **Selection decides loading** — a selected imported id whose file has gone yields *null* rather
   than silently loading the registry model instead.
 - **Import validation** (`ModelDownloader.importCustomModel`) returns an `ImportOutcome`:
-  `Accepted(file, fromArchive)`, `WrongKind(picked, expected)`, `Empty` or `Failed(message)`. The
-  file picker is filtered to the extension the schema declares for that engine; vendor archives are
+  `Accepted(file, fromArchive, importId)`, `WrongKind(picked, expected)`, `Empty` or `Failed(message)`. The
+  file picker is filtered for the archive formats alone, whose MIME types are registered; the picked name is
+  checked against the extension the schema declares for that engine either way. Vendor archives are
   accepted and unzipped; the user is told why a rejection happened and offered the deletion of the
   source archive; for per-language engines the language is asked with the same shared picklist.
 - **Archive safety** — extraction confines every entry to the target directory (`confine()`), so a
-  crafted archive cannot write outside the model folder. See the note on what this does *not* cover
-  in [§17](#17-dynamic-json-configuration).
+  crafted archive cannot write outside the model folder. Whether the bytes are the published ones is
+  another check, the `sha256` in [§17](#model-integrity-sha256-beside-the-url).
 
 ### Startup Reconciliation (`VoxApplication.reconcileDownloadedModels()`)
 
-The green "on-device" indicator is a persisted `downloadedModelIds` flag, not recomputed from disk, so it can drift (files deleted externally, a hollow extraction). At startup a background pass validates every downloaded model against disk (archive models via `validateModel`, file models via a presence check — only registry-known ids) and clears the flag for anything missing/corrupt, so it turns re-downloadable. Runs decoupled from the network fetch; loads the registry locally first (`fetchJson(force = false)`).
+The green "on-device" indicator is a persisted `downloadedModelIds` flag, not recomputed from disk, so it can drift (files deleted externally, a hollow extraction). At startup a background pass validates every downloaded model against disk (archive models via `validateModel`, file models via a presence check — only registry-known ids) and clears the flag for anything missing/corrupt, so it turns re-downloadable. Runs decoupled from the network fetch, on the copy of the registry in force.
 
 ### Whisper Native Libraries
 
 - Debug builds: `libwhisper.so` and `libomp.so` bundled in APK
-- Release builds: Excluded from APK, downloaded as DLC at runtime (~29 MB for the two arm64 libs,
-  digest-checked against `assets/whisper-libs.sha256`)
+- Release builds: Excluded from APK, downloaded as DLC at runtime and digest-checked against
+  `assets/whisper-libs.sha256` (size: [BUILD_AND_RELEASE.md](BUILD_AND_RELEASE.md#how-much-ships-inside-the-apk-voxdlc))
 - GPU (OpenCL) use is a per-engine opt-in toggle, proven per device by a sandboxed compatibility
   probe — see [§4 GPU Acceleration](#gpu-acceleration-opencl)
 
@@ -1145,12 +1182,15 @@ recorded digest.
 
 Implements `ComponentCallbacks2.onTrimMemory()`. Any trim signal — `TRIM_MEMORY_BACKGROUND`,
 `TRIM_MEMORY_MODERATE`, `TRIM_MEMORY_RUNNING_LOW`, `TRIM_MEMORY_RUNNING_CRITICAL`, or
-`TRIM_MEMORY_UI_HIDDEN` — triggers the same response: release the three heavy native holders via
+`TRIM_MEMORY_UI_HIDDEN` — triggers the same response: release the heavy native holders via
 `releaseForMemoryPressure()`:
 
 - `VoiceManager` (Whisper/Vosk STT contexts)
-- `TtsManager` (Piper's sherpa-onnx model)
-- `LocalLlmInterpreter` (the loaded llama.cpp model)
+- `TtsManager` (Piper's sherpa-onnx model, or the service connection of Android TTS)
+- Every on-device LLM engine (the loaded llama.cpp or LiteRT-LM model)
+
+`WakeWordService` passes the same signals to the wake word engine. Vosk gives its model back unless it is
+listening or a command is in progress; OpenWakeWord and Porcupine decline, since their models are small.
 
 ### MemoryManagedComponent
 
@@ -1162,11 +1202,16 @@ interface MemoryManagedComponent {
 }
 ```
 
-One method, default no-op — lightweight components (API-based engines, system TTS) need to override
-nothing. `VoxEngine` and `AssistantEngine` both extend it, so every engine and interpreter is one.
-A released resource reloads transparently on next use (lazy re-init), and a release is deferred while
-an inference is actively running, so a trim signal never tears down a mid-transcription or
-mid-generation native call.
+One method, default no-op — an interpreter without a model on the device needs to override
+nothing. `VoxEngine` and `AssistantEngine` both extend it, so every engine and interpreter is one;
+`BaseVoxEngine` implements it for the speech, TTS and wake word engines. A release is skipped while Whisper
+or Vosk transcribes, Piper speaks or an interpreter answers a request, so a trim signal does not free the
+model under that call.
+
+Who loads a released resource again depends on the engine. An on-device LLM interpreter does so on its next
+request, the Vosk wake word engine when it is told to listen, and `TtsManager` ahead of the next utterance.
+A speech-to-text engine waits for the next `load()`, which `VoiceManager` calls when the activity is created
+and when the processor, the model or the language changes; until then its transcriptions fail.
 
 ---
 
@@ -1174,12 +1219,12 @@ mid-generation native call.
 
 ### Concept
 
-After executing a voice command that launches an app (e.g., "play Scorpions on Spotify"), the user is returned to the app they were using before the command. The launched app continues in background (for media) or the user can switch back manually.
+After a command whose target app is on the list below, the router opens the app that was in front again. The one app it can find is Commander itself, since Android tells an app about its own processes alone. So a command given on Commander's own screen (e.g., "play Scorpions on Spotify") comes back to Commander, and the launched app continues in background (for media). After a command given over another app, by the wake word for example, the launched app stays in front, and the user switches back manually.
 
 ### Configuration
 
 - Setting: `returnAfterActionApps: List<String>` — list of package names
-- UI: Multi-select app picker in the App Manager page → "Return to previous app after action"
+- UI: Multi-select app picker in the App Manager page → "Return to previous app"
 - Stored as JSON in DataStore (`return_after_action_apps_json`)
 
 ### Implementation (`IntentRouter.kt`)
@@ -1189,25 +1234,30 @@ fun route(intent: NluIntent): Boolean {
     val settings = settingsRepository.getSettingsSnapshot()
     val resolvedApp = AppResolver.resolve(intent, settings)
 
-    val targetPkg = resolvedApp?.packageName
-    val shouldReturnAfter = targetPkg != null && targetPkg in settings.returnAfterActionApps
-    val previousApp = if (shouldReturnAfter) getForegroundPackage() else null
+    for (handler in handlers) {
+        if (handler.canHandle(intent)) {
+            val targetPkg = resolvedApp?.packageName
+            val shouldReturnAfter = targetPkg != null && targetPkg in settings.returnAfterActionApps
+            val previousApp = if (shouldReturnAfter) getForegroundPackage() else null
 
-    val success = handler.execute(context, intent, resolvedApp)
+            val success = handler.execute(context, intent, resolvedApp)
 
-    if (shouldReturnAfter && previousApp != null && previousApp != targetPkg) {
-        CoroutineScope(Dispatchers.Main).launch {
-            delay(1500)  // wait for target app to initialize
-            returnToApp(previousApp)
+            if (shouldReturnAfter && previousApp != null && previousApp != targetPkg) {
+                AppScope.main.launch {
+                    delay(1500)  // wait for target app to initialize
+                    returnToApp(previousApp)
+                }
+            }
+            return success
         }
     }
-    return success
+    return false
 }
 ```
 
-- `getForegroundPackage()` — Uses `ActivityManager.runningAppProcesses` to find the current foreground app
-- `returnToApp()` — Uses `PackageManager.getLaunchIntentForPackage()` with `FLAG_ACTIVITY_SINGLE_TOP`
-- 1.5s delay ensures the target app has started before switching back
+- `getForegroundPackage()` — Takes the process with foreground importance from `ActivityManager.runningAppProcesses`. Android lists the processes of other apps only to a holder of the system permission `REAL_GET_TASKS`, which Commander does not have: the result is Commander's own process while Commander is on screen, else `null`
+- `returnToApp()` — Uses `PackageManager.getLaunchIntentForPackage()` with `FLAG_ACTIVITY_NEW_TASK` and `FLAG_ACTIVITY_SINGLE_TOP`
+- 1.5s delay gives the target app time to start before switching back
 - Alias-safe: checks `resolvedApp.packageName` (already resolved through alias rules)
 
 ---
@@ -1216,7 +1266,7 @@ fun route(intent: NluIntent): Boolean {
 
 ### Concept
 
-External automation apps (MacroDroid, Tasker, Automate, etc.) can trigger the voice assistant without a wake word by sending a broadcast intent. This enables integration with hardware buttons, NFC tags, schedules, or any automation trigger.
+External automation apps (MacroDroid, Tasker, Automate, etc.) can trigger the voice assistant without a wake word by sending a broadcast intent, if they hold the permission that the receiver asks for (see [Security](#security)). This enables integration with hardware buttons, NFC tags, schedules, or any automation trigger.
 
 ### Implementation
 
@@ -1232,7 +1282,7 @@ class VoiceTriggerReceiver : BroadcastReceiver() {
         val repo = SettingsRepositoryImpl(context)
         if (!repo.getExternalTriggerEnabledSync()) return  // disabled in settings
 
-        val appStateManager = AppStateManager.getInstance(repo, context)
+        val appStateManager = AppStateManager.getInstance(repo, context.applicationContext)
         val isServiceRunning = appStateManager.uiState.value.isWakeWordServiceListening
 
         if (isServiceRunning) {
@@ -1265,7 +1315,7 @@ onWakeWordDetected() → stopListening() → appStateManager.onWakeWordDetected(
 ### Security
 
 - **Custom permission**: `com.voxapps.commander.permission.TRIGGER_VOICE` (protectionLevel: `normal`)
-- Receiver is `exported=true` but requires the custom permission
+- Receiver is `exported=true` but requires the custom permission: the sending app has to request it with `<uses-permission>`, and Android refuses the broadcast of a sender that does not hold it
 - **Setting toggle**: `externalTriggerEnabled` (default: true) — user can disable in Settings → App Manager
 
 ### Manifest Registration
@@ -1290,17 +1340,21 @@ onWakeWordDetected() → stopListening() → appStateManager.onWakeWordDetected(
 ### Usage
 
 #### ADB
-```bash
-adb shell am broadcast -a com.voxapps.commander.TRIGGER_VOICE
-```
+The shell does not hold the permission, so `adb shell am broadcast -a com.voxapps.commander.TRIGGER_VOICE`
+is refused.
 
 #### MacroDroid
+Works only if MacroDroid holds the permission (see [Security](#security)).
+
 1. Create macro → add trigger (button, NFC, schedule, etc.)
 2. Add action → **Intent Action**
 3. Action: `com.voxapps.commander.TRIGGER_VOICE`
 4. Target: Broadcast
+5. Target package: `com.voxapps.commander`
 
 #### Tasker
+Works only if Tasker holds the permission (see [Security](#security)).
+
 1. Create task → add action → **System** → **Send Intent**
 2. Action: `com.voxapps.commander.TRIGGER_VOICE`
 3. Type: Broadcast
@@ -1320,7 +1374,8 @@ UI: Settings → App Manager → External voice trigger toggle
 
 VoxCommander uses external JSON files for extensible, hot-reloadable configuration. They ship in the
 APK's assets **and** are served from a repository at runtime, so the same file is both what the app
-ships with and what it can be corrected by — no app update required.
+ships with and what it can be corrected by — no app update required. `normalization.json` is the exception:
+it is read from the assets alone.
 
 ### Where schemas live (`remote-schemas/`, `:core:services`)
 
@@ -1329,12 +1384,14 @@ Every schema in the family lives in one folder at the repo root:
 ```
 remote-schemas/commander/   read by vox-commander
 remote-schemas/expenses/    read by vox-expenses
-remote-schemas/shared/      read by more than one app
+remote-schemas/shared/      for a schema that more than one app reads; holds none
 ```
 
-**The folder is the list.** An app's `copyShippedSchemas` Gradle task copies `<its own>/*.json` plus
-`shared/*.json` into `src/main/assets/schemas/`, and nothing names individual files — dropping a JSON
-into a folder ships it, and moving it between folders changes which apps read it.
+**The folder is the list.** An app's `copyShippedSchemas` Gradle task is a `Sync` that runs in every build:
+it copies `<its own>/*.json` and the signed `manifest.json` into `src/main/assets/schemas/`, and removes
+what has left the folder. Nothing names individual files — dropping a JSON
+into a folder ships it, and moving it between folders changes which apps read it. A file in `shared/` is in
+no APK: it would reach an app by a fetch alone.
 
 `SchemaRepo` in `:core:services` holds the arrangement in one place: `DEFAULT_BASE_URL` (the
 repository serving the schemas when nothing else is configured), `FOLDER`, `ASSET_FOLDER`, `SHARED`,
@@ -1347,7 +1404,7 @@ without touching the apps.
 These files are fetched and adopted **unattended at every launch** (`useRemoteSchemas` defaults to
 `true`), and they declare engine endpoints — where the app sends speech and the user's own API keys —
 and 109 model download URLs. Whoever can serve that path could redirect all of it at the next launch,
-with no app update and nothing for a user to accept. The SHA-256 that `RemoteSchema` already used
+with no app update and nothing for a user to accept. The SHA-256 in `RemoteSchema`
 compares a download against the *previous download*: it answers "did this change?", never "is this
 genuine?".
 
@@ -1359,8 +1416,8 @@ One signature covers the whole manifest, so adding or removing a file is as dete
 |---|---|
 | Official repo, signed | adopted, `Source.ACCEPTED` |
 | Official repo, unsigned or tampered | **refused**, `Refreshed.Unsigned`; the current copy stays |
-| Official repo, replayed older manifest | **refused** — the manifest's `serial` must exceed the last accepted |
-| A fork the user configured | adopted, `Source.UNVERIFIED` |
+| Official repo, replayed older manifest | **refused** — the manifest's `serial` is lower than the last accepted (an equal one passes) |
+| A fork the user configured | adopted, `Source.UNVERIFIED` until the next launch, which loads the saved copy as `ACCEPTED` |
 | An exact mirror serving the original manifest | adopted as **signed** — the signature travels with the files, not the host |
 
 The point is provenance, not content: a schema may say anything, which is the feature — what the
@@ -1390,10 +1447,13 @@ reaches a native parser, and deletes what does not match. **Absent means unverif
 supported** — a download that worked yesterday must work today — though all 109 model URLs carry the
 field. `./scripts/vox schemas hash-models [engine]` fills it in by fetching each model once.
 
-`RemoteSchema` fetches each file from `<repo>/main/remote-schemas/<folder>/<file>` and compares it by
-hash with the copy in force. A copy that differs *and still parses* is written to the app's `filesDir`
-and becomes the source of truth until the user resets it — updating is something the user does, with
-the bundled schema always available as the choice to return to (`SchemaUpdatesSection` in
+For a `github.com` address `RemoteSchema` fetches each file from `<repo>/main/remote-schemas/<folder>/<file>`
+(another branch when the configured URL ends in `@<branch>`). For any other address it takes
+`<repo>/remote-schemas/<folder>/<file>`, and a part behind an `@` is cut off and not used. It compares the file by
+hash with the copy it saved. A copy that differs, *still parses*, is not empty and is not refused for want of a signature
+is written to the app's `filesDir`
+and becomes the source of truth. Whether the repository is asked is the user's choice: turning it off
+deletes the saved copies, and the bundled schemas apply again (`SchemaUpdatesSection` in
 `:core:design`). `validate-schemas.yml` validates the folder on any push that touches it.
 
 ### models.json
@@ -1410,7 +1470,7 @@ schema tests read the generated assets)
 - `engines` — Map of engine key → engine definition. Each engine has `type`, `is_multilingual`, `extension`, a `capabilities` list, and a `models` array:
   - `stt_whisper` — Whisper.cpp models (tiny, base, small) with download URLs and sizes
   - `wake_vosk` — Vosk models (`voice` + `wake_word`); capabilities include `calibration`, `wake_word_text`, `model_download`
-  - `wake_openwakeword` — OpenWakeWord ONNX models (bundled); capability `builtin_models`
+  - `wake_openwakeword` — OpenWakeWord ONNX models (bundled); capabilities `builtin_models`, `custom_model_import`
   - `wake_porcupine` — Porcupine built-in keywords (virtual, no file); capabilities `builtin_keywords`, `builtin_models`, `requires_api_key`
   - `nlu_llm` — Local LLM (GGUF) models
   - `nlu_llm_litertlm` / `nlu_llm_task` — the opt-in second local engine (LiteRT-LM, behind the
@@ -1418,9 +1478,9 @@ schema tests read the generated assets)
     bundles. Each engine's `backend` field is what routes its keys to that interpreter
   - `piper_tts` — Piper TTS voice models (language, speaker, download URL)
 
-  Every model entry carries the same key set (`id, label, path, size_mb, size_label, lang_code, engine_type, is_remote`) — `null` where unused — for a uniform structure.
+  Every model entry carries the same key set (`id, label, path, size_mb, size_label, lang_code, engine_type, is_remote`) — `null` where unused — for a uniform structure. A model with a download URL also carries `sha256`.
 
-**Hot-reload**: At startup, `RemoteModelRegistry` fetches `models.json` from `modelRepoBaseUrl` through `RemoteSchema` — adoption is by content hash against the copy in force, gated on the signed manifest and its anti-rollback serial, exactly as for every other schema.
+**Hot-reload**: At startup, `RemoteModelRegistry` fetches `models.json` from `modelRepoBaseUrl` through `RemoteSchema` — adoption is by content hash against the copy saved from the repository, gated on the signed manifest and its anti-rollback serial, exactly as for every other schema.
 
 ### search_definitions.json
 
@@ -1432,14 +1492,16 @@ schema tests read the generated assets)
 - `schema_version` — Integer marking the file format generation (adoption is by content hash)
 - `categories` — Array of category definitions:
   - `category` — "general", "news", "knowledge", "weather"
+  - `defaultProvider` — The provider that answers until the user picks one. While the key that a provider needs is missing, one of the category that needs none answers in its place
   - `providers` — Array of provider definitions:
     - `name` — Provider display name
-    - `endpoint` — API URL template
-    - `requires_api_key` — Boolean
-    - `parser` — Response parser type ("json", "rss", "html")
-    - `parser_config` — Parser-specific configuration (JSON paths, CSS selectors, etc.)
+    - `endpoint`, `queryTemplate` — API URL and the template of the query behind it
+    - `requiresApiKey`, `requiresLocation` — Boolean
+    - `responseType` — Response type ("json", "xml", "html")
+    - What to read out of the response: `resultPath` with `jsonFields`, or `fieldMappings`, for JSON; `resultPattern`, a regular expression, for XML and HTML
+    - `providerType` — `openai_chat` for a chat model that answers a `promptTemplate` instead
 
-**Hot-reload**: `SearchProviderRegistry.loadFromRemote()` fetches `search_definitions.json` from the remote repo URL (converted from GitHub URL to `raw.githubusercontent.com`). Falls back to assets copy if remote is unavailable. Local copy stored in `filesDir/search_definitions.json`.
+**Hot-reload**: through `RemoteSchema`, as for `models.json`. The copy from the repository is stored in `filesDir/search_definitions.json`; without a usable one the assets copy applies.
 
 **Adding a new search provider**: Just add a new entry to `search_definitions.json` — no code changes needed. `DynamicSearchProvider` (`domain/search/DynamicSearchProvider.kt`) creates providers from JSON definitions at runtime.
 
@@ -1447,19 +1509,19 @@ schema tests read the generated assets)
 
 **Location**: `remote-schemas/commander/intents.json` → copied to assets by `copyShippedSchemas`
 
-**Parsed by**: `IntentCatalog` (`domain/intent/registry/IntentCatalog.kt`) — mirrors `SearchProviderRegistry` (init / fetchRemote / ensureLocalFile / loadFromFilesDir / saveLocalFile, schema-versioned no-downgrade).
+**Parsed by**: `IntentCatalog` (`domain/intent/registry/IntentCatalog.kt`) — loads through `RemoteSchema`, like `SearchProviderRegistry`.
 
-**Purpose**: The catalog of standard Android intents probed per installed app. See §7 — `AppRegistry.probeSupported()`/`probeMetadata()` iterate this catalog.
+**Purpose**: The catalog of standard Android intents probed per installed app. See §7 — `AppRegistry.KnownIntents.probeSupported()`/`probeMetadata()` iterate this catalog.
 
 **Contents**:
 - `schema_version` — Integer marking the file format generation (adoption is by content hash)
 - `template_action_domains` — Map of `templateAction` → domain (`navigate`→`maps`, `search`→`audio`, `send`→`messaging`)
-- `taxonomy` — The NLU vocabulary (added in schema v2): `domains` (list), `actions` (flat list), and `actions_by_domain` (map). This is the domain/action list fed to the NLU prompt and the Rules UI. `IntentTaxonomy` keeps the domain/action *constants* (handlers dispatch on them) but reads these *lists* from here via `IntentCatalog`, with a single seed fallback in `IntentCatalog`. Adding a vertical (e.g. `notes`) to the LLM's vocabulary is a JSON edit; it routes via `GenericLaunchHandler` unless it needs a bespoke handler.
+- `taxonomy` — The NLU vocabulary: `domains` (list), `actions` (flat list), and `actions_by_domain` (map). This is the domain/action list fed to the NLU prompt and the Rules UI. `IntentTaxonomy` keeps the domain/action *constants* (handlers dispatch on them) but reads these *lists* from here via `IntentCatalog`, with a single seed fallback in `IntentCatalog`. Adding a vertical to the LLM's vocabulary is a JSON edit (a satellite registers its own domain without one); it routes via `GenericLaunchHandler` unless it needs a bespoke handler.
 - `intents` — Array of intent definitions: `action` (the literal Android action string, e.g. `android.intent.action.VIEW`), `probe_uri`, `uri_template` (with `{query}`/`{destination}`/`{contact}` placeholders), `label`, `template_action`, `requires_query`, `mime_type`
 
 `intents.json` is thus the **capability manifest**: what verticals exist (taxonomy) + what any app can be asked to do (intents).
 
-**Hot-reload**: fetched from the remote repo at startup and via the Settings "Sync JSON" button, same mechanism as `models.json`/`search_definitions.json`. If the JSON is missing/unparseable, a compact hardcoded seed (core routing intents) keeps the app functional.
+**Hot-reload**: fetched from the remote repo at startup and by *Check now* under Settings → General → Schema updates, same mechanism as `models.json`/`search_definitions.json`. If the JSON is missing/unparseable, a compact hardcoded seed (core routing intents) keeps the app functional.
 
 **Adding a probeable intent**: add an entry to `intents.json` — no code change. `IntentCatalogTest` is a golden test asserting each SDK action constant is transcribed byte-exact (a mistyped literal would silently never match).
 
@@ -1467,9 +1529,9 @@ schema tests read the generated assets)
 
 **Location**: `remote-schemas/commander/normalization.json` → copied to assets by `copyShippedSchemas`
 
-**Parsed by**: `TextNormalizer` (`domain/voice/TextNormalizer.kt`) — reads the asset copy (`schemas/normalization.json`)
+**Parsed by**: `TextNormalizer` (`domain/voice/TextNormalizer.kt`) — reads the asset copy (`schemas/normalization.json`) alone, so a change to the file reaches an install with an app update
 
-**Purpose**: Corrects STT (Whisper) transcription errors before NLU processing. For example, if Whisper transcribes "Spotify" as "spotif" or "pe spotify" as "pespotify", the normalizer fixes it before the text reaches the intent interpreter.
+**Purpose**: Prepares a text for speech. `TtsManager` passes every text through it on the way to the TTS engine, so that symbols and number formats are spoken as words: "rock & roll" as "rock and roll", "5-10" as "5 to 10".
 
 **Contents** — 3-layer priority-based rule pipeline per language:
 
@@ -1479,18 +1541,18 @@ schema tests read the generated assets)
   "en": {
     "layer_1_replacements": {
       "rules": {
-        "\\bspotif\\b": "spotify",
-        "\\bwaze\\b": "waze"
+        "&": "and",
+        "%": "percent"
       }
     },
     "layer_2_regex": {
       "rules": [
-        { "pattern": "\\bpe\\s+(spotify|youtube)", "replacement": "pe $1" }
+        { "pattern": "(?<!\\d)(\\d+)-(\\d+)\\b", "replacement": "$1 to $2" }
       ]
     },
     "layer_3_cleanup": {
       "rules": {
-        "\\s+": " "
+        "\\s{2,}": " "
       }
     }
   },
@@ -1498,11 +1560,11 @@ schema tests read the generated assets)
 }
 ```
 
-- **Layer 1 — Static replacements**: Exact-match word substitutions (abbreviations, common misrecognitions). Applied first.
+- **Layer 1 — Static replacements**: Substitutions of symbols and abbreviations. Applied first.
 - **Layer 2 — Ordered regex**: Interceptors and sweepers with word boundary locking. Applied in order (array order matters).
 - **Layer 3 — Cleanup**: Final regex pass for whitespace normalization and residual fixes.
 
-**Loading**: `TextNormalizer.load(context)` reads from assets at startup. Supports `reload()` for testing. Rules are compiled into `Pattern` objects and cached per language.
+**Loading**: `TextNormalizer.load(context)` reads from assets when `TtsManager` starts. Supports `reload()` for testing. Rules are compiled into `Pattern` objects and cached per language.
 
 ### virtual_models.json
 
@@ -1512,13 +1574,13 @@ schema tests read the generated assets)
 one lookup answers for every engine regardless of which file declared it. `models.json` describes
 what can be downloaded and run; `virtual_models.json` describes services that need no file.
 
-**Contents** (`schema_version` 14) — the engines with no downloadable model:
+**Contents** — the engines with no downloadable model:
 
 | Engine key | Declaration |
 |---|---|
 | `GOOGLE` | Android's on-device speech recognition — `runtime: "android_local"`, capability `google_service` |
 | `WHISPER_API` | OpenAI's hosted Whisper STT — `runtime: "cloud"`, capability `requires_api_key` |
-| `OPENAI` | OpenAI GPT chat completions — `runtime: "cloud"`, capabilities `requires_api_key`, `multimodal` |
+| `OPENAI` | OpenAI GPT chat completions — `runtime: "cloud"`, capabilities `requires_api_key`, `multimodal`, `long_prompt` |
 | `android` | The platform TTS — `runtime: "android_local"` |
 
 The consent toggles (§11) gate these **by declaration, not by name**: `cloudIntelligenceEnabled`
@@ -1531,7 +1593,7 @@ covers whatever declares `runtime: "cloud"`, `googleServicesEnabled` whatever de
 
 **Parsed by**: `MediaServiceRegistry` (`domain/media/MediaServiceRegistry.kt`)
 
-**Contents** (`schema_version` 1) — the backends that can answer "play this video": `piped`, with its
+**Contents** — the backends that can answer "play this video": `piped`, with its
 interchangeable `endpoints` (one service, several public hosts, any of which can answer — and any of
 which can go away; replacing one is a schema edit, not an app release), a `probe_url` for connection
 tests, and the region list the settings picker offers; and `newpipe`, declared
@@ -1540,13 +1602,14 @@ schema could carry. `PipedSearchHelper` reads `MediaServiceRegistry.endpoints(..
 
 ### Build Integration
 
-One `Copy` task ships every schema: `copyShippedSchemas` copies `remote-schemas/commander/*.json`
-plus `remote-schemas/shared/*.json` — and the signed `manifest.json`, so a fresh install has its
-rollback floor — into `vox-commander/src/main/assets/schemas/`. The folder is the list: nothing
+`copyShippedSchemas` ships every schema. It is a `Sync` that runs in every build: it copies `remote-schemas/commander/*.json`
+and the signed `manifest.json`, so a fresh install has its
+rollback floor, into `vox-commander/src/main/assets/schemas/`, and removes from there what has left the
+folder. The folder is the list: nothing
 names individual files, so adding a schema means dropping a JSON into the folder.
 
-`preBuild` depends on exactly three tasks: `autoCompileWhisper` and `autoCompileLlama` (both skipped
-by `-PvoxSkipNativePrep`, for verification builds that only need the Kotlin to compile) and
+`preBuild` depends on `autoCompileWhisper` and `autoCompileLlama` (both skipped
+by `-PvoxSkipNativePrep`, for verification builds that only need the Kotlin to compile) and on
 `copyShippedSchemas` (never skipped — the schema tests read the generated asset copies).
 
 ---
@@ -1557,26 +1620,27 @@ by `-PvoxSkipNativePrep`, for verification builds that only need the Kotlin to c
 
 | Dependency | Version | Purpose |
 |------------|---------|---------|
-| Jetpack Compose BOM | (latest) | UI framework |
+| Jetpack Compose BOM | (via libs.versions) | UI framework |
 | Material 3 | (via BOM) | Design system |
 | Vosk Android | (via libs.versions) | Wake word + STT |
 | Whisper.cpp | (submodule, CMake) | On-device STT |
-| sherpa-onnx | v1.13.4 (JitPack) | Piper TTS |
+| sherpa-onnx | (JitPack, `vox-commander/build.gradle.kts`) | Piper TTS |
 | llama.cpp | (submodule, CMake) | On-device LLM inference (GGUF, GBNF grammar sampling) |
-| Picovoice Porcupine | 4.0.2 | Wake word engine |
-| OpenWakeWord | v0.1.5 (rementia, vendored fork — `:core:wakeword`) | Wake word engine, RMS silence-gate patched |
-| ONNX Runtime | 1.27.0 (locked to the copy sherpa-onnx bundles — see BUILD_TIME_DEPENDENCIES.md) | ML inference for OpenWakeWord |
+| LiteRT-LM | (via libs.versions) | On-device LLM inference (`.task`, `.litertlm`) |
+| Picovoice Porcupine | (`vox-commander/build.gradle.kts`) | Wake word engine |
+| OpenWakeWord | (submodule, vendored fork — `:core:wakeword`) | Wake word engine, RMS silence-gate patched |
+| ONNX Runtime | (`core/wakeword/build.gradle.kts`; the version sherpa-onnx bundles, whose copy ships — see BUILD_TIME_DEPENDENCIES.md) | ML inference for OpenWakeWord |
 | Spotify App Remote | (local AAR) | Spotify media control |
-| NewPipe Extractor | v0.27.1 (JitPack) | YouTube search/parsing |
+| NewPipe Extractor | (JitPack, via libs.versions) | YouTube search/parsing |
 | OkHttp | (via libs.versions) | HTTP client |
 | Retrofit | (via libs.versions) | API client |
 | Gson | (via libs.versions) | JSON serialization |
 | DataStore Preferences | (via libs.versions) | Settings storage |
 | Security Crypto | (via libs.versions) | Encrypted preferences |
 | Room | (via libs.versions) | FastMap rules database |
-| Apache Commons Compress | 1.28.0 | Piper model extraction (.tar.bz2) |
-| ProcessPhoenix | 3.0.0 | App restart |
-| Browser | 1.10.0 | Chrome Custom Tabs (Spotify OAuth) |
+| Apache Commons Compress | (`vox-commander/build.gradle.kts`) | Piper model extraction (.tar.bz2) |
+| ProcessPhoenix | (`vox-commander/build.gradle.kts`) | App restart |
+| Browser | (`vox-commander/build.gradle.kts`) | Chrome Custom Tabs (Spotify OAuth) |
 
 ### Build Tasks
 
@@ -1587,8 +1651,8 @@ by `-PvoxSkipNativePrep`, for verification builds that only need the Kotlin to c
 | `autoCheckVosk` | Checks for a newer Vosk version on Maven Central |
 | `autoCheckNewPipeExtractor` | Checks for a newer NewPipeExtractor on JitPack |
 | `autoCheckOpenWakeWord` | Checks for a newer OpenWakeWord upstream tag and whether the patches would still apply (see [§2 OpenWakeWord Fork & Sync](#openwakeword-fork--sync)) |
-| `copyShippedSchemas` | Copies `remote-schemas/commander/*.json`, `remote-schemas/shared/*.json`, and the signed `manifest.json` into `src/main/assets/schemas/` |
-| `checkUpstream` | Runs every upstream check at once (Vosk, NewPipe, OpenWakeWord, OpenCV, PaddleOCR, whisper) |
+| `copyShippedSchemas` | Syncs `remote-schemas/commander/*.json` and the signed `manifest.json` into `src/main/assets/schemas/` |
+| `checkUpstream` | Runs every upstream check that `scripts/check_upstream.sh` lists, at once |
 
 Only the two compile tasks (skipped by `-PvoxSkipNativePrep`) and `copyShippedSchemas`
 (unconditional) are `preBuild` dependencies. The `autoCheck*` tasks and `checkUpstream` are
@@ -1609,9 +1673,10 @@ its pristine upstream tracked via a git submodule. See [§2 OpenWakeWord Fork & 
 
 ## 19. Vox Apps Ecosystem (Cross-App Contract)
 
-VoxCommander doubles as a **local plugin hub** ("micro-OS for offline plugins"): companion *satellite*
-apps declare voice capabilities and Commander routes commands to them. There is **no runtime coupling**
-— each app is an independent product; the only shared artifact is a **contracts-only** library.
+VoxCommander doubles as a **local plugin hub** ("micro-OS for offline plugins"): companion
+*satellite* apps declare voice capabilities and Commander routes commands to them. There is **no
+runtime coupling** — each app is an independent product; what joins them is a wire contract, which
+the apps here share as one library.
 
 > This section covers the architecture from Commander's (the consumer's) side. For a hands-on,
 > copy-pasteable "build a new satellite from scratch" tutorial — Gradle setup, manifest snippets,
@@ -1620,19 +1685,19 @@ apps declare voice capabilities and Commander routes commands to them. There is 
 
 ### The contract module (`:core:ipc`)
 
-A small Android library (`com.voxapps.ipc`), mostly the wire protocol (DTOs + constants, no logic),
-compiled into each app (like `:core:design` for theming). A third-party developer can integrate by
-mirroring these strings locally; nothing forces a dependency. One exception to "no logic": it also
-hosts `VoxLlmRequestQueue` and the durable pending-request Room entity/DAO — see
-[Durable delivery: the pending-request queue](#durable-delivery-the-pending-request-queue-voxllmrequestqueue) —
-since that's genuinely shared behavior every satellite's outbound `ACTION_LLM_PROCESS` sends benefit
-from, not per-app wire-format constants.
+A small Android library (`com.voxapps.ipc`), compiled into each app (like `:core:design` for
+theming). At its centre is the wire protocol, DTOs and constants. A third-party developer can
+integrate by mirroring these strings locally; nothing forces a dependency. Beside it stands what the
+apps would otherwise each write for themselves: the discovery (`VoxAppsDiscovery`), the clients of
+the request-response ops (`VoxDataTransferClient`, `VoxCapabilityClient`), and `VoxLlmRequestQueue`
+with the durable pending-request Room entity/DAO — see
+[Durable delivery: the pending-request queue](#durable-delivery-the-pending-request-queue-voxllmrequestqueue).
 
 | Type | Purpose |
 |------|---------|
-| `VoxIpc` | Constants: actions (`ACTION_COMMAND`, `ACTION_SPEAK`, `ACTION_LLM_PROCESS`, `ACTION_LLM_RESULT`, `ACTION_OCR_RESULT`, `ACTION_SCHEMA_CHANGED`, `ACTION_CAPABILITY_QUERY`), extras, ops (`OP_CREATE`, `OP_READ`, `OP_PING`, `OP_GET_SCHEMA`, `OP_GET_FIELD_SCHEMA`, `OP_EXPORT`, `OP_IMPORT`, `OP_SYNC_EXPORT`, `OP_SYNC_MERGE`, `OP_MEDIA_CONTROL`), capability meta-data keys (`META_DOMAIN`, `META_ACTIONS`, `META_LABEL`, `META_NLU_HINT`, `META_OCR_TASK`), the six shared `com.voxapps.vox.permission.*` constants |
-| `VoxCommand` | Command envelope authored by Commander (`op`, `text?`, `title?`, `category?`, `domain?`, `exportScope?`, `dateFrom?`, `dateTo?`, `since?`, `scopeNames?`) with `toJson()`/`fromJson()` (org.json) — `dateFrom`/`dateTo` are an additive pair used only by Vox Calendar's day-scoped `OP_READ` (see below); `since`/`scopeNames` back `OP_SYNC_EXPORT`/`OP_SYNC_MERGE` (see [Peer-to-peer device sync](#peer-to-peer-device-sync-op_sync_export--op_sync_merge) below); every other satellite's `OP_READ` ignores them and behaves exactly as before |
-| `VoxResult` | Satellite reply for reads (`ok`, `text`) — the notes payload, or a spoken "locked" message; also the `OP_GET_SCHEMA` reply's envelope (`text` carries a `VoxSatelliteSchema` JSON — see [Collapsed satellite extraction flow](#collapsed-satellite-extraction-flow-voxsatelliteschema) below) |
+| `VoxIpc` | Constants: actions (`ACTION_COMMAND`, `ACTION_SPEAK`, `ACTION_LLM_PROCESS`, `ACTION_LLM_RESULT`, `ACTION_OCR_RESULT`, `ACTION_SCHEMA_CHANGED`, `ACTION_CAPABILITY_QUERY`), extras, ops (`OP_CREATE`, `OP_READ`, `OP_PING`, `OP_GET_SCHEMA`, `OP_GET_FIELD_SCHEMA`, `OP_EXPORT`, `OP_IMPORT`, `OP_SYNC_EXPORT`, `OP_SYNC_MERGE`, `OP_MEDIA_CONTROL`, `OP_LIST_SYNC_PEERS`, `OP_ENQUEUE_PUSH`), capability meta-data keys (`META_DOMAIN`, `META_ACTIONS`, `META_LABEL`, `META_NLU_HINT`, `META_OCR_TASK`), the six shared `com.voxapps.vox.permission.*` constants |
+| `VoxCommand` | Command envelope, from Commander and from every other app that sends an op, with `toJson()`/`fromJson()` (org.json): the `op` and optional fields. `text`/`title`/`category` carry what a create says, and `text` also the payload of an import or a merge; VoxConnect routes a command by its `domain`; `exportScope`, `includeSecrets` and `includePhotos` belong to an export, `importMode` to an import, `mediaAction` to a media control. `dateFrom`/`dateTo` narrow an `OP_READ` to the day that Vox Calendar asks about (see below). `since`, `scopeNames`, `uids`, `cursor` and `limit` belong to `OP_SYNC_EXPORT`, `sourceDeviceId`/`sourceDeviceName` to `OP_SYNC_MERGE` (see [Peer-to-peer device sync](#peer-to-peer-device-sync-op_sync_export--op_sync_merge) below) and `peerId`/`sourcePackage`/`uids` to `OP_ENQUEUE_PUSH`. A field that the receiver of an op does not read changes nothing |
+| `VoxResult` | The reply to a `VoxCommand` or a capability query (`ok`, `text`; an export adds `attachmentUri`/`secondaryAttachmentUri`) — for a read the notes payload, or a spoken "locked" message; for `OP_GET_SCHEMA` a `VoxSatelliteSchema` JSON in `text` (see [Collapsed satellite extraction flow](#collapsed-satellite-extraction-flow-voxsatelliteschema) below) |
 | `VoxSatelliteSchema` | A satellite's extraction contract: `needsExtractionPass`, `promptTemplate` (with an `{{INPUT}}` placeholder), `fieldSchemaVersion`, `taskId` — see below |
 
 ### Capability advertising & discovery (the handshake)
@@ -1677,11 +1742,12 @@ Ordered broadcasts over Binder — no Activity, no ContentProvider, no NLU on th
 
 - **create** — `sendBroadcast(ACTION_COMMAND, setPackage(pkg), EXTRA_PAYLOAD=VoxCommand.toJson())`,
   fire-and-forget (append; never wakes the UI).
-- **read** — `sendOrderedBroadcast(..., resultReceiver)`; the satellite `goAsync()`s, reads its DB, and
-  returns `VoxResult` in `setResultData`; Commander speaks it via the **TTS hook** (`TtsHookService` →
-  `TtsManager.speak`, which already carries the user's rate/pitch/voice/language). The same hook is
-  exposed as `ACTION_SPEAK` (permission `com.voxapps.commander.permission.SPEAK`) so any authorized app
-  can ask Commander to speak.
+- **read** — `sendOrderedBroadcast(..., resultReceiver)`; the satellite `goAsync()`s, reads its DB,
+  and returns `VoxResult` in `setResultData`; Commander speaks it via `TtsManager.speak`, which
+  already carries the user's rate/pitch/voice/language. The **TTS hook** (`TtsHookReceiver` →
+  `TtsHookService` → `TtsManager.speak`) opens the same voice to other apps as `ACTION_SPEAK`; its
+  permission `com.voxapps.commander.permission.SPEAK` is signature-level, so only an app signed with
+  Commander's key can ask Commander to speak.
 
 Payloads are **plaintext over Binder** by design: Binder IPC is kernel-mediated and invisible to other
 apps; encryption *at rest* stays the satellite's concern (e.g. Vox Notes uses SQLCipher). Encrypting the
@@ -1701,9 +1767,9 @@ prompt never needs a per-app edit:
   satellites with a non-blank hint, and appends one line per app under a `Domain-specific extraction:`
   section, after the rules — e.g. `- notes: If the user names a target list/category, put that category
   name in the category field; otherwise category=null.`
-- This scales to any number of satellites at negligible prompt-size cost (one short line each) and, more
-  importantly, means a *future* satellite (e.g. a hypothetical expenses app with an `amount` field) never
-  requires touching `models.json` — it just declares its own hint, exactly like Vox Notes does today.
+- This scales to any number of satellites at negligible prompt-size cost (one short line each) and,
+  more importantly, means that a new satellite never requires touching `models.json` — it declares
+  its own hint, as Vox Notes, Vox Expenses and Vox Calendar do.
 
 ### Routing hierarchy (`SatelliteHandler` + `SatelliteRouting`)
 
@@ -1713,7 +1779,7 @@ When several apps advertise the same domain (e.g. Vox Notes **and** a third-part
 
 1. **Explicit** — an app named in the utterance ("save in OpenNotes"), if it's a candidate.
 2. **User star** — the default the user set in **Settings → Default Apps** (`AppResolver` reads
-   `defaultAppPackages[domain]`; satellite domains are now listed there). `IntentRouter` resolves this
+   `defaultAppPackages[domain]`; satellite domains are listed there). `IntentRouter` resolves this
    into `resolvedApp` before the handler runs, so it's honored automatically.
 3. **First-party** — a candidate with `isFirstParty == true` (same signing key as Commander). Vox Notes
    beats a third-party alternative **silently** — signature-based, so it can't be spoofed by app name.
@@ -1723,39 +1789,41 @@ When several apps advertise the same domain (e.g. Vox Notes **and** a third-part
    aliases in one keystore file are unrelated key pairs and this check then returns `false` between
    apps in release builds, silently.
 4. **Single third-party** — exactly one candidate → route to it.
-5. **2+ third-party, no star** — route to the first discovered and flag `ambiguous` (logged). A spoken
-   "which app?" disambiguation that persists the choice as a star is a planned follow-up.
+5. **2+ third-party, no star** — route to the first discovered and flag `ambiguous`, which is
+   logged; nothing asks the user which app was meant.
 
 The **Integrations → Vox Apps** section lists discovered apps with their `domain • actions`, a
 **First-party / Third-party** badge, and the live ping status.
 
 ### Generic LLM hook (`ACTION_LLM_PROCESS` / `ACTION_LLM_RESULT`)
 
-The create/read command bus above only covers a satellite's own domain data. Several newer satellite
-features (Vox Notes' category/note-duplicate cleanup, Vox Vision's OCR-text cleanup) need something
-different: *ask Commander's LLM to process an arbitrary prompt*, without Commander needing to
-understand what the feature is. That's the generic LLM hook — a second, parallel bus, symmetric to the
-command bus but carrying opaque prompt/result payloads instead of structured notes data:
+The create/read command bus above only covers a satellite's own domain data. Several satellite
+features (Vox Notes' category/note-duplicate cleanup, the cleanup of a scan's OCR text in Notes,
+Expenses and Calendar) need something different: *ask Commander's LLM to process an arbitrary
+prompt*, without Commander needing to understand what the feature is. That's the generic LLM hook —
+a second, parallel bus, symmetric to the command bus but carrying opaque prompt/result payloads
+instead of structured notes data:
 
-- **Request** — a satellite broadcasts `VoxIpc.ACTION_LLM_PROCESS` with a `VoxLlmRequest{sourcePackage,
-  task, promptText, data}` JSON in `EXTRA_LLM_PAYLOAD`, guarded by the signature-level, shared
-  `com.voxapps.vox.permission.LLM_PROCESS` permission. `task` and `promptText` are entirely
-  owned by the caller — Commander never parses or validates them.
+- **Request** — a satellite broadcasts `VoxIpc.ACTION_LLM_PROCESS` with a
+  `VoxLlmRequest{sourcePackage, task, promptText, data, attachmentUri?}` JSON in
+  `EXTRA_LLM_PAYLOAD`, guarded by the signature-level, shared
+  `com.voxapps.vox.permission.LLM_PROCESS` permission. `task` and `promptText` are entirely owned by
+  the caller — Commander never parses or validates them.
 - **`LlmHookReceiver`** does only fast parse/validate work — the request payload is staged to a
-  cache file (WorkManager `Data` has a hard 10 KB cap that a large prompt exceeds), deleted only
-  on a terminal outcome so an OS-stopped worker's reschedule can re-read it — then hands off to a
-  one-time **`LlmHookWorker`** (`WorkManager`, not a plain `Service`) — on-device testing showed a plain
-  non-foreground `Service` started from a `BroadcastReceiver` can be silently blocked by OEM/Doze
-  background-execution restrictions when Commander has no visible UI, whereas `WorkManager`'s
-  `JobScheduler`-backed execution is exempted.
+  cache file (WorkManager `Data` has a hard 10 KB cap that a large prompt exceeds), deleted only on
+  a terminal outcome so an OS-stopped worker's reschedule can re-read it — then hands off to a
+  one-time **`LlmHookWorker`** (`WorkManager`, not a plain `Service`, which Android can refuse to
+  start while Commander has no visible UI). The job is expedited, so that an OEM's background
+  management is less likely to block it in that state; beyond the quota for expedited work it runs as
+  ordinary work.
 - **`LlmHookEngineSelector.run(promptText)`** routes the raw prompt to whichever engine is currently
   configured as the user's primary AI processor (`aiProcessor` setting — the same selection
   [`IntentDecisionMap`](#4-natural-language-understanding-nlu) uses for its L2 step), calling
   `AssistantEngine.rawPrompt()` directly with **no L1/L3 fallback cascade** (this hook always targets a
   single, currently-selected engine, not the triple-brain pipeline). A cloud engine choice is
-  refused when cloud intelligence consent is off. On an OpenAI failure it now
-  surfaces the actual HTTP-code-derived reason (`OpenAiInterpreter.lastErrorReason` — bad/revoked key,
-  rate limit, or a transient 5xx) instead of a hardcoded "check API key" for every failure.
+  refused when cloud intelligence consent is off. On an OpenAI failure the reply carries
+  `OpenAiInterpreter.lastErrorReason`: a missing key, a bad/revoked key, a rate limit, a transient
+  5xx, any other HTTP code by its number, a timeout or a network error.
 - **`LocalLlmInterpreter` serializes every call** (`processCommand`/`rawPrompt`) through a `Mutex` —
   the interactive `processCommand` under a 90s timeout, `rawPrompt` under a 300s budget that covers
   both the mutex wait *and* the run (a hook call queued behind a long voice command would otherwise
@@ -1789,25 +1857,24 @@ satellite ──VoxLlmRequest{sourcePackage,task,promptText}──▶ LlmHookRec
                                                                                       │
                                                                     LlmHookEngineSelector.run(promptText)
                                                                                       │
-satellite  ◀── VoxLlmResult{task,status,rawJson,input?} ── explicit intent, signature-checked ┘
+satellite  ◀───────── VoxLlmResult{task,status,rawJson} ── explicit intent, signature-checked ┘
 ```
 
 ### Durable delivery: the pending-request queue (`VoxLlmRequestQueue`)
 
-The generic LLM hook above is fire-and-forget: a plain `sendBroadcast` with no delivery confirmation.
-A real-world incident (a bank-notification capture in Vox Expenses sitting unprocessed for hours)
-traced to two compounding causes, both now fixed:
+The generic LLM hook above is fire-and-forget: a plain `sendBroadcast` with no delivery
+confirmation. A request can get lost in two ways, and the queue answers both:
 
-- **Android's stopped-app broadcast gate.** Since Android 3.1, an app the OS considers "stopped"
-  (force-stopped, or killed by an OEM background-management feature — this device family's
-  "AppFastHibernation" is one observed example) does not receive **any** broadcast, implicit or
-  explicit, permission-guarded or not — `setPackage()` targeting alone does not bypass this. Every
-  sender of `ACTION_LLM_PROCESS` (and Commander's own `ACTION_LLM_RESULT` reply) now adds
-  `Intent.FLAG_INCLUDE_STOPPED_PACKAGES`, which tells the OS to wake the target and deliver anyway.
-- **No retry on top of that.** Even with the flag, Commander might not be installed yet, or could be
-  killed again mid-processing. `VoxLlmRequestQueue` (`core/ipc/src/main/java/com/voxapps/ipc/`) adds
-  durability: `enqueueAndSend()` persists a `PendingLlmRequestEntity` row (Room) **before** attempting
-  delivery, so a dropped broadcast is recoverable instead of silently lost.
+- **Android's stopped-app broadcast gate.** An app the OS considers "stopped" (force-stopped, never
+  opened, or put into that state by an OEM's background management) receives a broadcast only if the
+  sender set `Intent.FLAG_INCLUDE_STOPPED_PACKAGES` — `setPackage()` targeting alone does not bypass
+  this. The queue sets the flag on every `ACTION_LLM_PROCESS`, which tells the OS to wake the target
+  and deliver anyway. Commander's own `ACTION_LLM_RESULT` reply goes out without it, so a satellite
+  that was force-stopped in the meantime misses the reply, and its request stays in the queue.
+- **No delivery confirmation.** Even with the flag, Commander might not be installed yet, or could
+  be killed mid-processing. `VoxLlmRequestQueue` (`core/ipc/src/main/java/com/voxapps/ipc/`) adds
+  durability: `enqueueAndSend()` persists a `PendingLlmRequestEntity` row (Room) **before**
+  attempting delivery, so a dropped broadcast is recoverable instead of silently lost.
 - **One pending row per request identity.** `enqueueAndSend()` dedupes on (source package, target
   package, base task): every capture path that can rediscover the same work — a listener reconnect,
   a manual force-check, a periodic sweep — funnels through here, and a re-enqueue of a task that
@@ -1828,26 +1895,26 @@ satellite: queue.enqueueAndSend(task, promptText, ...)
 satellite's LlmResultReceiver ◀── VoxLlmResult{task="...:<requestId>", status, rawJson} ──┘
    │
    ├─▶ VoxLlmRequestQueue.splitRequestId(result.task) → (originalTask, requestId)
-   ├─▶ queue.markFulfilled(requestId)   — DELETE the pending row (success OR error reply — either
-   │                                      is a definitive answer, not a delivery failure)
-   └─▶ existing per-task-type handling, keyed on originalTask exactly as before
+   ├─▶ queue.markFulfilled(requestId)   — DELETE the pending row (an error reply settles the request
+   │                                      too, but for Expenses' notification capture, which takes
+   │                                      it for an outage and leaves the row to the retry below)
+   └─▶ per-task-type handling, keyed on originalTask
 
 PendingLlmRequestRetryWorker (WorkManager, every 15 min — the platform's minimum periodic interval):
    for each row with lastAttemptAt older than 5 min and attemptCount < 50:
       increment attemptCount, re-dispatch with the same requestId
    (a row that exhausts 50 attempts — ~12.5h at this cadence — is left in place, not deleted, so
-   it stays inspectable rather than silently vanishing a second time)
+   it stays inspectable rather than silently vanishing)
 ```
 
-**The `requestId` tagging convention** is what makes this retrofit not require any change to
-Commander: `enqueueAndSend()` appends a fresh UUID as a new trailing `:`-delimited segment on `task`
-(the same encoding convention senders already used for other metadata, e.g. the notification-key/bank
-segments in Vox Expenses' `PaymentNotificationListenerService`). Since `VoxLlmResult.task` already
-round-trips its input verbatim — Commander never interprets `task`, only echoes it back — the
-requestId comes back for free. `VoxLlmRequestQueue.splitRequestId()` peels that trailing segment off
-(recognizing it by UUID shape; a task with no such segment is returned unchanged) before any existing
-task-type dispatch logic runs, so per-app `LlmResultReceiver`s only need one new line
-(`splitRequestId` + `markFulfilled`) at the top of their existing `when` block, not a rewrite.
+**The `requestId` tagging convention** is what keeps Commander out of all this: `enqueueAndSend()`
+appends a fresh UUID as the trailing `:`-delimited segment of `task` (the encoding that senders also
+use for other metadata, e.g. the notification-key/bank segments in Vox Expenses'
+`PaymentNotificationListenerService`). Since `VoxLlmResult.task` round-trips its input verbatim —
+Commander never interprets `task`, only echoes it back — the requestId comes back for free.
+`VoxLlmRequestQueue.splitRequestId()` peels that trailing segment off (recognizing it by UUID shape;
+a task with no such segment is returned unchanged), and a per-app `LlmResultReceiver` calls it
+first, ahead of its `when` over the task types.
 
 **Not gated on Commander being installed.** `enqueueAndSend()` durably inserts and attempts dispatch
 regardless of `VoxAppsDiscovery.isCommanderInstalled()` — a send to a genuinely uninstalled package is
@@ -1861,59 +1928,58 @@ interface live once in `:core:ipc`; Room generates the DAO implementation wherev
 cross-process shared table). Each app also registers `PendingLlmRequestScheduler.ensureScheduled(this)`
 in its `Application.onCreate()`, alongside its other `WorkManager` schedules.
 
-**Auto-accept is gated on identifiability** — on the notification-capture path, Expenses'
-`LlmResultReceiver` auto-accepts a parsed reply (`autoAcceptNotificationExpenses`) only when it names
-a title or a vendor (after `FieldCleaner` cleaning). A reply naming neither identifies nothing —
-filing it would create an anonymous record the user can only puzzle over — so it goes to the
-pending-review list instead, where approving it is a human call.
+**Auto-accept is gated on identifiability** — on the notification-capture path,
+`NotificationExpenseFlow.commit()` files an answered capture (`autoAcceptNotificationExpenses`) only
+when its record has a title or a vendor. A title that the answer leaves out becomes the name of the
+default category, so an answer that names neither is filed under that name, and the gate holds one
+back only where the app has no category at all. A record with neither identifies nothing — filing it
+would create an anonymous record the user can only puzzle over — so it goes to the pending-review
+list instead, where approving it is a human call.
 
 ### Collapsed satellite extraction flow (`VoxSatelliteSchema`)
 
 Voice commands to a satellite with a real structured schema (Expenses, Calendar) need **two** LLM
 calls: Commander's own classification call (produces the anatomy-based `NluIntent` — see
 [§4](#4-natural-language-understanding-nlu)), then a domain-specific *extraction* pass that resolves
-things the classification call can't (e.g. Expenses' distributive-vs-cumulative price disambiguation,
-which needs the satellite's own category list and reasoning rules loaded to resolve correctly). Notes
-is the exception — its schema is simple enough that the classification call's own output already
-satisfies it, so it never needs a second pass.
+things the classification call can't (e.g. Expenses' distributive-vs-cumulative price
+disambiguation, which needs the satellite's own category list and reasoning rules loaded to resolve
+correctly). The level chosen for a satellite's voice flow decides whether it takes the second pass.
+Expenses and Calendar ask a model by default. Notes does not, since the text that the classification
+call yields already is the note; it takes the pass where the user chose the level that asks.
 
-Earlier, this second call happened via a 3-broadcast round trip per command: Commander →
-satellite (`VOX_COMMAND`, carrying only `logicalSubject`, discarding the rest of the anatomy) →
-satellite → Commander (`ACTION_LLM_PROCESS`, a **freshly built** prompt, unrelated in structure to the
-first call's output) → Commander → satellite (`ACTION_LLM_RESULT`). Each hop is real IPC cost, worse
-when the satellite process isn't already running. This is now collapsed:
+With the satellite's contract in its cache, Commander runs both calls in its own process and builds
+the second from that contract:
 
 - **The satellite declares its own contract.** `VoxIpc.OP_GET_SCHEMA` (same request-response channel
   as `OP_PING`/`OP_EXPORT`/`OP_IMPORT`) returns a `VoxSatelliteSchema`: `needsExtractionPass` (required,
   never defaulted — a missing value is a malformed-contract error state, not silently treated as
   `false`), `promptTemplate` (the satellite's full, self-owned prompt text — reasoning rules + field
-  schema + current dynamic context all pre-interpolated, with exactly one `{{INPUT}}` placeholder),
+  list + current dynamic context all pre-interpolated, with exactly one `{{INPUT}}` placeholder),
   `fieldSchemaVersion` (see KSP-generated schema below), and `taskId` (the satellite's own
   `LlmTasks` constant, so Commander can stamp the right value on the eventual `VoxLlmResult` without
   knowing anything about the satellite's task-naming scheme).
-- **Fetched proactively, cached, never per-command.** Integrations → Vox Apps gets a **Refresh**
-  button per satellite (alongside the existing Test/ping button) that calls `VoxSatelliteRegistry
-  .refreshSchema()` — a Hub-style flash-retry (launch the satellite's own activity via
-  `FLAG_ACTIVITY_NEW_TASK` to clear Android's "stopped" state, then retry) if the satellite isn't
-  immediately reachable. The result is cached in `VoxSatelliteRegistry` (DataStore-backed, survives
-  process death) and used for **every** subsequent voice command — no TTL, no automatic
-  re-fetch, manual-refresh-only by design. The reason this is worth doing proactively rather than
-  per-command isn't raw IPC latency (usually fine) — it's that these satellites are background
-  companion apps normally launched *by* voice command rather than kept open, so the common case for a
-  cold command is the satellite process being dead; without a cache, every such command would pay the
-  flash-retry cost **on the voice-command hot path**.
-- **Warm-cache dispatch.** `SatelliteHandler.create()` reads the cached schema; if
-  `needsExtractionPass` is `false` (or no cache exists yet — first-run falls back to today's
-  unmodified `VOX_COMMAND`/`OP_CREATE` flow, self-served by the satellite exactly as before), nothing
-  changes. If `true`, Commander substitutes `NluIntent.toDecompositionText()` (the *full* anatomy —
-  action/subject/modifiers/context/target — not just `logicalSubject`, fixing the earlier
-  handoff-drops-most-of-the-decomposition problem) into `schema.promptTemplate`, runs the extraction
-  call itself via `LlmHookEngineSelector`, and delivers the result via the **same**
-  `ACTION_LLM_RESULT`/`VoxLlmResult` wire shape the generic LLM hook already used — so a satellite's
-  existing `LlmResultReceiver` needs zero changes to consume it. Net effect on a warm-cache command:
-  zero live IPC for the extraction step itself, one fire-and-forget delivery broadcast at the end
-  (which doesn't need flash-retry — it's the same kind of explicit broadcast that already worked
-  without it, flash-retry is only for the Refresh button's synchronous fetch).
+- **Fetched proactively, cached, never per-command.** Integrations → Vox Apps has a **Refresh**
+  button (beside the Test/ping button) for each app that advertises `get_schema`. It calls
+  `VoxSatelliteRegistry.refreshSchema()` — a Hub-style flash-retry (launch the satellite's own
+  activity via `FLAG_ACTIVITY_NEW_TASK` to clear Android's "stopped" state, then retry) if the
+  satellite isn't immediately reachable. The result is cached in `VoxSatelliteRegistry`
+  (DataStore-backed, survives process death) and used for **every** subsequent voice command — no
+  TTL, no automatic re-fetch, manual-refresh-only by design. The reason this is worth doing
+  proactively rather than per-command isn't raw IPC latency (usually fine) — it's that these
+  satellites are background companion apps normally launched *by* voice command rather than kept
+  open, so the common case for a cold command is the satellite process being dead; without a cache,
+  every such command would pay the flash-retry cost **on the voice-command hot path**.
+- **Warm-cache dispatch.** `SatelliteHandler.create()` reads the cached schema. If
+  `needsExtractionPass` is `false`, or no schema is cached yet, it sends the
+  `VOX_COMMAND`/`OP_CREATE`, and the satellite's own flow takes it from there. If `true`, Commander
+  substitutes `NluIntent.toDecompositionText()` (the *full* anatomy —
+  action/subject/modifiers/context/target — not just `logicalSubject`) into `schema.promptTemplate`,
+  runs the extraction call itself via `LlmHookEngineSelector`, and delivers the result via the
+  **same** `ACTION_LLM_RESULT`/`VoxLlmResult` wire shape as the generic LLM hook — so a satellite's
+  `LlmResultReceiver` consumes both alike. A warm-cache command costs zero live IPC for the
+  extraction step itself and one fire-and-forget delivery broadcast at the end (no flash-retry
+  there: that is only for the Refresh button's synchronous fetch). No queue row stands behind that
+  broadcast, so a satellite that was force-stopped misses the result and nothing sends it again.
 - **The reply carries the question back.** On this path — and only on this path — Commander is the
   only side that saw what the model was asked about: the satellite handed over a template and
   Commander filled it. `VoxLlmResult.input` is that text, echoed on success and on error alike (a
@@ -1926,39 +1992,44 @@ when the satellite process isn't already running. This is now collapsed:
   (`VoxLlmRequestQueue.originalInput`, read before `markFulfilled` deletes the row) — echoing would
   be sending a satellite its own words back, and on a scan those words are a whole page crossing a
   broadcast. Absence therefore means the same thing on both paths: "I did not compose this."
-- **Satellite-initiated cache correction.** The one exception to manual-only refresh: if a satellite's
-  own dynamic context changes as a side effect of normal use (e.g. Expenses auto-creating a category
-  from a voice command, or a user editing categories in Expenses' own UI), the cached prompt template
-  is now wrong. Rather than Commander guessing at the new state, the satellite pushes a corrected
-  `VoxSatelliteSchema` via `VoxIpc.ACTION_SCHEMA_CHANGED` (fire-and-forget, the one
-  satellite-initiated broadcast in this whole contract — everywhere else Commander initiates) the
-  instant the mutation commits; `SchemaChangedReceiver` auto-applies it to the cache immediately. A
-  precise, verified-event push, not a poll or timer.
-- **KSP-generated field schema.** `ExpenseParsePromptBuilder`/`CalendarEventParsePromptBuilder`'s
-  field-listing prose is generated rather than hand-typed, so it cannot drift out of sync with the
-  actual parser (`ExpenseParseResultParser.Parsed`, etc). A `@VoxExtractionSchema(version)` annotation
+- **Satellite-initiated cache correction.** The one exception to manual-only refresh: the cached
+  schema goes wrong when something it was built from changes (e.g. Expenses auto-creating a category
+  from a voice command, a user editing categories in Expenses' own UI, or choosing another level for
+  the voice flow). Rather than Commander guessing at the new state, the satellite pushes a corrected
+  `VoxSatelliteSchema` via `VoxIpc.ACTION_SCHEMA_CHANGED` (fire-and-forget, the one broadcast of the
+  schema contract that the satellite starts) the instant the mutation commits;
+  `SchemaChangedReceiver` auto-applies it to the cache immediately. A precise, verified-event push,
+  not a poll or timer. It watches the names of the categories or calendars and the voice level
+  alone. A change of the language, of Expenses' default currency or of the titles of Calendar's to-do
+  lists, all of them part of a template, reaches the cache with the next push or Refresh. Calendar's
+  template also holds the day on which it was composed, and until then "tomorrow" counts from that
+  day.
+- **KSP-generated field schema.** A `@VoxExtractionSchema(version)` annotation
   (`:core:schema-annotations`) plus a KSP `SymbolProcessor` (`:core:schema-processor`) generates a
   `Generated<ClassName>Schema` object — `VERSION`/`FIELD_SCHEMA_JSON` — from the annotated class's
-  *primary constructor parameters only* (deliberately not `getAllProperties()`, which would also pick
-  up computed fields like `Parsed.itemsSumMismatch`), recursing into nested data classes and `List<T>`
-  element types. `fieldSchemaVersion` mirrors `models.json`'s `schema_version` bump convention —
-  informational only, shown in Integrations for debugging, never drives invalidation. Applied
-  uniformly to all three satellites' output shapes (`ExpenseParseResultParser.Parsed`,
-  `CalendarEventParseResultParser.Parsed`, and Notes' `Note` — the last one exists purely for
-  uniformity, since `needsExtractionPass = false` means it's never actually used on the wire).
+  *primary constructor parameters only* (deliberately not `getAllProperties()`, which would also
+  pick up computed fields like `Parsed.itemsSumMismatch`), recursing into nested data classes and
+  `List<T>` element types. `VERSION` is what the code reads: Expenses and Calendar send it as
+  `fieldSchemaVersion`, which mirrors `models.json`'s `schema_version` bump convention —
+  informational only, shown in Integrations for debugging, never drives invalidation. No code reads
+  `FIELD_SCHEMA_JSON`. The field list in the prompts of
+  `ExpenseParsePromptBuilder`/`CalendarEventParsePromptBuilder` is written by hand, so a new
+  field of a parser (`ExpenseParseResultParser.Parsed`, etc) has to be added there too. The annotation
+  stands on `ExpenseParseResultParser.Parsed`, `CalendarEventParseResultParser.Parsed` and Notes'
+  `Note`; nothing uses the object generated for `Note`.
 
 ```
 Warm cache:
 Commander (call #1: classification, in-process)
    │ needsExtractionPass? (from cached VoxSatelliteSchema)
-   ├─ false (Notes) ──────────────────────────────────▶ VOX_COMMAND/OP_CREATE (unchanged)
-   └─ true (Expenses/Calendar)
+   ├─ false (Notes by default) ───────────────────────▶ VOX_COMMAND/OP_CREATE
+   └─ true (Expenses/Calendar by default)
         │ schema.buildPrompt(intent.toDecompositionText())
         ▼
       Commander (call #2: extraction, in-process, via LlmHookEngineSelector)
         │
         ▼
-      ACTION_LLM_RESULT{task,status,rawJson} ──▶ satellite's existing LlmResultReceiver
+      ACTION_LLM_RESULT{task,status,rawJson,input} ──▶ satellite's LlmResultReceiver
 
 Refresh (Integrations button, not per-command):
 Commander ──OP_GET_SCHEMA (request-response, flash-retry if unreachable)──▶ satellite
@@ -1971,74 +2042,79 @@ satellite ──ACTION_SCHEMA_CHANGED{VoxSatelliteSchema}──▶ SchemaChanged
 
 ### Multimodal photo attachment (receipt/document scans)
 
-Independent of the voice-command flow above: Expenses' and Notes' *scan* flows (Vision OCR → generic
-LLM hook cleanup) can now attach the actual photo alongside the OCR text when the configured engine
-supports images — additive, not a replacement. Skipping OCR entirely in favor of the photo was
-considered and rejected: multimodal image-reading beating OCR+text on dense receipt/document text is
-an unvalidated assumption, and a raw photo is strictly more data leaving the device (and more cloud
-vision tokens — OpenAI prices images by pixel-dimension tiling, not JPEG quality or color depth)
-than OCR-extracted text. So OCR always runs; the photo, when enabled, is one more input on the same
-single LLM call — never a second call.
+Independent of the voice-command flow above: the *scan* flows of Expenses, Notes and Calendar
+(Vision OCR → generic LLM hook cleanup) can attach the actual photo alongside the OCR text when the
+configured engine supports images. The photo is an addition and does not take the place of the OCR:
+a raw photo is strictly more data leaving the device (and more cloud vision tokens — OpenAI prices
+images by pixel-dimension tiling, not JPEG quality or color depth) than OCR-extracted text. So OCR
+always runs; the photo, when enabled, is one more input on the same single LLM call — never a second
+call.
 
 - **Capability declaration.** `RemoteModelRegistry.isMultimodal(processor)` answers from the
-  engine's declared capabilities — OpenAI is the one processor declaring `multimodal` today,
-  and `hasCapability(engineKey, "multimodal")` covers JSON-defined local engines (none declare it
-  yet). A new
-  generic `VoxIpc.ACTION_CAPABILITY_QUERY` (ordered broadcast, `CapabilityQueryReceiver` on
-  Commander's side, `VoxCapabilityClient.isMultimodal()` client-side) exposes this to any first-party
-  app — deliberately separate from `VoxSatelliteSchema`/`OP_GET_SCHEMA`, since this is global Commander
+  engine's declared capabilities — OpenAI is the one processor declaring `multimodal`, and
+  `hasCapability(engineKey, "multimodal")` covers JSON-defined local engines (none declare it).
+  `VoxIpc.ACTION_CAPABILITY_QUERY` (ordered broadcast, `CapabilityQueryReceiver` on Commander's
+  side, `VoxCapabilityClient.isMultimodal()` client-side) exposes this to any first-party app —
+  deliberately separate from `VoxSatelliteSchema`/`OP_GET_SCHEMA`, since this is global Commander
   engine state, not per-satellite data.
-- **Local-vs-remote declaration.** The same query also reports `RemoteModelRegistry.isLocalEngine(processor)`
-  — answered from the engine's **declared schema `runtime`** (`local_file`/`android_local`/
-  `device_builtin` → local; `cloud` → not; an unknown key reports false, because "I don't know what
-  this engine is" must not read to the caller as "safe, it stays on the device"). The hardcoded cloud
-  set (`Strings.AiProcessors.CLOUD_PROCESSORS`) survives only as `runtimeOf`'s inference fallback for
-  schemas written before the `runtime` field existed — alongside `multimodal` in one round-trip
+- **Local-vs-remote declaration.** The same query also reports
+  `RemoteModelRegistry.isLocalEngine(processor)` — answered from the engine's **declared schema
+  `runtime`** (`local_file`/`android_local`/`device_builtin` → local; `cloud` → not; an unknown key
+  reports false, because "I don't know what this engine is" must not read to the caller as "safe, it
+  stays on the device"). The hardcoded cloud set (`Strings.AiProcessors.CLOUD_PROCESSORS`) is only
+  `runtimeOf`'s inference fallback for a schema without the `runtime` field. Both answers, and
+  `long_prompt` (whether the engine takes a task prompt whole), come in one round-trip
   (`VoxCapabilityClient.EngineCapabilities`). Callers use it to tune a prompt to the active engine's
-  capability tier rather than assuming one: `VoxCapabilityClient.isLocalEngine()` fails safe to `true`
-  on an inconclusive probe (the opposite direction from `isMultimodal()`'s fail-safe-`false`), since
-  picking the more defensive, small-model-tuned prompt is the safer default when the probe can't tell.
-  `NotificationExpenseParsePromptBuilder` (vox-expenses) is the worked example: its few-shot examples
-  and anti-copy clause — added to work around a small local model's demonstrated tendency to leak
-  literal example content into real output — are only included for a local engine; a cloud model
-  doesn't share that failure mode and gets a shorter, example-free prompt instead of a padded-out copy
-  of the local one.
-- **Resolution, not quality, is what controls token cost.** Vision's Settings gets two new
-  preferences: **"Send photo to AI"** (off by default — real token cost on top of free local OCR) and
-  **"Photo detail for AI"** (Low/Medium/High → 768/1024/1536px long edge). Only resolution changes
-  LLM token cost for an attached image; JPEG compression quality and color depth don't factor into
-  OpenAI's tiling-based image tokenization, so neither is exposed as a
-  cost-relevant setting. When "Send photo to AI" is on, capture produces a **second**, separately
-  downscaled JPEG (`downscaleToLongEdge`) alongside the existing full-resolution one, and both are
-  handed back via a new `VoxOcrResult.aiImageUri` field (kept distinct from `imageUri`, which stays
-  full-resolution for the receipt/record display a human might view later).
-- **Per-satellite opt-in.** Expenses gets two independent toggles — "Attach photo on scan" and
-  "Attach photo on retry" (retry re-sends already-staged OCR text after a failed parse without
-  re-scanning; a separate toggle since it's a distinct, less frequent code path) — both off by
-  default. Notes gets one ("Attach photo on scan"; it has no stub/retry mechanism at all, confirmed by
-  tracing its code, not assumed). `VoxLlmRequest` gained an `attachmentUri` field the satellite fills
-  in only after its own toggle is on *and* Vision actually provided a downscaled copy; `LlmHookWorker`
-  forwards it to `LlmHookEngineSelector.run(promptText, imageUri)`, which threads it to whichever
+  capability tier rather than assuming one: `VoxCapabilityClient.isLocalEngine()` fails safe to
+  `true` on an inconclusive probe (the opposite direction from `isMultimodal()`'s
+  fail-safe-`false`), since picking the more defensive, small-model-tuned prompt is the safer
+  default when the probe can't tell. `NotificationExpenseParsePromptBuilder` (vox-expenses) is the
+  worked example: a small local model needs few-shot examples and can leak their literal content
+  into real output, so the examples and the clause against copying them are only included for a
+  local engine; a cloud model doesn't share that failure mode and gets a shorter, example-free
+  prompt instead of a padded-out copy of the local one.
+- **Resolution, not quality, is what controls token cost.** Vision's Settings has two preferences:
+  **"Send photo to AI"** (off by default — real token cost on top of free local OCR) and **"Photo
+  detail for AI"** (Low/Medium/High → 768/1024/1536px long edge). Only resolution changes LLM token
+  cost for an attached image; JPEG compression quality and color depth don't factor into OpenAI's
+  tiling-based image tokenization, so neither is exposed as a cost-relevant setting. When "Send
+  photo to AI" is on, a single capture produces a **second**, separately downscaled JPEG
+  (`downscaleToLongEdge`) alongside the full-resolution one, and both are handed back: the small one
+  as `VoxOcrResult.aiImageUri`, kept distinct from `imageUris`, which stay full-resolution for the
+  receipt/record display a human might view later. A batch or a stitch reply carries no
+  `aiImageUri`.
+- **Per-satellite opt-in.** Expenses has two independent toggles — "Process photo with AI on scan"
+  and "Process photo with AI on retry" (the requests about an expense that is already stored: the
+  retry of a failed scan and the readings of its attachments; a separate toggle since it's a
+  distinct, less frequent code path) — both off by default. Notes and Calendar have one each, for
+  the scan: neither has a retry that would read a failed scan again. The satellite fills in
+  `VoxLlmRequest.attachmentUri` only when its own toggle is on *and* the configured engine is
+  multimodal. Notes and Calendar send Vision's downscaled copy, so they need "Send photo to AI" on
+  as well; Expenses sends its own stored photo, the first one of several pages, whatever Vision's
+  setting says. The retry of a stub that has a receipt image and no attachment sends the text alone:
+  it looks for a downscaled `_ai.jpg` beside the image, and no code writes one. `LlmHookWorker`
+  forwards the URI to `LlmHookEngineSelector.run(promptText, imageUri)`, which threads it to whichever
   engine is selected — `OpenAiInterpreter` attaches it (base64 data URI in the chat-completions
   format), every other engine implementation ignores the parameter.
-- **Cross-app URI grants require a local copy, not a re-grant.** A plain read grant on someone else's
-  FileProvider URI (e.g. what Vision grants Notes/Expenses for `aiImageUri`) can't be re-granted
+- **Cross-app URI grants require a local copy, not a re-grant.** A plain read grant on someone
+  else's FileProvider URI (e.g. what Vision grants Notes for `aiImageUri`) can't be re-granted
   onward to a third app (Commander) — only the URI's actual owner can grant it to an arbitrary
-  package. So Expenses/Notes always copy the granted image into their own storage (Expenses:
-  `filesDir/receipts/<name>_ai.jpg`, persisted so a later retry can reuse it without re-invoking
-  Vision; Notes: a short-lived `cacheDir/ai_scans/` copy, since it has no retry mechanism to serve)
-  before re-sharing it via their own FileProvider. Notes never had a FileProvider before this feature
-  and needed one added from scratch.
+  package. So a satellite copies the granted image into its own storage and re-shares that copy via
+  its own FileProvider, which each of the three declares for this: Expenses the photo that it keeps
+  as an attachment of the record (`filesDir/attachments/`) or, for a new reading of a receipt image,
+  that image (`filesDir/receipts/`), Notes and Calendar a copy in `cacheDir/ai_scans/` that belongs
+  to no record.
 
 ### Vox Vision (OCR satellite)
 
-`vox-vision` (`com.voxapps.vision`) is the second satellite in this repo — unlike Vox Notes, it never
-receives voice commands (its `VisionCommandReceiver` only answers the discovery `ping`); it's purely a
-**note producer**. Two ways it's invoked:
+`vox-vision` (`com.voxapps.vision`) is the second satellite in this repo — unlike Vox Notes, it
+never receives voice commands (its `VisionCommandReceiver` only answers the discovery `ping`); it's
+purely a **producer** of scans for the other satellites. It opens from its own launcher icons or on
+another app's request:
 
 - **Direct explicit-intent launch, not a broadcast** — a satellite wanting a scan (e.g. Vox Notes) calls
   `context.startActivity(Intent().setClassName(VoxIpc.VISION_PACKAGE, VoxIpc.VISION_ACTIVITY_CLASS))`
-  with a `VoxOcrRequest{sourcePackage, task, hint}` JSON in `EXTRA_OCR_PAYLOAD`. This is deliberate:
+  with a `VoxOcrRequest{sourcePackage, task, hint, …}` JSON in `EXTRA_OCR_PAYLOAD`. This is deliberate:
   camera capture needs a live foreground window, and Android's background-activity-launch (BAL)
   restriction is evaluated against the **calling** app's foreground state, not the callee's — so a
   foreground-to-foreground `startActivity` (button tap → `VisionActivity`) hits no restriction at all.
@@ -2052,12 +2128,12 @@ receives voice commands (its `VisionCommandReceiver` only answers the discovery 
   comes from `DocumentCropper`'s priority chain — (1) the DocQuad ML corner detector
   (`vendor/docquad-sdk`, a port of MakeACopy's DocQuadNet-256), (2) the strict classical quad
   detector, (3) the looser blob heuristic — with OpenCV doing the warp/crop. Results are delivered
-  to the requesting/selected app as `ACTION_OCR_RESULT`/`VoxOcrResult` by `OcrResultSender`;
-  same-signature targets (Notes/Expenses/Calendar) are discovered by `ScanTargetDiscovery` via
-  `queryBroadcastReceivers(ACTION_OCR_RESULT)` + `META_OCR_TASK` — Vision itself runs no LLM hook
-  and does no forwarding-side cleanup. When launched as a pending-request target (`hint`/`task`
-  present), an auto-triggered capture skips straight to submission with no manual tap — a manual
-  capture always still requires one, since there's no guarantee every field is already correct.
+  to the requesting/selected app as `ACTION_OCR_RESULT`/`VoxOcrResult` by `OcrResultSender`, which
+  refuses an app of another signer; targets (Notes/Expenses/Calendar) are discovered by
+  `ScanTargetDiscovery` via `queryBroadcastReceivers(ACTION_OCR_RESULT)` + `META_OCR_TASK` — Vision
+  itself runs no LLM hook and does no forwarding-side cleanup. A single shot goes out as the reply
+  at once, whether auto-capture or the button took it; a batch or a stitch session replies once,
+  when the user taps Done.
 - **Zone-based OCR models download at runtime**: `OcrModelRegistry` (`assets/ocr_models.json` — one
   universal detection model, per-zone recognition models and char-dict configs, each
   `{url, sha256}`) plus `VisionModelDownloader`; adding a zone is a JSON edit.
@@ -2079,7 +2155,8 @@ receives voice commands (its `VisionCommandReceiver` only answers the discovery 
   process). LiveView runs **stable-frame reads**: the document-bounds detector is the stability
   gate; once the framing holds, the upright color analysis frame goes through
   `OcrEngine.read(bitmap)` — the geometry-preserving sibling of `recognize()`, returning
-  `RowClusterer`'s printed rows with their boxes — on the analysis thread under `nativeCvLock`.
+  `RowClusterer`'s printed rows with their boxes — under `nativeCvLock`, while the analysis thread
+  waits.
   Rows are classified by `:core:textmatch`'s `LineEntities` (custom regex categories first, then
   checksum-gated account, email, URL, phone by evidence rungs, labeled street address; per-kind
   opt-in fuzzy tiers; generic otherwise), a generic line under an address folds in via
@@ -2091,18 +2168,20 @@ receives voice commands (its `VisionCommandReceiver` only answers the discovery 
   fired by `:core:design`'s `EntityActions` — `dial`/`composeEmail`/`openUrl`/`openMaps`/
   `searchWeb` plus the `*ToApp` family that tries an app's most specific carrier before falling
   back to shared text. Between reads the chips ride the document rectangle's affine map (pan
-  translates, zoom scales); a finished reading is cleared only on sustained evidence — a miss-grace
-  of detection-less ticks or a streak of foreign rectangles — at a user-chosen rescan eagerness.
+  translates, zoom scales); a finished reading is cleared on sustained evidence — a miss-grace of
+  detection-less ticks or a streak of foreign rectangles, and for a reading made without a rectangle
+  one that appears, or plain age — at a user-chosen rescan eagerness.
   Three result styles (live chips / recognized text painted into filled boxes / a frozen frame with
   the fields as a table, specific kinds first), detector pace, per-kind exact-fuzzy strictness,
   float apps and custom categories are all settings; LiveView state lives in
   `VisionSettingsRepository` keys prefixed `liveview_`.
 - **Multimodal photo attachment** (Settings → "Send photo to AI" + "Photo detail for AI") — off by
-  default. When on, capture also produces a downscaled JPEG (`downscaleToLongEdge`, 768/1024/1536px
-  by detail level) alongside the existing full-resolution one, handed back to the caller as
-  `VoxOcrResult.aiImageUri` in addition to the existing `imageUri` — see [Multimodal photo attachment]
-  (#multimodal-photo-attachment-receiptdocument-scans) above for the full flow and why resolution
-  (not JPEG quality) is the only setting that actually affects LLM token cost.
+  default. When on, a single capture also produces a downscaled JPEG (`downscaleToLongEdge`,
+  768/1024/1536px by detail level) alongside the full-resolution one, handed back to the caller as
+  `VoxOcrResult.aiImageUri` in addition to `imageUris` — see
+  [Multimodal photo attachment](#multimodal-photo-attachment-receiptdocument-scans) above for the
+  full flow and why resolution (not JPEG quality) is the only setting that actually affects LLM
+  token cost.
 
 ### Vox Calendar (day-linking extension)
 
@@ -2110,47 +2189,64 @@ receives voice commands (its `VisionCommandReceiver` only answers the discovery 
 satellite (domain `calendar`) and the one that stretches the command bus beyond create/read: its
 day-summary sheet needs to show *another* app's data inline, not just its own.
 
-- **Outbound (Calendar → Notes/Expenses)** — tapping a day sends a plain **explicit intent** (not a
-  broadcast) carrying `VoxIpc.EXTRA_SELECTED_DATE`, mirroring how Vision launches its scan request; the
-  target Activity reads the extra in `onCreate` and calls its own already-existing date-filter setter.
-  No new IPC surface — this direction reuses each app's existing UI-filtering code.
-- **Inbound (Calendar reads Notes/Expenses for a day)** — this is what the additive `VoxCommand.dateFrom`/
-  `dateTo` fields exist for: when both are present, `NotesReadResponder`/`ExpensesReadResponder` filter
-  their snapshot to that window (reusing the same `NoteFilter`/`ExpenseFilter` the UI already uses) and
-  return a compact `{"count": N, "items": [{"title","timeMillis"}]}` JSON in `VoxResult.text` instead of
-  the normal human-readable TTS string. Absent dates, `OP_READ` behaves exactly as it did before this
-  feature — the change is purely additive.
+- **Outbound (Calendar → Notes/Expenses)** — tapping a note or an expense in the day summary sends a
+  plain **explicit intent** (not a broadcast) carrying its id (`VoxIpc.EXTRA_EDIT_NOTE_ID` or
+  `VoxIpc.EXTRA_EXPENSE_ID`), mirroring how a satellite launches Vision for a scan; the target
+  Activity opens its editor on that record. Both Activities also take `VoxIpc.EXTRA_SELECTED_DATE`
+  and set their date filter to that day, but nothing calls the functions that send it
+  (`DayLinkIntentSender.openNotesOnDay()`/`openExpensesOnDay()`). This direction needs no IPC surface
+  of its own — it reuses each app's UI code.
+- **Inbound (Calendar reads Notes/Expenses for a day)** — this is what the
+  `VoxCommand.dateFrom`/`dateTo` fields exist for: when both are present,
+  `NotesReadResponder`/`ExpensesReadResponder` read the records of that window
+  (`notesForDateRange`/`expensesForDateRange`) and return a compact
+  `{"count": N, "items": [{"title","timeMillis","id","colorArgb"}]}` JSON in `VoxResult.text`
+  instead of the normal human-readable TTS string. Unless both are set, `OP_READ` answers with that
+  string.
 - **ICS import/export** is a separate, non-IPC feature living entirely inside `vox-calendar` (Settings →
   ICS import/export), via the `net.sf.biweekly:biweekly` library — spec-correct `VEVENT`/`VTODO`/
   `RRULE` handling without hand-rolling RFC 5545. It shares no code with the Hub JSON export/import path
   below; the two are deliberately independent formats for independent purposes (interop vs. backup).
-- Voice-created events/tasks ("dentist in a week") go through the same 4-file LLM-prompt pattern Vox
-  Expenses established (prompt builder → request sender → result parser → `LlmResultReceiver`), with
-  layer-name resolution via exact match → `:core:textmatch` fuzzy match → configurable default layer.
+- Voice-created events/tasks ("dentist in a week") go through the same steps as a spoken expense
+  (`CalendarVoiceFlow` with its prompt builder → request sender → result parser →
+  `LlmResultReceiver`), with layer-name resolution via exact match → `:core:textmatch` fuzzy match →
+  configurable default layer.
 
 ### Vox Hub (backup/restore client, not a satellite)
 
-`vox-hub` (`com.voxapps.hub`) is the odd one out: it never implements a `VoxCommandReceiver` and
-registers no NLU domain, so it never appears in Commander's taxonomy or Integrations screen. It's purely
-a **consumer** of the `export`/`import` actions every other satellite already exposes:
+`vox-hub` (`com.voxapps.hub`) is the odd one out: it advertises no domain and no action, so it adds
+nothing to Commander's taxonomy. Its `HubCommandReceiver` answers `OP_LIST_SYNC_PEERS` and
+`OP_ENQUEUE_PUSH`, which a satellite's "sync with device" action sends (see
+[Peer-to-peer device sync](#peer-to-peer-device-sync-op_sync_export--op_sync_merge)), and leaves a
+`ping` unanswered, so Commander's Integrations screen lists it as not responding. For the rest it's
+a **consumer** of the `export`/`import` actions that Commander, Notes, Expenses and Calendar expose:
 
 - **`VoxAppsDiscovery.discover()`** (the same discovery call Commander itself uses) finds every
   installed app advertising `export` and/or `import` — Hub has zero hardcoded app list, so a new
   satellite shows up automatically the moment its manifest meta-data declares those actions.
-- **`VoxDataTransferClient.requestExport(context, pkg, scope, includeSecrets, includePhotos)`/
-  `requestImport(context, pkg, json)`** send the same `OP_EXPORT`/`OP_IMPORT` ordered broadcasts a
-  satellite's own `VoxCommandReceiver` already answers — Hub adds no new wire protocol, just a
-  client-side helper. `ExportImportUtil.summarize()` is the one spot with a small hardcoded per-app
-  JSON-key list (for the cosmetic "3 notes, 2 categories"-style import preview) — every other Hub code
-  path is fully generic.
-- Because Hub holds no Room database, its own settings (theme preference, backup schedule, per-app
-  backup config below) are the only thing it persists locally.
+- **`VoxDataTransferClient.requestExport(context, pkg, scope, includeSecrets, includePhotos)`** and
+  **`requestImport(context, pkg, json, importMode)`** send the same `OP_EXPORT`/`OP_IMPORT` ordered
+  broadcasts a satellite's own `VoxCommandReceiver` already answers — Hub adds no new wire protocol,
+  just a client-side helper. What Hub knows of an app's own format is little:
+  `ExportImportUtil.summarize()` has a hardcoded list of JSON keys (for the cosmetic "3 notes, 2
+  categories"-style import preview), the backup code has the name of Expenses' receipts zip, and
+  `SyncScopeScreen` reads the container names out of an export.
+- Hub holds no Room database. Its own settings (theme preference, backup schedule, per-app backup
+  config below) live in DataStore; the paired phones and desktops, whose keys are secrets, live in
+  EncryptedSharedPreferences (`SyncPeerStore`, `PairedDeviceStore`).
 - **Import modes.** A restore carries a `VoxCommand.importMode`, resolved by
   `VoxSnapshotReplaceImporter`'s `VoxImportMode`: `FULL_OVERRIDE` deletes every pre-existing item,
   `MERGE` deletes only pre-existing items with `createdAt <= exportedAt` (the default; null on the
-  wire resolves to it), `ADDITIVE` deletes nothing. Every restore surface — Hub's and each app's
-  own — states the selected mode's consequences right where the mode is chosen, and dateless to-do
-  items ride the entries snapshot like every other row.
+  wire resolves to it), `ADDITIVE` deletes nothing. Commander's FastMap rules have no creation time,
+  so a file with Commander's list of rules replaces all of them under `MERGE` too, those made after
+  the export included, and where that list is empty no rule is left. In every mode a note, an
+  expense or a calendar entry whose `uid` the file holds is updated in place and not deleted. Every
+  restore surface — Hub's and each app's own — describes the selected mode right where it is chosen,
+  with three exceptions: the text for `MERGE`, that whatever was created after the export is kept,
+  does not hold for the FastMap rules; the text for `ADDITIVE`, that a second restore duplicates the
+  records, does not hold for those matched by `uid`; and an app that Hub has to open before it can
+  import gets the mode of Hub's settings screen, not the one picked in the import dialog. Calendar
+  reconciles its events and its to-do items, dateless ones included, each among themselves.
 
 **Per-app backup configuration (`AppBackupConfig`)** — the main Export screen and `BackupWorker`
 (the scheduled path) obey one persisted, per-package
@@ -2162,31 +2258,31 @@ installed) falls back to `AppBackupConfig.DEFAULT` via the `configFor(packageNam
 (scope BOTH, secrets off, photos off, every app
 included).
 
-This single config now drives **both** the manual Export button and `BackupWorker` identically, via
-one shared `requestExportFor(context, app, config): VoxResult?`
+This single config drives **both** the manual Export button and `BackupWorker` identically, via one
+shared `requestExportFor(context, app, config): VoxResult?`
 (`vox-hub/.../domain/backup/BackupExportRequest.kt`): `includeSettings`+`includeData` both true →
-`EXPORT_SCOPE_BOTH`, only one → that scope, neither → the app is skipped entirely (not called at all).
-`includeApiKeys` maps to `includeSecrets` (only meaningful with Settings on — secrets live inside the
-settings blob); `includeAttachments` maps to `includePhotos` (only meaningful with Data on) and also
-scales the request timeout from 10s to 30s, since bundling attachment files is heavier than a plain
-JSON export. The Hub main screen shows one card per discovered app with the four toggles (Data/
-Attachments only shown for apps whose manifest advertises the `create` action, i.e. Commander is
-Settings+API keys only) plus an **All** toggle that sets every toggle for every exportable app at once;
-the Export button and the Scheduled Backups frequency/retention controls are both disabled when nothing
-is selected. `HubSettingsScreen`'s Scheduled Backups section has no data-selection controls of its
-own — it points back at the main screen's config ("This selection is also what scheduled backups
-use").
+`EXPORT_SCOPE_BOTH`, only one → that scope, neither → the app is skipped entirely (not called at
+all). `includeApiKeys` maps to `includeSecrets` (for a satellite only meaningful with Settings on —
+secrets live inside the settings blob); `includeAttachments` maps to `includePhotos` (only
+meaningful with Data on) and also scales the request timeout from 10s to 30s, since bundling
+attachment files is heavier than a plain JSON export. Commander does not read the scope: its export
+holds its settings with either of the two on. The Hub main screen shows one card per discovered app
+with the four toggles (Data/Attachments only shown for apps whose manifest advertises the `create`
+action, i.e. Commander is Settings+API keys only) plus an **All** toggle that sets every toggle for
+every exportable app at once; the Export button and the Scheduled Backups frequency/retention
+controls are both disabled when nothing is selected. `HubSettingsScreen`'s Scheduled Backups section
+has no data-selection controls of its own — it points back at the main screen's config ("This
+selection is also what scheduled backups use").
 
 **Multi-domain attachment zip bundling** — `BackupZipWriter.write()` takes
 `attachmentZipEntries: Map<String, String>` (zip-entry name → content URI) end to end, built by the
-shared `zipEntriesFor(domain, result): Map<String, String>`
-(`BackupExportRequest.kt`), so every domain's attachment URI is carried rather than only Expenses'.
-The Expenses receipts zip keeps the exact entry name
+shared `zipEntriesFor(domain, result): Map<String, String>` (`BackupExportRequest.kt`), so the
+attachment URIs of every domain are carried. The Expenses receipts zip keeps the exact entry name
 `"expenses-receipts.zip"` (from `VoxResult.attachmentUri`) so already-created backup files stay
-restorable; every other domain's `:core:attachments` bundle is named `"$domain-attachments.zip"` (from
-`attachmentUri` for domains with no legacy zip, or from the new **`VoxResult.secondaryAttachmentUri`**
-field for Expenses specifically, since its primary `attachmentUri` field is already spoken for by
-receipts). `BackupZipWriter` writes one entry per map entry, best-effort (a failed
+restorable; each `:core:attachments` bundle is named `"$domain-attachments.zip"`
+(from `attachmentUri` for the other domains, or from **`VoxResult.secondaryAttachmentUri`** for
+Expenses specifically, since its primary `attachmentUri` field is already spoken for by receipts).
+`BackupZipWriter` writes one entry per map entry, best-effort (a failed
 `contentResolver.openInputStream()` for one entry logs a warning and skips just that entry, never fails
 the whole export). Restore-side `HubScreen.readExportDocument()` mirrors this: it recognizes both the
 exact `"expenses-receipts.zip"` name (→ domain `expenses`, import field `receiptsZipUri`) and the
@@ -2203,19 +2299,19 @@ first place) — consumed by `vox-notes`, `vox-expenses`, and `vox-calendar`.
 - **No `@Database` of its own** — `AttachmentEntity`/`AttachmentDao` mirror `:core:ipc`'s
   `PendingLlmRequestEntity` pattern: each app's own encrypted Room database gets its own physical
   `attachments` table (via `@Database(entities = [..., AttachmentEntity::class])` in that app's own
-  `AppDatabase`), rather than this module owning a shared database. `AttachmentEntity(id, recordType,
-  recordId, fileName, source, createdAt)` — `recordType` is a per-app constant (`NotesAttachments.
-  RECORD_TYPE`, etc.) rather than a foreign key, since attachments are looked up per-(app, record)
-  pair, never joined across apps. `AttachmentFileStore` is plain file I/O (`filesDir/attachments/`),
-  no Room involvement.
+  `AppDatabase`), rather than this module owning a shared database.
+  `AttachmentEntity(id, recordType, recordId, fileName, source, createdAt, groupId, groupOrder)` —
+  `recordType` is a per-app constant (`NotesAttachments.RECORD_TYPE`, etc.) rather than a foreign
+  key, since attachments are looked up per-(app, record) pair, never joined across apps.
+  `AttachmentFileStore` is plain file I/O (`filesDir/attachments/`), no Room involvement.
 - **Reference-counted file delete** — `AttachmentDao.countByFileName(recordType, fileName)` exists
   specifically because Hub's "replace snapshot" import re-inserts an attachment row under a *freshly
   created* record id while **reusing the original on-disk fileName** (see attachments export/import
   below), ahead of deleting the *old* record it was originally attached to (the import's usual
-  createdAt-filtered cleanup). Naively deleting a record's attachment files on every delete (as the
-  first version of this cleanup did) would delete that shared file out from under the just-inserted
-  row the moment the old record's cleanup ran — each app's `deleteAttachmentsFor(id)` now checks
-  `countByFileName` and only deletes the physical file when no other row still references it.
+  createdAt-filtered cleanup). Deleting a record's attachment files on every delete would take that
+  shared file out from under the just-inserted row the moment the old record's cleanup runs — so
+  each app's `deleteAttachmentsFor(id)` checks `countByFileName` and only deletes the physical file
+  when no other row still references it.
 - **`AttachmentsSection` (Compose UI)** — a collapsible card (thumbnail `LazyRow` + an "add" tile),
   shared byte-for-byte across all three apps. Starts collapsed only when there's nothing attached yet;
   this default is keyed on `items.isNotEmpty()` rather than an unkeyed `remember`, since the caller's
@@ -2231,15 +2327,15 @@ first place) — consumed by `vox-notes`, `vox-expenses`, and `vox-calendar`.
   decode, not a full bitmap load, run once per opened URI) rather than a fixed square, and is capped to
   90% of both the available width *and* height via `BoxWithConstraints` — capping only width would let
   an extreme portrait/landscape photo push the corner close button outside the visible/touchable area.
-- **Export/import** — each app's `*ExportImportHandler` gained an `AttachmentDao` constructor param;
-  export nests an `"attachments"` JSON array *inside* each record's own JSON object (mirrors how
-  Expenses already nests each expense's line `items`), and separately zips the referenced files (see
-  the Hub subsection above for how that zip is bundled into the overall backup). On import, right
-  after inserting a record and capturing its freshly-generated local id, the handler loops that
-  record's nested `attachments` array and inserts an `AttachmentEntity` row per entry — no separate
-  id-remapping table needed, since it reuses the exact same per-record insert loop import already does.
+- **Export/import** — each app's `*ExportImportHandler` takes the `AttachmentDao`; export nests an
+  `"attachments"` JSON array *inside* each record's own JSON object (mirrors how Expenses nests each
+  expense's line `items`), and separately zips the referenced files (see the Hub subsection above
+  for how that zip is bundled into the overall backup). On import, right after inserting a record
+  and capturing its freshly-generated local id, the handler hands that record's nested `attachments`
+  array to `restoreFromBackup()`, which inserts an `AttachmentEntity` row per entry — no separate
+  id-remapping table needed, since it runs inside the import's own per-record insert loop.
   **Each app's `res/xml/file_paths.xml` must declare a `<cache-path name="exports" path="exports/"/>`
-  entry** (or reuse an existing one covering `cacheDir/exports/`) — `buildAttachmentsZip()` stages the
+  entry** (or reuse an existing one covering `cacheDir/exports/`) — `VoxAttachmentZipUtil.build()` stages the
   zip there before handing Hub a `FileProvider` URI, and a missing path-config entry fails with
   `FileProvider`'s `IllegalArgumentException: Failed to find configured root` at export time, silently
   (best-effort catch) producing a backup with no attachments zip and no visible error unless
@@ -2260,10 +2356,13 @@ delta-then-merge).
   (`expense_tombstones`, `note_tombstones`, `calendar_entry_tombstones`) written on every delete —
   necessary because deletions need to propagate too, and a missing row is indistinguishable from a
   never-synced one without an explicit record of it.
-- **`OP_SYNC_EXPORT`**(`since`, `scopeNames?`) — returns only entries with `updatedAt > since` plus
-  tombstones with `deletedAt > since`, optionally filtered to `scopeNames` (category/layer names, by
-  name rather than id since a local Room sequence has no cross-device meaning — mirrors how
-  export/import's own category reconciliation already works).
+- **`OP_SYNC_EXPORT`**(`since`, `scopeNames?`, `uids?`, `cursor?`, `limit?`) — returns, a page at a
+  time, entries with `updatedAt > since` plus tombstones with `deletedAt > since`. How much it
+  volunteers is the app's own sync level (`SyncLevel`, a setting of Expenses and Notes): nothing at
+  `MANUAL`, the default; the entries inside `scopeNames` at `SHARED` (bank accounts for Expenses,
+  categories for Notes, by name rather than id since a local Room sequence has no cross-device
+  meaning); every entry at `ALL`. Calendar has no level and goes by `scopeNames`, its calendars. The
+  records in `uids`, which the user pushed by hand, travel in any case.
 - **`OP_SYNC_MERGE`**(`deltaJson`) — applies a peer's delta via `:core:datahygiene`'s shared
   `SyncIdentity`/`planMerge()`: insert-if-new, last-write-wins by `updatedAt` on a uid collision,
   delete-on-tombstone. Each satellite's `*SyncHandler.kt` (`ExpensesSyncHandler`, `NotesSyncHandler`,
@@ -2272,7 +2371,7 @@ delta-then-merge).
 - **NFC pairing** (`vox-hub/.../domain/sync/`) — `PairingHceService` (a `HostApduService`, the passive
   "card" side of a tap — Android wakes it automatically via AID routing, no foreground UI needed on
   that phone) and `NfcPairingReader` (`NfcAdapter.enableReaderMode`, the active side) exchange a
-  `peerId` and a freshly generated AES-256 key over a tiny custom APDU protocol
+  `peerId`, a device name and a freshly generated AES-256 key over a tiny custom APDU protocol
   (`NfcPairingProtocol`). Deliberately **not** the Bluetooth MAC — Android forbids an app from reading
   its own adapter's address (a privacy restriction since API 23), so the client side instead resolves
   the server's MAC once via `BluetoothPeerResolver`: the server briefly requests discoverability and
@@ -2284,22 +2383,29 @@ delta-then-merge).
   socket (fixed app UUID, role fixed at pairing time: the HCE side always listens, the reader side
   always connects) carrying length-prefixed, AES-256-GCM-encrypted messages — the NFC-exchanged key is
   what actually secures the payload, standing in for the OS pairing this design skips.
-- **`SyncOrchestrator`** drives one full session: both sides agree on which installed, syncable apps to
-  cover, then for each one both sides call their own `OP_SYNC_EXPORT`, exchange deltas over the socket,
-  and both apply the peer's via `OP_SYNC_MERGE` — genuinely bidirectional, not push or pull. Callable
-  identically from a manual "Sync now" tap, or from `ScheduledSyncWorker` (a 15-minute `WorkManager`
-  periodic tick — the platform's own floor — that checks each peer's own configured interval against
-  `PairedPeer.lastAttemptedSyncAt` and only actually connects when due). A background worker can't
-  prompt for anything, so it silently skips a peer whose Bluetooth isn't already on or whose runtime
-  permissions aren't granted, retrying next tick — real reliability depends on both phones' independent
-  `WorkManager` schedules happening to overlap, which is an inherent limitation of the platform, not
-  something the app can paper over.
-- **Scope selection** — `SyncScopeScreen` reuses the existing `OP_EXPORT` (scope=`data`) call purely to
-  read each app's category/layer *names* for a per-peer checklist, rather than adding a dedicated
-  lightweight IPC op for it (this screen is opened rarely, unlike the orchestrator's own
-  watermark-bounded `OP_SYNC_EXPORT` calls). Selections are stored per peer
-  (`PairedPeer.scopeNamesByApp`); an entry absent from that map means "sync everything," the same
-  convention every satellite's own `OP_SYNC_EXPORT` handler already uses for a null `scopeNames`.
+- **`SyncOrchestrator`** drives one full session: a handshake checks the protocol version and agrees
+  on which installed, syncable apps to cover, then for each one both sides stream the pages of their
+  own `OP_SYNC_EXPORT` over the socket, and both apply the peer's via `OP_SYNC_MERGE` and
+  acknowledge them — genuinely bidirectional, not push or pull. A side moves its per-app watermark
+  only once the peer has acknowledged the delta. Callable identically from a manual "Sync now" tap,
+  from `ImmediateSyncWorker` (a satellite queued a push) or from `AlignedSyncWorker` (automatic
+  sync).
+- **Automatic sync** — a session needs both phones at the same moment, so it runs in wall-clock
+  slots rather than on two independent timers: `SyncAlarmScheduler` sets an alarm at the next
+  multiple of a peer's interval, which two phones with the same interval compute alike. The server
+  side then listens through most of the slot's window, while the client side tries to connect
+  several times within it. `ScheduledSyncWorker` (a 15-minute `WorkManager` periodic tick) runs no
+  sync itself; it re-arms the alarm, which does not survive a reboot. A background worker can't
+  prompt for anything, so it silently skips a slot in which Bluetooth isn't on or the runtime
+  permission isn't granted.
+- **Scope selection** — `SyncScopeScreen` reuses the `OP_EXPORT` (scope=`data`) call purely to read
+  each app's bank-account/category/calendar *names* for a per-peer checklist, rather than adding a
+  dedicated lightweight IPC op for it (this screen is opened rarely, unlike the orchestrator's own
+  watermark-bounded `OP_SYNC_EXPORT` calls). At the level `SHARED`, and in Calendar, sharing is
+  opt-in: selections are stored per peer (`PairedPeer.scopeNamesByApp`), and for an app absent from
+  that map the orchestrator sends an empty `scopeNames`, which shares no entry. The level `ALL` of
+  Expenses and Notes ignores the list and shares every entry, whatever is ticked. A null
+  `scopeNames` means "everything" on the wire; Hub does not send it.
 
 ### Key classes
 
@@ -2310,7 +2416,8 @@ delta-then-merge).
 | `VoxOcrRequest` / `VoxOcrResult` | `core/ipc/src/main/java/com/voxapps/ipc/` |
 | `VoxSatelliteSchema` | `core/ipc/src/main/java/com/voxapps/ipc/VoxSatelliteSchema.kt` |
 | `VoxCapabilityClient` (multimodal + local-vs-remote engine capability query) | `core/ipc/src/main/java/com/voxapps/ipc/VoxCapabilityClient.kt` |
-| `VoxAppsDiscovery` / `VoxAppInfo` / `VoxSatelliteRegistry` (schema cache) | `domain/integration/` |
+| `VoxAppsDiscovery` / `VoxAppInfo` | `core/ipc/src/main/java/com/voxapps/ipc/VoxAppsDiscovery.kt` |
+| `VoxSatelliteRegistry` (satellites, schema cache) | `domain/integration/` |
 | `SchemaChangedReceiver` (satellite push) / `CapabilityQueryReceiver` | `domain/integration/`, `service/` |
 | `SatelliteRouting` (pure decision) | `domain/integration/SatelliteRouting.kt` |
 | `SatelliteHandler` (dispatch, collapsed extraction call) | `domain/intent/handler/SatelliteHandler.kt` |
@@ -2341,16 +2448,16 @@ delta-then-merge).
 | `PairedPeer` / `SyncPeerStore` (persisted per-peer identity + key) | `vox-hub/.../domain/sync/` |
 | `PairingHceService` / `NfcPairingReader` / `NfcPairingProtocol` (NFC pairing) | `vox-hub/.../domain/sync/` |
 | `BluetoothPeerResolver` / `BluetoothSyncTransport` / `SecureSyncChannel` / `SyncCrypto` | `vox-hub/.../domain/sync/` |
-| `SyncOrchestrator` / `ScheduledSyncWorker` / `ScheduledSyncScheduler` | `vox-hub/.../domain/sync/` |
+| `SyncOrchestrator` / `SyncAlarmScheduler` / `AlignedSyncWorker` / `ImmediateSyncWorker` / `ScheduledSyncWorker` / `ScheduledSyncScheduler` | `vox-hub/.../domain/sync/` |
 | `SyncScreen` / `SyncScopeScreen` | `vox-hub/.../ui/` |
 
 ---
 
 ## 20. Shared UI Modules (`:core:calendar`, `:core:apppicker`, `:core:design` color picker)
 
-Three code-reuse-only Gradle modules (no shared runtime state, just library code compiled into
-whichever apps need it) shipped alongside the Vox Apps ecosystem work: a calendar/agenda view, a
-searchable app picker, and a color picker — each consumed by more than one app.
+Code-reuse-only Gradle modules (no shared runtime state, just library code compiled into whichever
+apps need it): a calendar/agenda view, a searchable app picker, and the design module with its
+shared components and color picker — each consumed by more than one app.
 
 ### `:core:design` shared components
 
@@ -2384,38 +2491,37 @@ same way:
   of what people record. Text rather than a drawable reference, so it survives into a widget that
   renders no vectors and into a backup restored on another device.
 - **`VoxCategoryFields`** — name, colour and icon as one body two containers hold: the settings card
-  that manages categories and the dialog reached while filing a record that has none yet. Each had its
-  own copy, and copies drift — a slot added to one goes missing from the other, so which screen you
-  happened to use decided what your category could carry.
+  that manages categories and the dialog reached while filing a record that has none yet. A copy in
+  each would drift — a slot added to one goes missing from the other, and which screen you happened
+  to use then decides what your category can carry.
 
 ### `:core:design` color picker
 
-Vox Notes, Vox Expenses, and Vox Calendar each independently grew their own category/layer color
-picker (a hardcoded 10-preset list + hue-distance math + a swatch row), triplicated almost
-byte-for-byte. Consolidated into `core/design/src/main/java/com/voxapps/design/color/`:
+The category/layer color picker of Vox Notes, Vox Expenses, and Vox Calendar, in
+`core/design/src/main/java/com/voxapps/design/color/`:
 
-- **`VoxColorPalette`** (pure Kotlin, no Compose dependency) — `presets: List<Long>` generated at
-  evenly-spaced hues (`360° / presetCount`) rather than hand-picked hex values, so every pair is
-  guaranteed a minimum hue separation instead of relying on named colors that can drift close together
-  despite looking distinct by name (the previous hand-picked list had three presets within 15° of each
-  other). `unusedOrRandomColor(existingColors, precedingColor?)` — the first unused preset (preferring
-  whichever is farthest in hue from an optional `precedingColor`, e.g. the most-recently-added sibling
-  category), or once presets are exhausted, a freshly generated hue biased to stay far from both the
-  aggregate of existing colors and `precedingColor` specifically.
-- **`VoxColorSwatchPicker`** (Compose) — a `LazyRow` of preset swatches with a genuinely clear
-  selection indicator (an outer ring with visible padding around an inset solid circle, not a border
-  drawn on the swatch's own edge) plus a trailing "Custom…" entry.
-- **`VoxCustomColorDialog`** (Compose) — a full-screen `Dialog` opened from "Custom…": a live preview,
-  the same preset row for a quick-pick shortcut (tapping one seeds the sliders from that color), then
-  Hue/Saturation/Value sliders. Every label defaults to English but accepts caller-supplied strings
-  (mirrors `rememberRequirementGate`'s `requiredMessage` param convention) so each app can localize via
-  its own `LocalLanguageManager` — no shared translations file exists.
+- **`VoxColorPalette`** — `presets: List<Long>` generated at evenly-spaced hues
+  (`360° / presetCount`) rather than hand-picked hex values, so every pair is guaranteed a minimum
+  hue separation instead of relying on named colors that can drift close together despite looking
+  distinct by name. Colors go in and out as packed ARGB `Long`s, so an app's data layer can pick one
+  without a Compose type in hand; `paletteColors`, `toStored` and `fromStored` are where a Compose
+  `Color` comes in. `unusedOrRandomColor(existingColors, precedingColor?)` — the first unused preset
+  (preferring whichever is farthest in hue from an optional `precedingColor`, e.g. the
+  most-recently-added sibling category), or once presets are exhausted, a freshly generated hue
+  biased to stay far from both the aggregate of existing colors and `precedingColor` specifically.
+- **`VoxColorSwatchPicker`** (Compose) — a `LazyRow` (or, on its side, a `LazyColumn`) of preset
+  swatches with a genuinely clear selection indicator (an outer ring with visible padding around an
+  inset solid circle, not a border drawn on the swatch's own edge) plus a trailing pencil entry for
+  a custom color. By default it starts collapsed to the selected swatch and opens on a tap.
+- **`VoxCustomColorDialog`** (Compose) — a modal bottom sheet opened from the pencil entry: a live
+  preview, the same preset row for a quick-pick shortcut (tapping one seeds the sliders from that
+  color), then Hue/Saturation/Value sliders. Every label defaults to English but accepts
+  caller-supplied strings (mirrors `rememberRequirementGate`'s `requiredMessage` param convention)
+  so each app can localize via its own `LocalLanguageManager` — no shared translations file exists.
 
-Each app's own `*Palette.kt` (`CategoryPalette` in Notes/Expenses, `CalendarLayerPalette` in Calendar)
-is now a thin delegating wrapper over `VoxColorPalette`, and each app's own `*Colors.kt`
-(`CategoryColors`/`LayerColors`) still owns `toStored`/`fromStored` (called from many non-picker
-render sites) but derives `palette` from `VoxColorPalette.presets` — kept as separate per-app objects
-rather than inlining every call site, so existing references didn't need touching.
+Each app's own `*Colors.kt` (`CategoryColors` in Notes/Expenses, `LayerColors` in Calendar) names
+the palette for its category or calendar: `palette`, `toStored` and `fromStored` all delegate to
+`VoxColorPalette`.
 
 ### `:core:calendar`
 
@@ -2440,12 +2546,14 @@ module also hosts the month-grid and hybrid display modes (`MonthGridView`, `Hyb
   pager move each other, so the month on screen can change with nothing having touched the selection;
   the effect that corrects this is guarded on the selection already being in the displayed month,
   which is what keeps it from fighting the opposite sync — choosing a day outside the visible month
-  scrolls the grid first, and by the time the guard runs the two already agree.
-- **`CalendarDateUtils.bucketByDay()`** — buckets items by day for the *whole* month, including empty
-  days (so scroll position is never ambiguous), and separately computes a small peek window (default 3
-  items) into the tail of the previous month / head of the next — rendered at reduced alpha
+  builds the grid anew at that month, and by the time the guard runs the two already agree.
+- **`CalendarDateUtils.bucketByDay()`** — buckets items by day for the *whole* month, including
+  empty days (so scroll position is never ambiguous).
+  `lastItemsOfPreviousMonth()`/`firstItemsOfNextMonth()` give a small peek window (default 3 items)
+  into the tail of the previous month / head of the next — rendered at reduced alpha
   (`CalendarMonthView`'s `GrayedPeekSection`) and tappable to jump straight to that month+day
-  (`CalendarView.navigateToItem`, via `PagerState.animateScrollToPage` + `LazyListState.animateScrollToItem`).
+  (`CalendarView.navigateToItem`, via `PagerState.animateScrollToPage` +
+  `LazyListState.animateScrollToItem`).
 - **`MonthYearHeader`** — a fixed, non-scrolling "July 2026"-style label above the day list (month/year
   is *not* repeated on every day row, unlike a typical calendar list) plus a "Today" `IconButton`
   (`Icons.Filled.Today`) that jumps back to the current month/day. Both live inside a `Box` (not a
@@ -2454,16 +2562,15 @@ module also hosts the month-grid and hybrid display modes (`MonthGridView`, `Hyb
   directly by `PagerState.currentPageOffsetFraction` (no separate animation) so it always tracks the
   live gesture rather than a fixed-duration transition.
 - **Locale**: `CalendarView`/`CalendarMonthView`/`DayHeader`/`MonthYearHeader` all take an explicit
-  `locale: Locale` parameter (default `Locale.getDefault()`) rather than reading `Locale.getDefault()`
-  internally, so a caller can pass its own in-app language setting — matters because the device's system
-  locale and the app's own language setting (each app has its own `LanguageManager`, incompatible
-  between apps, so this module can't own localized strings itself) can differ.
-- **Known limitation** — `CalendarOverscrollPaging.kt` (a `NestedScrollConnection` meant to trigger a
-  month change when overscrolling past the top/bottom of a month, with its own vertical transition) is
-  implemented but **not wired into `CalendarView`** — installing it froze ordinary vertical scrolling
-  entirely on-device (root cause not found). Months currently only change via the pager's own
-  left/right swipe gesture or a peek-item tap. The dead code is left in place as a documented follow-up
-  rather than deleted.
+  `locale: Locale` parameter (default `Locale.getDefault()`) rather than reading
+  `Locale.getDefault()` internally, so a caller can pass its own in-app language setting — matters
+  because the device's system locale and the app's own language setting (each app has its own
+  translations, so this module can't own localized strings itself) can differ.
+- **Known limitation** — `CalendarOverscrollPaging.kt` (a `NestedScrollConnection` meant to trigger
+  a month change when overscrolling past the top/bottom of a month, with its own vertical
+  transition) is implemented but **not wired into `CalendarView`**; no code calls it. In the agenda
+  view a month changes via the pager's own left/right swipe gesture, a peek-item tap or the "Today"
+  button.
 
 `vox-expenses` additionally layers bank/vendor filters and an amount-ascending/descending sort
 (`ExpenseFilter.kt`, `ExpenseFilterSortSheet.kt`) on top of its list — sorting by amount isn't
@@ -2472,10 +2579,9 @@ calendar view for as long as the sort is active (a dismissible chip lets the use
 
 ### `:core:apppicker`
 
-An expandable app-picker card (`AppPickerCard.kt`) — header row summarizing the current selection, tap
-to expand a search box + all/user/system filter dropdown + scrollable list — ported out of
-`vox-commander`'s original `AppSelectorDropdown.kt` (see §7) into a module both `vox-commander` and
-`vox-expenses` now depend on.
+An app-picker card (`AppPickerCard.kt`) — a header summarizing the current selection, tap to open a
+full-screen sheet with a search box + all/user/system filter + scrollable list and a Cancel/Done
+bar. `vox-commander`, `vox-expenses` and `vox-vision` depend on the module.
 
 - **`AppPickerOrder`** — the order the list is offered in: starred first, then chosen, then the rest,
   each group case-insensitively alphabetical with the package name as a tie-break so the order is
@@ -2486,28 +2592,30 @@ to expand a search box + all/user/system filter dropdown + scrollable list — p
 - **`AppPickerEntry`** — minimal app-agnostic model (`packageName`, `displayName`, `isSystemApp`).
   Callers map their own richer type into this: `vox-commander` maps its domain/intent-aware
   `AppRegistry.AppEntry` (dropping `domains`/`uriTemplates`, which the picker UI doesn't need);
-  `vox-expenses` maps a plain `PackageManager` launcher-app query result.
+  `vox-expenses` maps the plain `PackageManager` list of installed apps.
 - **`AppPickerStrings`** — every UI string the card needs, supplied by the caller from its own
-  `LanguageManager` (each app has its own, mutually incompatible type — the shared module stays free of
-  either app's localization dependency by taking pre-resolved strings instead of a language code).
-- Two overloads: single-select (`selectedPackage: String?`) for `AppManagerTab`/`RulesManagerScreen`,
-  and multi-select-with-optional-default-star (`selectedPackages: List<String>`, `onSetDefault:
-  ((String?) -> Unit)? = null`) for `DefaultAppsTab` and `vox-expenses`' notification-source picker.
-  `onSetDefault = null` omits the star column entirely — the right choice for "which apps' notifications
-  should we inspect for payment info," which has no meaningful "default" concept, unlike "which app
-  plays audio by default."
-- `vox-commander`'s `AppSelectorDropdown.kt` keeps its exact original public signatures (so none of its
-  three call sites needed to change) but is now a thin wrapper: it keeps satellite/domain-aware
-  candidate filtering (`VoxSatelliteRegistry`) and Spotify-OAuth interception locally, maps its richer
-  `AppRegistry.AppEntry` down to `AppPickerEntry`, and delegates all rendering to `AppPickerCard`.
+  `LanguageManager` (each app has its own translations — the shared module stays free of any app's
+  localization by taking pre-resolved strings instead of a language code).
+- Two overloads: single-select (`selectedPackage: String?`) for `AppManagerTab`'s alias rules and
+  `RulesManagerScreen`, and multi-select (`selectedPackages: List<String>`) for `AppManagerTab`'s
+  app lists, `vox-expenses`' notification-source picker and LiveView's app lists. The second has
+  an optional star in one of two forms: a single default app (`onApplyDefault`), or any number of
+  starred ones (`onApplyStarred`, with which `vox-expenses` marks the banks among its sources).
+  Leaving both null omits the star column entirely — the right choice for a selection that has no
+  meaningful "starred" concept.
+- `vox-commander`'s `AppSelectorDropdown.kt` is a thin wrapper: it keeps satellite/domain-aware
+  candidate filtering (`VoxSatelliteRegistry`) and Spotify-OAuth interception locally, maps its
+  richer `AppRegistry.AppEntry` down to `AppPickerEntry`, and delegates all rendering to
+  `AppPickerCard`.
 
 **`vox-expenses`' launcher-apps cache** (`domain/apps/LauncherAppsCache.kt`) — mirrors
-`vox-commander`'s `AppRegistry` cache pattern (§7: scan once, persist as JSON, reload on next launch)
-but is deliberately a much simpler plain object: `vox-expenses`' picker only ever needs a flat launcher-
-app list (`queryIntentActivities(ACTION_MAIN, CATEGORY_LAUNCHER)`), not `AppRegistry`'s per-app
-intent-capability probing, so the scan is cheap enough to run synchronously in `ExpensesContainer`'s
-`init` block (before any UI composes) rather than needing a dedicated splash/progress screen. The
-persisted cache (`ExpensesSettings.appCacheJson`, DataStore-backed) means only the *first-ever* launch
+`vox-commander`'s `AppRegistry` cache pattern (§7: scan once, persist as JSON, reload on next
+launch) but is deliberately a much simpler plain object: `vox-expenses`' picker only ever needs a
+flat list of the installed apps (`getInstalledApplications`, since an OEM's package-visibility layer
+can hide apps from a launcher-intent query), not `AppRegistry`'s per-app intent-capability probing,
+so the scan is cheap enough to run synchronously in `ExpensesContainer`'s `init` block (before any
+UI composes) rather than needing a dedicated splash/progress screen. The persisted cache
+(`ExpensesSettings.appCacheJson`, DataStore-backed) means only the *first-ever* launch
 pays the scan cost; every launch after that just deserializes the cached JSON. A manual "Rescan Apps"
 button in the notification-capture settings screen re-scans on demand (e.g. after installing a new
 banking app) and re-persists the result.
@@ -2521,15 +2629,13 @@ A small contracts-and-logic Gradle module (`com.voxapps.datahygiene`, Android-li
 gives every satellite one shared way to stop garbage strings from reaching the database, and one
 shared policy for *when* to clean silently vs. ask the user first.
 
-**The bug this closes**: `org.json.JSONObject.optString(key)` (no fallback arg) silently turns a
-genuine JSON `null` into the literal string `"null"` — `JSONObject` stores JSON null as the
-`JSONObject.NULL` sentinel, and that sentinel's `toString()` returns `"null"`; `optString` stringifies
-whatever `opt()` returns. A well-formed LLM reply (`"vendor": null`) and a malformed one
-(`"vendor": "null"`) both corrupt identically, with no exception to catch it. First found live in
-vox-expenses (a notification-captured expense had `vendor` literally displaying "null"); on
-investigation, the same bug class existed independently in vox-calendar's `CalendarEventParseResultParser`
-(a private, case-*sensitive* reimplementation of the same guard with no punctuation check) and
-vox-notes' `NoteScanCleanupResultParser` (no guard at all) — both fixed as part of this module landing.
+**The fault this guards against**: `org.json.JSONObject.optString(key)` (no fallback arg) silently
+turns a genuine JSON `null` into the literal string `"null"` — `JSONObject` stores JSON null as the
+`JSONObject.NULL` sentinel, and that sentinel's `toString()` returns `"null"`; `optString`
+stringifies whatever `opt()` returns. A well-formed LLM reply (`"vendor": null`) and a malformed one
+(`"vendor": "null"`) both corrupt identically, with no exception to catch it, and the record then
+shows the word as its vendor. One shared guard, because separate copies drift: the same string would
+count as garbage in one app and as a value in the next.
 
 **`FieldCleaner`** — the one shared predicate: `clean(value, fieldName?, recordLabel?)` trims and
 discards to `null` if the value is blank, **exactly** the literal string `"null"` (case-insensitive,
@@ -2542,8 +2648,8 @@ returns the actual offending trimmed text (or `null` if the field is fine) — t
 confirm dialog show the specific value that's wrong instead of a generic message.
 
 **`optCleanString`** — a `JSONObject` extension (`optCleanString(key, fieldName, recordLabel)`)
-delegating to `FieldCleaner.clean`, replacing every satellite's own ad-hoc null-string guard at the
-JSON-parsing boundary.
+delegating to `FieldCleaner.clean`: the null-string guard that every satellite's LLM-reply parser
+uses at the JSON-parsing boundary for its nullable string fields.
 
 **`RecordSanitizer<T>`** — the per-entity contract (`sanitize(record): T`,
 `dirtyFields(record): List<DirtyField>`) each satellite implements once per data class it wants
@@ -2558,11 +2664,12 @@ policy so it's never reimplemented per app:
 | `HUB_IMPORT` | Always proceeds untouched — another install's already-validated data; rewriting it on import would be its own bug. |
 | `MANUAL_UI` | Proceeds untouched if clean; if `dirtyFields` is non-empty, returns `SaveDecision.ConfirmCleanup` (carrying that list) instead of saving, so the calling screen can show "auto-clean or cancel and fix it yourself" before committing. |
 
-Gating always happens in the **caller** (the LLM-result receiver, or the edit screen's Save handler),
-never inside the shared repository's `add*`/`update*` methods — those are called by both manual saves
-and Hub import with no way to distinguish the two internally, so sanitizing there would incorrectly
-rewrite imported data too. Each app's existing inline `?.trim()?.takeIf { it.isNotEmpty() }` cleanup
-inside the repository stays as-is and is unrelated to this stricter guard.
+Gating always happens in the **caller** — the edit screen's Save handler through `decideForSave`,
+the LLM-reply parsers and receivers field by field through `FieldCleaner` — never inside the shared
+repository's `add*`/`update*` methods: those are called by both manual saves and Hub import with no
+way to distinguish the two internally, so sanitizing there would incorrectly rewrite imported data
+too. The inline `?.trim()?.takeIf { it.isNotEmpty() }` cleanup inside each app's repository is a
+plain trim, unrelated to this stricter guard.
 
 Each app's manual-UI confirm dialog renders the `ConfirmCleanup.dirtyFields` list directly — one line
 per dirty field, the field's localized label followed by the actual offending raw text (e.g. `null`
@@ -2574,13 +2681,15 @@ for the wiring pattern with code examples.
 
 ### Re-map rules engine (`RemapEngine`)
 
-`core/datahygiene/.../RemapEngine.kt` — user-taught WHEN/THEN re-map rules: WHEN the rule's match
-fields all equal its stored normalized values, THEN its set fields are written. The app injects
-`RemapMatchField`/`RemapSetField` descriptors (same convention as `RuleField`); matching is
-trim+case-normalized exact unless a match entry carries a fuzz level resolved by an injected
-matcher; a setter may decline (null). Precedence is a total order — more match fields first, then
-user `sortOrder`, then id — winning per set-field (the first matching rule to set a field owns it),
-and rules never chain: every rule matches the pre-remap snapshot. `vox-expenses` wires it through
+`core/datahygiene/.../RemapEngine.kt` — user-taught WHEN/THEN re-map rules: WHEN every condition of
+one group of the rule's trigger holds (OR between the groups, AND inside one), THEN its set fields
+are written; a rule can also carry an alert, with set fields or alone. The app injects
+`RemapMatchField`/`RemapSetField` descriptors (same convention as `RuleField`); equality is
+trim+case-normalized exact unless a condition carries a fuzz level resolved by an injected matcher,
+and a numeric field also takes `>`, `>=`, `<` and `<=`; a setter may decline (null). Precedence is a
+total order — the rule whose smallest group has the most conditions first, then user `sortOrder`,
+then id — winning per set-field (the first matching rule to set a field owns it), and rules never
+chain: every rule matches the pre-remap snapshot. `vox-expenses` wires it through
 `data/ExpenseRemapFields.kt`, with rule proposals generated from repeated user edits and confirmed
 before they apply.
 
@@ -2600,10 +2709,11 @@ Beyond `FuzzyNameMatcher`, the module hosts a deterministic-extraction package (
 `FieldCorrections`, `AmountText`, `Findings`.
 Extraction is shared and deterministic; policy — what to do with a finding — stays per satellite.
 
-`CurrencyMarkedAmounts` is why a two-line payment message yields an amount at all: a figure counts
-only when a currency marks it, and only when exactly one distinct such figure is present. A
-purchase-plus-balance notification carries two, and choosing between them is not a regex's call — so
-it declines and the question goes to a model, or to a person.
+`CurrencyMarkedAmounts` is why a two-line payment message yields an amount at all: it reports each
+figure with a currency marker beside it, in the order of the text, and `TwoFieldPreParse` decides
+among them. One distinct figure is the amount. Two are read as a payment and the balance it leaves:
+the first is the amount, and the second is handed on beside it. Choosing among three or more is not
+a regex's call — so it declines and the question goes to a model, or to a person.
 
 `AccountIdentifiers` is the one extractor that needs no vocabulary at all, which is what separates it
 from `VocabularyClassifier`: a bank's *name* is a fact about the world and has to be learned, while a
@@ -2622,16 +2732,18 @@ separator and `12.34` would otherwise read as a card ending 34 on every receipt 
 
 ### One payment announced twice (`SecondNotice`)
 
-A duplicate check asks whether a record is already present. This asks something narrower and earlier:
-whether a capture is a *second announcement* of a payment already filed — a reserved-then-settled pair
-from one bank, arriving minutes apart about one purchase. `foldSecondNotice` folds it into the record
-that exists instead of inserting, so the pair never reaches the duplicate engine as two rows to be
-reconciled afterwards.
+A duplicate check asks whether a record is already present. This asks something narrower and
+earlier: whether a capture is a *second announcement* of a payment already filed — a card scheme and
+the wallet that carries the card both notify, and so do a bank and its wallet, moments apart about
+one purchase. `foldSecondNotice` folds it into the record that exists instead of inserting, so the
+pair never reaches the duplicate engine as two rows to be reconciled afterwards.
 
-The conditions are deliberately narrow, because folding is not reversible: both sides captured from a
-notification, the same currency, an amount equal to the cent, inside a three-minute window, and the
-existing record not hand-edited — a record somebody has touched is one whose shape they chose, and
-merging into it would overwrite that choice.
+The conditions are deliberately narrow, because folding is not reversible: both sides with the
+source `NOTIFICATION`, the same currency, an amount equal to the cent, inside a three-minute window,
+and the existing record not hand-edited — a record somebody has touched is one whose shape they
+chose, and merging into it would overwrite that choice. A notification filed without review is
+stamped `VOICE` (see [the scoring](#data-quality-scoring-for-merges-recordscore--expensedatascore)
+below), so what a second notice can fold into is a record approved from the review list.
 
 ### Generic duplicate-rule engine
 
@@ -2645,51 +2757,55 @@ whose fields don't resolve (an empty selection, or ids not present in the regist
 matches rather than throwing — the UI is responsible for blocking an empty-field rule from being saved.
 Three reusable field builders cover the common comparator shapes so a new entity's registry is mostly
 one-line declarations: `stringField` (`FieldCleaner`-normalized, null-on-either-side never matches,
-optional pluggable `FuzzyMatcher`), `exactField` (null-safe `==`), `timeWindowField`
+optional pluggable `FuzzyMatcher`), `exactField` (`==`, null-on-either-side never matches), `timeWindowField`
 (`abs(delta) <= windowMillis`).
 
 `TemplateVerdictMemory` is the second of `:core:fieldmemory`'s two memories, and the one with the
 strictest rule: a verdict about a message *shape* rather than a field value. Two unanimous human
-confirmations before it answers on its own, permanent quarantine on the first disagreement — because
-a shape that means one thing today and another tomorrow is a shape nothing should be filed on. The
-verdict is an opaque string, so the app that owns the meaning maps it; this module only counts.
+confirmations before it answers on its own, quarantine on the first disagreement, which only a
+person's own re-teach or forget lifts — because a shape that means one thing today and another
+tomorrow is a shape nothing should be filed on. The verdict is an opaque string, so the app that
+owns the meaning maps it; this module only counts.
 
-`:core:datahygiene` has no Room/entity knowledge of its own — the field registry, where rules persist,
-and the rule-editing UI are each app's own responsibility. **vox-expenses** is the only current
-consumer: `ExpenseRuleFields` (the field registry — title/vendor/bank/location/comments as fuzzy-eligible
-string fields, totalAmount/currencyCode/categoryId/direction as exact fields, dateTime as a time-window
-field), `DuplicateRuleEntity`/`DuplicateRuleDao` (Room storage, `fieldIds: List<String>` via a
-comma-joined `TypeConverter`; migrated in with two default rules seeded — "same amount+currency+
-direction+time, plus title OR vendor" — reproducing the app's prior hardcoded behavior as two AND-rules
-OR'd together, both on upgrade and on a fresh install's `onCreate` callback), and
-`ui/settings/DuplicateRulesSection.kt` (rule list + edit sheet: field `FilterChip`s, per-rule AND/OR,
-per-rule fuzzy-vs-exact toggle, per-rule "applies automatically at save vs. review-only" toggle).
+`:core:datahygiene` has no Room/entity knowledge of its own — the field registry, where rules
+persist, and the rule-editing UI are each app's own responsibility. **vox-expenses** is the only
+current consumer: `ExpenseRuleFields` (the field registry — title/vendor/bank/location/comments as
+fuzzy-eligible string fields, totalAmount/currencyCode/categoryId/direction as exact fields,
+dateTime as a time-window field), `DuplicateRuleEntity`/`DuplicateRuleDao` (Room storage,
+`fieldIds: List<String>` via a comma-joined `TypeConverter`; every install starts with two
+AND-rules, both of them amount+currency+direction+time, one plus title and one plus vendor), and
+`ui/settings/DuplicateRulesSection.kt` (rule list + edit sheet: field `FilterChip`s, per-rule
+AND/OR, per-rule fuzzy-vs-exact toggle, per-rule "applies automatically at save vs. review-only"
+toggle).
 
 vox-expenses' `ExpensesRepository.buildDuplicateChecker(config, automaticOnly)` fetches the enabled
 rules (optionally filtered to `appliesAutomatically` ones only), builds the field registry once, and
 evaluates each rule against its own fuzzy setting via a single-rule checker per rule, then ORs/ANDs all
 rule results per the stored global combinator. Exact and near duplicates are one pass — see the [Vox Expenses feature list](APPS_OVERVIEW.md#vox-expenses) for the user-facing
-behavior, including the automatic-protection Off/Local/Local+AI/AI modes and the "Manual review" toggle
+behavior, including the automatic-protection Off/Local/Local+AI/AI modes and the "Review at save" toggle
 that stages an insert-time local-rule match into the same pending-review list `findLocalDuplicateGroups`
-already uses for the on-demand/scheduled check, instead of merging it silently.
+already uses for the on-demand/scheduled check, instead of merging it silently. A capture approved
+from the notification review list does not ask that toggle: a match by the rules that apply at save
+merges at once there, in every mode but AI, Off included.
 
-**`ruleBasedCandidateClusters(config, automaticOnly, scopedToId)`** — `MODE_LOCAL_AND_AI`'s recall pass
-(both automatic and manual/scheduled). Clusters expenses using the same `buildDuplicateChecker` engine
-`MODE_LOCAL` uses, so the AI-scoped confirmation check only ever fires for candidates the configured
-rules actually flagged, respecting the time window and field choices. Pure `MODE_AI` has no local
-component and keeps the older `duplicateCandidateClusters` (fixed amount/currency/direction grouping,
-no rule consultation at all) — this asymmetry is intentional, not a gap: `MODE_AI` is meant to bypass
-the rule engine entirely.
+**`ruleBasedCandidateClusters(config, automaticOnly, scopedToId)`** — `MODE_LOCAL_AND_AI`'s recall
+pass (both automatic and manual/scheduled). Clusters expenses using the same `buildDuplicateChecker`
+engine `MODE_LOCAL` uses, so the AI-scoped confirmation check only ever fires for candidates the
+configured rules actually flagged, respecting the field choices and, where a rule includes the time,
+the time window. Pure `MODE_AI` has no local component and recalls through
+`duplicateCandidateClusters` (fixed amount/currency/direction grouping, no rule consultation at all)
+— this asymmetry is intentional, not a gap: `MODE_AI` is meant to bypass the rule engine entirely.
 
 **Direction is an unconditional guard, not an opt-in rule field.** `buildDuplicateChecker` rejects a
 candidate/existing pair outright whenever `direction` differs, before even consulting the configured
-rules — confirmed on-device: a rule that only checked amount+currency let a 1000 RON top-up (incoming)
-and a 1000 RON payment (outgoing) merge, since neither is a duplicate of the other regardless of what
-fields a rule happens to select. The same guard exists in two more places for the AI path: `ExpenseSummary`
-(the record sent to the LLM) now carries `direction`, and the prompt (`ExpenseDeduplicationPromptBuilder`)
-explicitly tags each entry `(incoming)`/`(outgoing)` and instructs the model to never cross-group them;
-`LlmResultReceiver.validateDuplicateGroups` (the anti-hallucination re-check on the AI's proposed groups)
-now also verifies `direction` matches, not just amount/currency.
+rules: a rule that only checks amount+currency would otherwise merge an incoming top-up with an
+outgoing payment of the same amount, though neither is a duplicate of the other regardless of what
+fields a rule happens to select. The same guard exists in two more places for the AI path:
+`ExpenseSummary` (the record sent to the LLM) carries `direction`, and the prompt
+(`ExpenseDeduplicationPromptBuilder`) explicitly tags each entry `(incoming)`/`(outgoing)` and
+instructs the model to never cross-group them; `LlmResultReceiver.validateDuplicateGroups` (the
+anti-hallucination re-check on the AI's proposed groups) verifies that `direction` matches as well
+as amount/currency.
 
 ### Data-quality scoring for merges (`recordScore` / `Expense.dataScore`)
 
@@ -2712,36 +2828,40 @@ records:
 
 **vox-expenses' wiring** (`data/ExpenseDataScore.kt`): `ExpenseSource` (`MANUAL(400)`, `SCAN(300)`,
 `NOTIFICATION(200)`, `VOICE(100)`) implements `RecordProvenance`; `Expense.dataScore()` calls
-`recordScore(manuallyEdited, source, listOf(title, vendor, bank, location, comments, categoryId))`.
-`Expense` gained `source`/`manuallyEdited` columns (migration v12→v13, existing rows backfill to
-`MANUAL`/`false`). `source` is set at every creation path (`MANUAL` for the manual edit screen,
-`VOICE`/`SCAN` for `LlmResultReceiver.createExpenseFromParsed` — already distinguished via
-`imageName != null`, `NOTIFICATION` for the notification-capture paths, preserved from the original
-device's JSON on Hub import). `manuallyEdited` is set only by `ExpensesStateManager.updateExpense` (the
-genuine manual-edit-screen Save path) via `ExpensesRepository.updateExpense`'s `markManuallyEdited`
-param — never by an LLM-driven rewrite (e.g. the scan "retry cleanup" path), and it's sticky (`||`'d
-with the existing value, never reset back to `false`).
+`recordScore(manuallyEdited, source, listOf(title, vendor, bankAccountId, location, comments, categoryId))`.
+Both `source` and `manuallyEdited` are columns of `Expense`. `source` is set at every creation path:
+`MANUAL` for the manual edit screen; `SCAN` or `VOICE` in
+`LlmResultReceiver.createExpenseFromParsed`, which knows a scan by
+`imageName != null || treatAsScan` and stamps everything else `VOICE`, a notification filed without
+review included; `SCAN` for the stub of a scan whose reply can't be used, `VOICE` for that of a
+spoken expense, which the level that asks no model leaves as well; `NOTIFICATION` for a capture
+approved from the review list; and on Hub import or a device sync the one in the other device's
+JSON. An import and a sync take `manuallyEdited` from that JSON too. On the device itself only
+`ExpensesStateManager.updateExpense` (the genuine manual-edit-screen Save path) turns it on, via
+`ExpensesRepository.updateExpense`'s `markManuallyEdited` param — never an LLM-driven rewrite (e.g.
+the scan "retry cleanup" path), and there it's sticky (`||`'d with the existing value, never reset
+back to `false`).
 
-**`enrichWithNearDuplicate(existing, candidate)`** now compares `dataScore()` and lets the higher
-scorer's non-null field values win (falling back to the lower scorer's), instead of always preferring
-`existing`. Row identity (`id`/`uid`/`createdAt`) always stays `existing`'s regardless of which side's
-*content* wins — `.copy()` is always called on `existing`, never `candidate` — which is what makes it
-safe to `fold` across more than two records.
+**`enrichWithNearDuplicate(existing, candidate)`** compares `dataScore()` and lets the higher
+scorer's non-null field values win (falling back to the lower scorer's); `existing` wins a tie. Row
+identity (`id`/`uid`/`createdAt`) always stays `existing`'s regardless of which side's *content*
+wins — `.copy()` is always called on `existing`, never `candidate` — which is what makes it safe to
+`fold` across more than two records.
 
-**`applyExpenseDeduplication`** now folds `enrichWithNearDuplicate` across every discarded group member
-before deleting them, backfilling the kept row's blank fields from its higher-scoring duplicates, so
-approving a review group keeps what the non-kept rows had rather than discarding it. A receipt image
-adopted into the surviving row this way is excluded from the subsequent file-delete pass (tracked via
-an `adoptedImageNames` set), so the merge can't delete a file the kept row now references.
+**`applyExpenseDeduplication`** folds `enrichWithNearDuplicate` across every discarded group member
+before deleting them, so approving a review group keeps the best title, vendor, account, location,
+comments, category and receipt of the group; anything else that only a discarded row had, such as
+its line items, goes with it. A receipt image adopted into the surviving row this way keeps its
+file: `AttachmentDao.reassignRecordId` moves the donor's attachment row onto the kept one before the
+attachments of the deleted rows are cleaned up.
 
 **Review UI** (`ExpenseCleanupSettingsTab.kt`): the keep-picker defaults to whichever group member
-has the highest `dataScore()`, rather than the detector/AI's anchor id, and stays overridable via the
-per-member radio buttons. `expensePreview()` shows each
-candidate's capture-source tag alongside total/bank/vendor/date-time, so the default is explainable
-rather than a black box. The whole tab was also restructured from one large enclosing `Card` (which
-made it visually stand out from every other Settings tab as a solid tonal block) into separate Cards
-per section — Automatic protection (trigger), Duplicate rules (rules manager), Manual check (manual
-trigger), Schedule — matching the plain-background-plus-per-item-card convention every other tab uses.
+has the highest `dataScore()`, rather than the detector/AI's anchor id, and stays overridable via
+the per-member radio buttons. `expensePreview()` shows each candidate's capture-source tag alongside
+title/total/vendor/date-time, so the default is explainable rather than a black box. The page gives
+each section a Card of its own on the plain background: time window, duplicate rules, automatic
+protection (trigger), manual check (manual trigger), schedule, and the pending groups while there
+are any.
 
 ---
 
@@ -2761,7 +2881,7 @@ vox-commander/src/main/java/com/voxapps/commander/
 │   ├── engine/                  # STT/TTS engines (Whisper, Vosk, Piper, Android TTS)
 │   ├── intent/
 │   │   ├── IntentDecisionMap.kt # Triple AI Brain orchestrator
-│   │   ├── interpreter/         # OpenAI, Local LLM (llama.cpp), FastMap
+│   │   ├── interpreter/         # OpenAI, local LLM (llama.cpp, LiteRT-LM), FastMap
 │   │   ├── model/NluIntent.kt   # Universal intent data class
 │   │   ├── taxonomy/            # IntentTaxonomy (domains, actions)
 │   │   ├── registry/AppRegistry # App scanning, URI templates
@@ -2793,10 +2913,11 @@ vox-commander/src/main/java/com/voxapps/commander/
 └── utils/                       # Logger, NetworkMonitor, IntentUtils, etc.
 ```
 
-Satellite apps (`vox-notes`, `vox-vision`, `vox-expenses`, `vox-calendar`, `vox-hub`) each follow the
-same rough shape (`data/`, `di/`, `domain/`, `receiver/` for the `:core:ipc` contract, `state/`, `ui/`)
-at a smaller scale — see [`SATELLITE_APP_GUIDE.md`](SATELLITE_APP_GUIDE.md) for the full convention a
-new satellite app is expected to follow.
+Satellite apps (`vox-notes`, `vox-vision`, `vox-expenses`, `vox-calendar`, `vox-hub`) each follow
+the same rough shape (`data/`, `di/`, `domain/`, `receiver/` for the `:core:ipc` contract, `ui/`,
+and in all but Vision and Hub `state/`) at a smaller scale — see
+[`SATELLITE_APP_GUIDE.md`](SATELLITE_APP_GUIDE.md) for the full convention a new satellite app is
+expected to follow.
 
 ### Shared modules
 
@@ -3088,19 +3209,22 @@ app's `domain/llm/`. The satellite-facing tutorial is
 
 ## 25. Document Reading (`:core:docread`)
 
-What a scanned document yields before any model is asked. Moved out of `vox-expenses` so the reading
-is one implementation rather than one per app; no Android dependency except `ReceiptTemplates`, which
-needs a `Context` for `RemoteSchema`.
+What a scanned document yields before any model is asked, read by one implementation rather than one
+per app; no Android dependency except `ReceiptTemplates`, which needs a `Context` for
+`RemoteSchema`.
 
 ### Rows and totals prove each other
 
 The two are read as **combinations**, not in sequence. A footer pattern proposes what the document's
 totals are, an items pattern proposes what its rows are, and the pair is accepted only when the rows
-sum to one of those totals **to the cent**. Neither half can be checked alone — a set of totals with
-nothing summing to it is a guess, and a set of rows with nothing to compare against is a guess — so
-the unit of acceptance is the pair, and `ScanReading.of` searches until one closes.
+sum to one of those totals, or to another amount that the document prints in its foot or on a totals
+row of its table, **give or take the rounding of the printed cents**. Where Vision marked no
+sections in the text, all of the plain text counts as the foot, so other amounts of the page can
+close a pair too. Neither half can be checked alone — a set of totals with nothing summing to it is
+a guess, and a set of rows with nothing to compare against is a guess — so the unit of acceptance is
+the pair, and `ScanReading.of` searches until one closes.
 
-Matching is to the cent rather than to a percentage: with a list of candidates, a loose threshold
+The slack is that rounding and never a percentage: with a list of candidates, a loose threshold
 eventually crowns a wrong reading by luck.
 
 **Where nothing closes, no items are emitted.** An empty list is a record a person completes; an
@@ -3114,26 +3238,26 @@ than an app release. The three regions are independent lists and any header may 
 items pattern and any footer pattern, because they vary independently in the wild.
 
 Published patterns are tried **before** the compiled-in battery, and the battery follows them rather
-than being replaced by them. The substitution it replaced was quietly subtractive: an install that had
-ever fetched a file read exactly what that file described, so a shape the library itself learned to
-read reached only the installs whose fetch had never succeeded. Appending is free by the battery's own
-rule — a template that fails to reconcile emits nothing — so the worst an extra one can do is be tried
-and lose. A published pattern restating a built-in by id replaces it rather than stacking on top,
-so a correction is not shadowed by the version it corrects.
+than being replaced by them: a shape the library itself learns to read then reaches every install,
+also one that has fetched a file. Appending costs little by the battery's own rule — a template that
+fails to reconcile emits nothing. A published pattern restating a built-in by id replaces it rather
+than stacking on top, so a correction is not shadowed by the version it corrects.
 
 ### The parts
 
 - `ScanItemsReader` — the one deterministic entry for a scan's line items: each reading in turn
-  (geometric reconstruction, then the pattern battery), all held to the same bar — rows whose own
-  arithmetic holds and whose sum is a figure the document prints. Items or nothing, never a guess.
+  (geometric reconstruction, then the pattern battery), all held to the same bar — rows whose sum is
+  a figure the document prints, and whose own arithmetic holds where they print it. Items or
+  nothing, never a guess.
 - `ScanReading.of` — the entry point; iterates footer candidates × item patterns.
 - `LineItemBattery` — the patterns, strictest first, and the arithmetic that accepts one. Order is the
   whole priority mechanism.
 - `ReceiptSections` — splits the OCR text into header/items/footer, and keeps the geometric
   reconstruction apart from the reading-order text. Counting both would let one row be read twice, and
   then no sum can reconcile.
-- `TableItemsPreParse` / `ColumnRoleInference` / `ColumnHeaderDetector` — the columnar path, which
-  resolves which column is which by arithmetic rather than by declared order.
+- `TableItemsPreParse` / `ColumnRoleInference` — the columnar path, which resolves which column is
+  which by arithmetic rather than by declared order. `ColumnHeaderDetector` reads that order out of
+  a table's heading row, but no reading calls it.
 - `CursorScanner` — two cursors over the whole text, for pages that arrived with no usable structure.
 - `InvoiceTotalsReconciler` — the verdicts (`RECONCILED`, `UNTESTABLE`, …), the repair of shifted
   captions, and the rule that a candidate which is a tax component of another is not the total.
@@ -3154,11 +3278,13 @@ shaped, unconsciously, to fit the code it exercises. `scan-bank-slip.txt` alone 
 
 ### Schema catalogue (`:core:services`)
 
-`SchemaCatalog` is what a satellite asks "which schemas exist, and where do they come from" — the
-bundled copy shipped in assets, or the signed remote one fetched per app from its own repo URL. A
-fetched schema changes an install's behaviour, so it must carry a valid signature before it is
-allowed to: see `SchemaSignature`, and the monotonic-version rule that stops an old, validly-signed
-manifest being replayed over a newer one.
+`SchemaCatalog` holds every schema that the app has initialised, and refreshes or resets them all at
+once: the bundled copy shipped in assets, or the remote one fetched per app from its own repo URL. A
+fetched schema changes an install's behaviour, so one from the default repository must carry a valid
+signature before it is allowed to; a fork cannot sign with that key, so its schemas are taken as
+unverified. See `SchemaSignature`. A manifest whose serial is lower than the last accepted one is
+refused; an equal one passes. That stops an old, validly-signed manifest being replayed over a newer
+one.
 
 ---
 
@@ -3166,61 +3292,70 @@ manifest being replayed over a newer one.
 
 A city name on a record, resolved without a map SDK and without a Google dependency.
 
-**`VoxLocationResolver`** answers one question — what to call where you are — from three sources in
-order of cost: a cached fix, a live one, or a home town somebody typed. **`LocationCacheTtl`** is why
-the cache exists at all: a phone that has not moved does not need its radio woken for every capture,
-and a fix minutes old is the same answer a fresh one would give. `ResolvedLocation` carries which
-source answered, so a caller can tell a real fix from a fallback rather than treating them alike.
+**`VoxLocationResolver`** answers one question — where you are, and with a geocoder what to call it
+— from three sources in order: a live fix (the phone's last-known one, else a fresh one), a cached
+one, or a home town somebody typed. The cache answers when the phone gives no live fix, for as long
+as **`LocationCacheTtl`** lets it. `ResolvedLocation` carries which source answered, so a caller can
+tell a real fix from a fallback rather than treating them alike.
 
-**`VoxNominatimGeocoder`** turns coordinates into a name against OpenStreetMap's Nominatim — an
-open service rather than a bundled SDK, consistent with the rest of the suite. Queries are
-diacritic-folded before matching, so a place typed without them still finds itself. `VoxPlace` and
-`LocationPart` keep the pieces a caller may want separately (city, county, country) rather than one
-formatted string nothing can take apart.
+**`VoxNominatimGeocoder`** turns coordinates into a name against OpenStreetMap's Nominatim — an open
+service rather than a bundled SDK, consistent with the rest of the suite — and searches places by
+name. Queries are diacritic-folded before they leave the device, so a place typed without them still
+finds itself. `LocationPart` lets a caller ask for the pieces it wants (city, subdivision, country);
+`VoxPlace` is one hit of a search, with a short name, the full one and the coordinates.
 
-**`VoxLocationField` / `VoxLocationSettingsCard`** are the shared UI: a field with a picker on every
-screen that records a place, and one settings card for the cache TTL, the home town and the "always
-use this location" switch that skips GPS entirely. Four screens across three apps use the field, which
-is the reason it is here rather than in any one of them.
+**`VoxLocationField` / `VoxLocationSettingsCard`** are the shared UI: a field with a picker for a
+place, and one settings card for the cache TTL, the home town and the "always use this location"
+switch that skips GPS entirely. The expense editor, Calendar's entry editor and to-do card, and the
+settings card itself use the field, which is the reason it is here rather than in any one of them.
 
-`EphemeralLocationStore` holds a fix for the length of one capture — long enough for a reply to come
-back and be filed, short enough that nothing outlives the record it was for.
+`EphemeralLocationStore` remembers nothing: every read answers empty and every write is dropped, so
+a resolver built on it has its live step alone. Calendar uses it, since it keeps no cache and no
+home town.
 
 ---
 
-## 27. Backup, and Sync Between Two Phones (`:core:backup`, `:core:voxconnect`)
+## 27. Backup (`:core:backup`), Sync Between Two Phones, and the Bridge to a PC (`:core:voxconnect`)
 
-**`:core:backup`** is the shape every app's export/import takes, so that Vox Hub can drive all six
-without knowing what any of them stores. `VoxBackupDocument` is the envelope; each app fills its own
-section. `VoxSettingsRoundTrip` is what keeps a settings backup honest — a field added to an app's
-settings travels without anybody remembering to add it to a hand-written allowlist, which is the
-failure that loses a setting silently. `VoxBiometricGate` refuses an export or import while an app is
-locked, so a lock is not merely a UI state. `VoxSnapshotReplaceImporter` implements the three restore
-modes (merge, additive, full override) once rather than six times, and `mergeByName` is the shared
-"land on the row this device already has" rule that keeps a restore from duplicating what it finds.
+**`:core:backup`** is the shape every app's export/import takes, so that Vox Hub can drive each of
+them without knowing what any of them stores. `VoxBackupDocument` is the envelope; each app fills
+its own section. `VoxSettingsRoundTrip` is what keeps a settings backup honest — a field added to an
+app's settings travels without anybody remembering to add it to a hand-written allowlist, which is
+the failure that loses a setting silently. `VoxBiometricGate` refuses an export or import of Notes,
+Expenses and Calendar while the app is locked, so a lock is not merely a UI state.
+`VoxSnapshotReplaceImporter` implements the three restore modes (merge, additive, full override)
+once rather than once per app, and `mergeByName` is the shared "land on the row this device already
+has" rule that keeps a restore from duplicating what it finds.
 
-**`:core:voxconnect`** is sync between two phones with no cloud in the middle. `VoxConnectPairing`
-exchanges keys over NFC — a tap is a proof of proximity no network can forge — and the transfer
-itself runs over Bluetooth through `VoxConnectServer`, since NFC carries a key comfortably and a
-database not at all. `AesGcmCipher` encrypts the payload with the paired key; `PairedDeviceStore`
-remembers which devices are trusted. A QR path (`VoxConnectQrScanner`) exists for devices whose NFC
-cannot be used to read its own address — a platform restriction that shaped the design rather than a
-preference.
+The sync between two phones has no cloud in the middle. It lives in `vox-hub`'s `domain/sync/`: the
+phones exchange a key over NFC — a tap is a proof of proximity no network can forge — and the
+transfer itself runs over Bluetooth, since NFC carries a key comfortably and a database not at all
+(see [Peer-to-peer device sync](#peer-to-peer-device-sync-op_sync_export--op_sync_merge)).
+`:core:voxconnect`'s `AesGcmCipher` encrypts the payload with that key.
 
-Merging is `:core:datahygiene`'s job, not this module's: what arrives is a delta, and which side of a
-conflict wins is a data question rather than a transport one — see §21.
+**`:core:voxconnect`** is, beyond that cipher, the bridge from Vox Hub to a VoxConnect client on a
+PC in the same local network. `VoxConnectServer` is an HTTP and WebSocket server inside Hub that
+passes a paired client's commands on to the apps the user allowed. The PC shows a QR code,
+`VoxConnectQrScanner` reads it with the phone's camera, `VoxConnectPairing` pushes a fresh session
+key to the PC, and `PairedDeviceStore` remembers which devices are trusted. The body of a command
+and each response to a paired client are encrypted with the session key.
+
+Merging what a sync brings is `:core:datahygiene`'s job, not the transport's: what arrives is a
+delta, and which side of a conflict wins is a data question rather than a transport one — see §21.
 
 ---
 
 ## 28. Home-Screen Widgets (`:core:widget`)
 
-Jetpack Glance widgets across four apps, sharing the parts that would otherwise be written four
-times: `WidgetDayFormats` and `DaySeparatorStyle` (how a day is headed and divided), `WidgetDayChrome`
-(the border, the today tint, the padding a widget is given), and `WidgetScanRow` (the capture row a
-widget offers).
+Jetpack Glance widgets in Notes, Expenses and Calendar, sharing the parts that would otherwise be
+written in each: `VoxWidgetScaffold` (the frame), `WidgetDayFormats` and `DaySeparatorStyle` (how a
+day is headed and divided), `WidgetDayChrome` (the border, and how today is marked), and
+`WidgetScanRow` (the capture row a widget offers). Commander's `SpeakWidget` is a single button and
+shares none of them.
 
-The constraint that shapes all of it: a Glance widget renders no vectors of its own and holds no
-session. That is why a category's icon is stored as text (§ the `:core:design` shared components) —
-text survives into a widget where a drawable reference would not — and why every widget reads its
-data through the app's state manager rather than caching its own, since a widget woken by the system
-has no idea how long it has been asleep.
+The constraint that shapes all of it: a Glance widget renders no vectors of its own, and what it
+reads outside its composition stays as it was for as long as its session lives. That is why a
+category's icon is stored as text (§ the `:core:design` shared components) — text survives into a
+widget where a drawable reference would not — and why every widget with data collects it inside the
+composition, as flows of its app's repository and state manager, rather than caching its own, since
+a widget woken by the system has no idea how long it has been asleep.
