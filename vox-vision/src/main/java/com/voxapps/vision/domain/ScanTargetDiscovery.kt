@@ -5,15 +5,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import com.voxapps.ipc.VoxIpc
 
-/** A same-signature app that can receive a scan's raw OCR text (see [VoxIpc.META_OCR_TASK]). */
+/** An installed app that can receive a scan's raw OCR text (see [VoxIpc.META_OCR_TASK]). Its
+ *  signature is not checked here: [OcrResultSender] refuses to send to an app of another signer. */
 data class ScanTarget(val packageName: String, val task: String, val label: String)
 
 /**
- * Discovers installed apps that can receive a Vision scan — mirrors Commander's
- * `VoxAppsDiscovery.discover()` (`queryBroadcastReceivers` + `GET_META_DATA`), just scoped to the
- * OCR-result contract instead of the command contract. A new satellite (e.g. a future Calendar app)
- * needs zero Vision code changes to show up here: it only has to declare an `OcrResultReceiver` with
- * the `com.voxapps.vox.ocr.task` meta-data, guarded by the shared `:core:ipc`-declared
+ * Discovers installed apps that can receive a Vision scan — mirrors `VoxAppsDiscovery.discover()` of
+ * `:core:ipc` (`queryBroadcastReceivers` + `GET_META_DATA`), just scoped to the OCR-result contract
+ * instead of the command contract. A new satellite needs zero Vision code changes to show up here: it
+ * only has to declare an `OcrResultReceiver` for [VoxIpc.ACTION_OCR_RESULT] with the
+ * `com.voxapps.vox.ocr.task` meta-data, guarded by the shared `:core:ipc`-declared
  * `com.voxapps.vox.permission.OCR_RESULT` permission.
  */
 object ScanTargetDiscovery {

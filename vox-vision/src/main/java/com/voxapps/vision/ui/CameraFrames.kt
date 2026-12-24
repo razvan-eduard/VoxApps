@@ -10,19 +10,16 @@ import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 
-/**
+/*
  * The frame plumbing both camera screens stand on.
  *
- * [VisionScreen] and [LiveViewScreen] are deliberately separate screens — one captures for a
+ * VisionScreen and LiveViewScreen are deliberately separate screens — one captures for a
  * caller, one reads in place — but underneath they are the same camera: the same analysis stream,
  * the same rotation constant, the same coordinate correction, and above all the same native lock.
- * What lives here is exactly that shared floor, so neither screen reaches into the other and the
- * lock can never accidentally become two locks.
+ * What lives here is that shared floor, so neither screen reaches into the other for any of it, and
+ * the lock can never accidentally become two locks.
  */
 
-/** Floor for the live framing analysis on a background executor (see LaunchedEffect(cameraController)
- *  in [VisionScreen]) — a safety cap on CPU/battery use, not the target rate; actual throughput is
- *  paced by how long each frame's OpenCV processing takes on the device. */
 /**
  * The analysis stream's requested resolution (pre-rotation). Both camera screens ask for the same
  * frame size so geometry tuned on one (contour thresholds, text legibility) holds on the other;
@@ -30,6 +27,9 @@ import org.opencv.core.Mat
  */
 internal val ANALYSIS_RESOLUTION = android.util.Size(1280, 960)
 
+/** Floor for the live framing analysis on a background executor (see LaunchedEffect(cameraController)
+ *  in [VisionScreen]) — a safety cap on CPU/battery use, not the target rate; actual throughput is
+ *  paced by how long each frame's OpenCV processing takes on the device. */
 internal const val ANALYSIS_INTERVAL_MS = 80L
 
 /** Floor used instead of [ANALYSIS_INTERVAL_MS] once the ML corner detector (see
@@ -60,9 +60,8 @@ internal fun boundsClose(a: DocumentCropper.LiveBounds, b: DocumentCropper.LiveB
  * Corrects [bounds] — normalized 0..1 coordinates of the *full* analysis frame — for PreviewView's
  * FIT_CENTER letterboxing, so the drawn box (which shares the same full-size Canvas as the preview
  * box) lines up with where the video content actually sits within that box instead of assuming the
- * video fills it edge to edge. Confirmed on-device via logging both sides: the analysis frame's
- * rotated aspect ratio (e.g. 960x1280 = 0.75) and the actual measured preview box (e.g. 1184x2022 =
- * 0.586) routinely differ — with FIT_CENTER (see the PreviewView factory's doc comment for why that's
+ * video fills it edge to edge. The rotated aspect ratio of the analysis frame need not match that of
+ * the measured preview box — with FIT_CENTER (see the PreviewView factory's doc comment for why that's
  * used over the default FILL_CENTER), the mismatch shows up as letterbox/pillarbox bars rather than a
  * crop, so every detection stays representable (nothing gets clipped away) — this only needs to
  * offset and rescale into the letterboxed sub-rectangle, never drop a result.
@@ -100,14 +99,17 @@ internal fun remapForPreviewCrop(
 }
 
 /**
- * Guards every native OpenCV/OCR entry point the camera screens call into — the live-preview
- * analyzers' [DocumentCropper.detectLiveBounds] (each on its screen's own dedicated
- * single-thread executor) and the capture pipeline's [DocumentCropper.crop]/OCR-engine
+ * Guards the native OpenCV/OCR calls of both camera screens — the live-preview analyzers'
+ * [DocumentCropper.detectLiveBounds] (each on its screen's own dedicated single-thread executor),
+ * [LiveViewScreen]'s own OCR read (its analyzer thread waits while the engine runs it on a
+ * `Dispatchers.IO` thread), and the capture pipeline's [DocumentCropper.crop]/OCR-engine
  * `recognize()` calls (on `Dispatchers.IO` threads, see `finishRecognition` in [VisionScreen]).
  * The Compose-state gates in each screen (`isRecognizing`/`engineReady`/…) only block *new*
  * analyzer ticks from being scheduled, they don't stop an already-running tick's native calls from
- * overlapping a concurrent capture's native calls, which produced a native SIGSEGV inside
- * libopencv on-device. A coroutine [Mutex] rather than a plain `java.util.concurrent.locks.Lock`
+ * overlapping a concurrent capture's native calls, and two threads inside libopencv at once can end
+ * the process in a native crash.
+ *
+ * A coroutine [Mutex] rather than a plain `java.util.concurrent.locks.Lock`
  * is deliberate: the OCR call needs a suspend function (the OCR engine's `recognize()`) to run
  * *inside* the locked section, and the Kotlin compiler flags that as a hard error for a plain
  * `Lock`/`synchronized` ("suspension point is inside a critical section" — a real hazard for
@@ -128,15 +130,13 @@ internal val nativeCvLock = Mutex()
  * which LifecycleCameraController drives from a live accelerometer-based OrientationEventListener
  * (see androidx.camera.view.RotationProvider) that can misjudge the phone's tilt shot to shot,
  * especially when photographing something held at an angle rather than a phone held dead level.
- * Confirmed on-device: within one batch session, consecutive captures alternated between
- * rotationDegrees 90 and 0 with the phone held the same way throughout, and the "0" shots came back
- * as raw, unrotated (landscape) sensor frames — CameraX believed the phone was in landscape for
- * those specific shots. Since this app is locked to portrait (screenOrientation="portrait") and
- * always uses the back camera, the correct rotation is always this one fixed value; querying it once
- * from CameraCharacteristics and using it for every capture sidesteps CameraX's live tracking
- * entirely instead of trying to stabilize it. LifecycleCameraController exposes no public API to
- * override or disable that listener, so this is the only fix available short of replacing it with a
- * manually-bound ProcessCameraProvider setup.
+ * On a misjudged tilt it says landscape for a phone held upright, and a shot rotated by that value
+ * stays a raw, unrotated sensor frame. Since this app is locked to portrait
+ * (screenOrientation="portrait") and always uses the back camera, the correct rotation is always this
+ * one fixed value; querying it once from CameraCharacteristics and using it for every capture
+ * sidesteps CameraX's live tracking entirely instead of trying to stabilize it.
+ * LifecycleCameraController exposes no public API to override or disable that listener; the
+ * alternative is a manually-bound ProcessCameraProvider setup.
  */
 internal fun backCameraSensorOrientation(context: Context): Int {
     return try {
@@ -208,19 +208,19 @@ internal fun yuvImageProxyToColorBitmap(image: ImageProxy, rotationDegrees: Int)
 
 /**
  * Builds a grayscale [Mat] directly from an [ImageProxy]'s Y-plane (YUV_420_888's luminance channel
- * is already single-channel grayscale) — used by the live auto-capture framing check, skipping the
- * full YUV->RGB conversion + Bitmap allocation the actual capture path needs, since contour detection
- * only needs luminance. Handles row-stride padding (the Y-plane's stride can exceed the image width).
+ * is already single-channel grayscale) — used by the live framing check of both camera screens,
+ * skipping the full YUV->RGB conversion + Bitmap allocation of [yuvImageProxyToColorBitmap], since
+ * contour detection only needs luminance. Handles row-stride padding (the Y-plane's stride can exceed
+ * the image width).
  *
  * Rotated by [rotationDegrees] — the same fixed, hardware [CameraCharacteristics.SENSOR_ORIENTATION]
  * value ([backCameraSensorOrientation]) used for captures, *not* [ImageProxy.getImageInfo]'s own
  * `rotationDegrees` — so [DocumentCropper.detectLiveBounds]'s returned box can be drawn directly over
- * the preview without the caller needing to redo the rotation math itself. Confirmed on-device: using
- * the live per-frame value here reproduced the exact same accelerometer misread already root-caused
- * for capture rotation (see `imageProxyToBitmap`'s doc comment in [VisionScreen]) — an occasional
- * wrongly-rotated analysis frame makes the detected box's coordinates transposed relative to the
- * correctly-oriented preview, rendering as a box that's the wrong shape or partially off-screen even
- * when the document is well-centered.
+ * the preview without the caller needing to redo the rotation math itself. The live per-frame value
+ * can misjudge the phone's tilt (see [backCameraSensorOrientation]), and a wrongly-rotated analysis
+ * frame makes the detected box's coordinates transposed relative to the correctly-oriented preview,
+ * rendering as a box that's the wrong shape or partially off-screen even when the document is
+ * well-centered.
  */
 internal fun yPlaneToGrayMat(image: ImageProxy, rotationDegrees: Int): Mat {
     val plane = image.planes[0]

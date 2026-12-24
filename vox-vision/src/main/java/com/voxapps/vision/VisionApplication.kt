@@ -19,8 +19,8 @@ class VisionApplication : Application() {
         super.onCreate()
         container = VisionContainer(this)
 
-        // Keep the shared Logger in sync with the persisted debug-logging/toasts flags (previously
-        // unwired here — the Settings toggles existed but never actually reached Logger).
+        // Keep the shared Logger in sync with the persisted debug-logging/toasts flags, which the
+        // Settings toggles write.
         Logger.initialize(this, "VoxVision")
         container.settingsRepository.debugLoggingEnabledFlow
             .combine(container.settingsRepository.debugToastsEnabledFlow) { logging, toasts -> logging to toasts }

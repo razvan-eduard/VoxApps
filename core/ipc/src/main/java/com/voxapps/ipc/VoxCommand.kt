@@ -41,7 +41,8 @@ data class VoxCommand(
      *  [VoxIpc.OP_SYNC_EXPORT]'s doc comment) to restrict the export to: bank accounts for Expenses,
      *  categories for Notes, calendars for Calendar. Null means everything is in scope; an EMPTY
      *  list means nothing is — the two are distinct on purpose, so an opt-in app with no containers
-     *  shared yet exports nothing rather than everything. */
+     *  shared yet exports nothing rather than everything. At the sync level ALL, which Calendar does
+     *  not have, the list is ignored. */
     val scopeNames: List<String>? = null,
     /** [VoxIpc.OP_SYNC_EXPORT]: record uids to include regardless of watermark, sync level, or
      *  scope — the manual "sync with device" push queue. [VoxIpc.OP_ENQUEUE_PUSH]: the uids being

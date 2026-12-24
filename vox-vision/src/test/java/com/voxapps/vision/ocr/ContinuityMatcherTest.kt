@@ -28,7 +28,7 @@ class ContinuityMatcherTest {
     fun `lazy strictness tolerates weaker overlap than strict`() {
         // A genuine 3-word matching run, but with OCR noise on 2 of those 3 words ("total"/"toal",
         // "exactly"/"exactli") — only LAZY's low ratio bar (0.2) survives that much internal noise;
-        // MEDIUM/STRICT's floor (5 words) also never even reaches this 3-word run at all. Vocabulary
+        // MEDIUM's and STRICT's floors also never even reach this 3-word run at all. Vocabulary
         // otherwise fully disjoint between the two texts so no coincidental shared word elsewhere can
         // accidentally satisfy either check.
         val previous = "alpha bravo charlie delta echo total exactly lapte"
@@ -146,7 +146,7 @@ class ContinuityMatcherTest {
     }
 
     // --- Stitched, row-ordered text ---
-    // OCR now emits reading-order rows (see RowClusterer), so in stitch mode the newlines ARE the
+    // OCR emits reading-order rows (see RowClusterer), so in stitch mode the newlines ARE the
     // row boundaries of one long receipt photographed as overlapping close-ups. The seam trims
     // must remove words at the seam without reformatting what survives — flattening the kept rows
     // to one line would undo the row assembly for every shot after the first.

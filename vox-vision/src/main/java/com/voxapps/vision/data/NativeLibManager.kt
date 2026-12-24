@@ -7,14 +7,14 @@ import com.voxapps.vision.BuildConfig
  * Vision's native payload: ONNX Runtime and the OpenCV set the OCR pipeline links against.
  *
  * Everything here is what this app *is* — there is no Vision without OCR — so in `minimal` these
- * ship inside the APK and nothing is fetched at launch. `full` keeps them out and downloads them on
- * the splash, which is what the 30MB IzzyOnDroid limit once required.
+ * ship inside the APK and none of them is fetched at launch. A release build in `full` keeps them
+ * out and downloads them on the splash; a debug build packs them in both modes.
  *
  * Order matters: [NativeLibs.loadAll] uses System.load() for fetched files, which needs each
- * dependency loaded first. Chain confirmed via `readelf -d`:
+ * dependency loaded first. The chain, from the NEEDED entries that `readelf -d` lists:
  * core → flann → geometry → imgproc → imgcodecs → {features, stereo} → java5.
- * java5's own NEEDED entries list features/stereo directly, even with calib3d/features2d disabled at
- * build time, which is easy to miss because nothing in this app calls their APIs.
+ * java5's own NEEDED entries list features/stereo directly, which is easy to miss because nothing in
+ * this app calls their APIs.
  */
 object NativeLibManager : NativeLibs(
     tagPrefix = "vision",

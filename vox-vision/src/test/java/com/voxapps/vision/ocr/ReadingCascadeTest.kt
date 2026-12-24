@@ -14,7 +14,7 @@ import org.junit.Test
  */
 class ReadingCascadeTest {
 
-    /** Twelve rows of two at their own unit price, summing to the 18.36 the table itself prints. */
+    /** Rows whose values add up to the total the table itself prints: the page that closes. */
     private val readable: String = run {
         val unitPrices = listOf(2.35, 1.62, 1.61, 0.60, 1.00, 0.24, 0.10, 0.50, 0.12, 0.14, 0.70, 0.20)
         val rows = unitPrices.mapIndexed { index, unit ->

@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 /**
- * Persisted Vision settings. Deliberately not split into a full interface/impl pair like Notes'
- * settings — Vision has very few settings today.
+ * Persisted Vision settings. Deliberately one class, not split into a full interface/impl pair like
+ * Notes' settings.
  */
 class VisionSettingsRepository(context: Context) {
 
@@ -86,8 +86,8 @@ class VisionSettingsRepository(context: Context) {
     /**
      * How eagerly the live camera preview auto-triggers a capture once it thinks a document is
      * framed (see [com.voxapps.vision.ocr.DocumentCropper.DetectionSensitivity]) — does not affect the
-     * final auto-crop step run on the captured photo, which always uses its own fixed, stricter
-     * threshold regardless of this setting.
+     * final auto-crop step run on the captured photo, which always uses its own fixed thresholds
+     * regardless of this setting.
      */
     val autoTriggerSensitivityFlow: Flow<String> =
         dataStore.data.map { it[Keys.AUTO_TRIGGER_SENSITIVITY] ?: DEFAULT_SENSITIVITY }
@@ -101,9 +101,9 @@ class VisionSettingsRepository(context: Context) {
      * "a document is framed" (contour size threshold) at all; this controls what happens once a
      * document has been framed: [AUTO_CAPTURE_MANUAL] means capture never fires on its own (only the
      * manual capture button does), any other value is the number of seconds the framing must hold
-     * before auto-capture fires on its own — see `com.voxapps.vision.ui.VisionScreen`'s
-     * `LaunchedEffect(cameraController)`. Replaces the old implicit tick-count "capture speed" setting
-     * with an explicit, user-facing delay.
+     * before auto-capture fires on its own, in the one mode that has it: a batch or stitch session
+     * captures by the button alone. See `com.voxapps.vision.ui.VisionScreen`'s
+     * `LaunchedEffect(cameraController)`.
      */
     val autoCaptureDelaySecondsFlow: Flow<Int> =
         dataStore.data.map { it[Keys.AUTO_CAPTURE_DELAY_SECONDS] ?: DEFAULT_AUTO_CAPTURE_DELAY }
@@ -138,8 +138,9 @@ class VisionSettingsRepository(context: Context) {
      * Off by default — attaching a photo costs real LLM tokens on top of the (free, local) OCR text
      * this app already provides, so it's an opt-in, not an opt-out. When off, this app never prepares
      * or offers an AI-attachment copy at all (see [com.voxapps.vision.ui.captureAndRecognize]) —
-     * downstream consumers (Expenses/Notes) never receive one to attach regardless of their own
-     * per-satellite toggles.
+     * Notes and Calendar, which attach that copy, never receive one regardless of their own
+     * per-satellite toggles. Expenses does not read it: its own toggles decide whether it attaches
+     * the photo it staged from the reply.
      */
     val sendPhotoToAiFlow: Flow<Boolean> = dataStore.data.map { it[Keys.SEND_PHOTO_TO_AI] ?: false }
 

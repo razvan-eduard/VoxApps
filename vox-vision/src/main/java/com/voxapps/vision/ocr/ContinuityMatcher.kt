@@ -10,9 +10,9 @@ package com.voxapps.vision.ocr
  * bottom edge can bisect a text row, and OCR reads that partial row as a short garbled fragment right at
  * the very start or end of the shot's recognized text — exactly where a naive "compare the literal last
  * N words against the literal first N words" check would look. [findAlignment] tolerates this: it
- * searches outward from a zero-noise assumption (fast path, matches what a clean edge would need) for a
- * genuine matching word run a few words further in, treating anything strictly between the true seam and
- * either shot's physical edge as discardable OCR noise rather than real content.
+ * searches outward from a zero-noise assumption (what a clean edge would need) for a genuine matching
+ * word run a few words further in, treating anything strictly between the true seam and either shot's
+ * physical edge as discardable OCR noise rather than real content.
  */
 object ContinuityMatcher {
 
@@ -60,17 +60,18 @@ object ContinuityMatcher {
      * Finds the seam between [previousText]'s tail and [nextText]'s head, tolerating up to
      * [MAX_POISON_WORDS] of leading/trailing noise on either side (e.g. a text row bisected by the
      * photo's physical frame edge — see the class doc comment). Considers every noise-tolerance
-     * combination up to that bound and every candidate run length within each, then picks the single
-     * BEST candidate by match ratio first (an ordered, position-matched comparison, not a set overlap —
-     * finding a cut point needs an actual repeated run), run length second, total noise skipped third.
+     * combination up to that bound and, within each, the longest run length that clears the threshold,
+     * then picks the single BEST candidate by match ratio first (an ordered, position-matched
+     * comparison, not a set overlap — finding a cut point needs an actual repeated run), run length
+     * second, total noise skipped third.
      *
      * Ratio must dominate the choice, not just clear the pass/fail threshold: without this, a large
      * zero-noise window can "absorb" several genuinely mismatched trailing words and still clear a lax
      * threshold (e.g. 7 real matches + 3 real mismatches in a 10-word window is 70%, which clears MEDIUM's
      * 50% bar) — even though a smaller, noise-skipping window elsewhere scores a much more confident
-     * near-100% match. Picking the first pass/fail success (as an earlier version of this search did)
-     * would keep the former and never even look for the latter, quietly gluing 2-3 real trailing words
-     * from the wrong shot onto the kept/trimmed overlap instead of correctly treating them as new content.
+     * near-100% match. Picking the first pass/fail success would keep the former and never even look
+     * for the latter, quietly gluing 2-3 real trailing words from the wrong shot onto the kept/trimmed
+     * overlap instead of correctly treating them as new content.
      *
      * Returns null if no candidate anywhere clears [requiredOverlapRatio] — the caller then treats the
      * pair as not continuous.
@@ -102,8 +103,8 @@ object ContinuityMatcher {
                 // exactly repeated still counts as a confirmed match instead of silently requiring more
                 // words than exist.
                 val effectiveMinK = minOf(minK, maxK)
-                // Largest k first per poison combo — only the best-scoring k at each combo can ever win
-                // overall, so smaller k there is never worth recording once one clears the threshold.
+                // Largest k first per poison combo, and the first k that clears the threshold is this
+                // combo's only candidate: a smaller k is not tried after it, whatever its ratio.
                 for (k in maxK downTo effectiveMinK) {
                     val prevSuffix = prevSlice.takeLast(k)
                     val nextPrefix = nextSlice.take(k)
@@ -138,11 +139,11 @@ object ContinuityMatcher {
     }
 
     // Both trims cut the ORIGINAL text at word boundaries and keep every character between the
-    // surviving words verbatim. Rebuilding from split words joined with spaces — the previous
-    // form — flattened newlines out of whatever it touched, and the matched run is always
-    // dropped from a fresh shot, so every stitched shot after the first lost its line structure.
-    // Once OCR emits reading-order rows, those newlines are the row boundaries every consumer
-    // depends on; a trim's job is to remove words at an edge, not to reformat the document.
+    // surviving words verbatim. Rebuilding from split words joined with spaces would flatten the
+    // newlines out of whatever it touches, and the matched run is always dropped from a shot that
+    // aligns with the one before it, so each such shot would lose its line structure. OCR emits
+    // reading-order rows, so those newlines are the row boundaries every consumer depends on; a
+    // trim's job is to remove words at an edge, not to reformat the document.
     private val wordRun = Regex("\\S+")
 
     private fun dropLastWords(text: String, count: Int): String {
@@ -171,10 +172,10 @@ object ContinuityMatcher {
      * Computes how to join [previousKeptText] (the previous shot's already-accepted, already-seam-
      * trimmed text — its tail is still raw, since only [alignForStitch] ever trims a tail, and only once
      * a following shot's alignment against it is known) with [nextText] (a fresh, untrimmed shot). Word
-     * boundaries are found on the ORIGINAL (not lowercased/stripped) text so casing and punctuation in
-     * the kept portions survive untouched; only whitespace between words is normalized to a single space.
-     * Returns null if [findAlignment] finds no genuine seam — the caller should then keep both texts
-     * whole rather than risk cutting real content on an unconfirmed guess.
+     * boundaries are found on the ORIGINAL (not lowercased/stripped) text, and whatever stands between
+     * the kept words stays as it is, so casing, punctuation and line breaks in the kept portions survive
+     * untouched. Returns null if [findAlignment] finds no genuine seam — the caller should then keep
+     * both texts whole rather than risk cutting real content on an unconfirmed guess.
      */
     fun alignForStitch(previousKeptText: String, nextText: String, strictness: Strictness): StitchAlignment? {
         val alignment = findAlignment(previousKeptText, nextText, strictness) ?: return null

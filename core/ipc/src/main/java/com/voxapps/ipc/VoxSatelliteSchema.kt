@@ -4,18 +4,18 @@ import org.json.JSONObject
 
 /**
  * A satellite's contract for the collapsed voice-command extraction flow (see [VoxIpc.OP_GET_SCHEMA]/
- * [VoxIpc.ACTION_SCHEMA_CHANGED]). Commander fetches this once (proactively, from Integrations) and
- * caches it — it is *not* re-fetched per voice command.
+ * [VoxIpc.ACTION_SCHEMA_CHANGED]). Commander fetches this proactively, from Integrations, and caches
+ * it — it is *not* re-fetched per voice command.
  *
  * [needsExtractionPass] answers "does this satellite need a second LLM call after Commander's own
  * classification call" — required, never defaulted. A missing value on parse is treated as a malformed
- * contract ([fromJson] returns null), surfaced by the caller as a visible error rather than silently
- * assumed `false`; see the plan's reasoning for why a hidden default would just reintroduce the same
- * per-domain special-casing this contract exists to remove.
+ * contract ([fromJson] returns null): a refresh from Integrations then shows as failed, and the
+ * contract that is cached, if any, stays. A silent `false` would show as refreshed and take its place,
+ * and Commander would send the bare command to a satellite that needs the pass.
  *
- * [promptTemplate] is the satellite's own, fully-owned prompt text — hand-authored reasoning rules,
- * its KSP-generated field schema, and its current dynamic context (categories/currency/language or
- * equivalent) all pre-interpolated by the satellite at fetch/push time, with exactly one placeholder,
+ * [promptTemplate] is the satellite's own, fully-owned prompt text — hand-authored reasoning rules
+ * and field list, and its current dynamic context (categories/currency/language or equivalent), all
+ * pre-interpolated by the satellite at fetch/push time, with exactly one placeholder,
  * [INPUT_PLACEHOLDER], marking where Commander substitutes the per-command decomposition. Commander
  * never inspects or reconstructs this text — it only performs the one substitution and runs the LLM
  * call. Empty when [needsExtractionPass] is `false` (nothing to run a second pass with).
@@ -27,7 +27,7 @@ import org.json.JSONObject
  * [taskId] is the satellite-owned task identifier (e.g. Expenses' `LlmTasks.EXPENSE_PARSE`) Commander
  * must stamp on the [com.voxapps.ipc.VoxLlmResult] it delivers after running pass 2 — these strings
  * are owned entirely by each satellite's own `LlmResultReceiver` dispatch, never read or validated by
- * Commander, exactly like today's generic-LLM-hook `VoxLlmRequest.task`/`VoxLlmResult.task`. Empty
+ * Commander, exactly like the generic LLM hook's `VoxLlmRequest.task`/`VoxLlmResult.task`. Empty
  * when [needsExtractionPass] is `false` (no delivery of this shape happens).
  */
 data class VoxSatelliteSchema(

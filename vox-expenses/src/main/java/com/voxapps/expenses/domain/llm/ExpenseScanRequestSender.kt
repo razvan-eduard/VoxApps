@@ -50,13 +50,12 @@ object ExpenseScanRequestSender {
      * [com.voxapps.expenses.receiver.OcrResultReceiver] writes each page's `.txt` sibling from the
      * batch-shaped reply, leaving a page whose fresh read failed on its previous text.
      *
-     * skipCrop, always: the members this path mostly carries are already flat — a picked PDF's
-     * rendered pages by construction, stitch members and capture-reply copies because Vision cropped
-     * them before they were ever staged. Re-cropping a flat render is not just useless, it does
-     * harm: edge detection over a white full-bleed page can hand the OCR a degenerate region, on
-     * which native inference can fail. The one member kind that genuinely arrives uncropped — a
-     * gallery multi-select photo — trades crop quality for that stability here; its single-file
-     * rescan keeps the crop.
+     * skipCrop, always: the members this path mostly carries need no crop — a picked PDF's rendered
+     * pages are flat by construction, and a stitch member is a close-up that Vision itself leaves
+     * whole. Re-cropping a flat render is not just useless, it does harm: edge detection over a white
+     * full-bleed page can hand the OCR a degenerate region, on which native inference can fail. A
+     * gallery multi-select photo would gain from a crop and trades it for that stability here; its
+     * single-file rescan keeps the crop.
      */
     fun sendHeadlessGroupRescan(context: Context, expenseId: Long, dirName: String, fileNames: List<String>) {
         val uris = fileNames.map {

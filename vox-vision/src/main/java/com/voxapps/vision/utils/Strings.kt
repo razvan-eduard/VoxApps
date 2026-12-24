@@ -2,7 +2,8 @@ package com.voxapps.vision.utils
 
 /**
  * Technical ID constants for the localization system (mirrors vox-notes'/vox-commander's Strings.kt).
- * All user-facing text lives in the assets/translations JSON files, never here.
+ * Nothing in Vision reads them, since :core:i18n's LanguageManager has its own. No user-facing text
+ * lives here; the translated one is in the assets/translations JSON files.
  */
 object Strings {
     object Translations {

@@ -28,7 +28,7 @@ object ScanVariants {
         NORMAL,
 
         /**
-         * Adaptive threshold to pure black and white. The measured failure on these pages is uneven
+         * Adaptive threshold to pure black and white. What these pages suffer from is uneven
          * lighting across a large sheet, which a single global cut-off cannot answer — a threshold
          * computed per neighbourhood can, and it is what separates faint print from grey paper.
          */

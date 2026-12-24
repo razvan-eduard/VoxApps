@@ -1,6 +1,8 @@
 package com.voxapps.vision.ui
 
-/** A scan requested by another satellite via [com.voxapps.vision.receiver.OcrScanReceiver].
+/** What a scan is for and how it runs: another satellite's [com.voxapps.ipc.VoxOcrRequest], read from
+ *  the intent that opens [com.voxapps.vision.VisionActivity], or the request [VisionScreen] makes for a
+ *  target the user picks in standalone use.
  *  [imageUri] non-null means "run OCR against this existing image, no camera UI" — see
  *  [com.voxapps.ipc.VoxOcrRequest.imageUri]. [produceOCR] false means capture/crop/stage a photo but
  *  skip the OCR engine entirely — see [com.voxapps.ipc.VoxOcrRequest.produceOCR]. [captureMode]
@@ -19,6 +21,7 @@ data class PendingScanRequest(
     val produceOCR: Boolean = true,
     val captureMode: String = com.voxapps.ipc.VoxOcrRequest.CAPTURE_MODE_SINGLE,
     /** The caller declared a tabular document — see [com.voxapps.ipc.VoxOcrRequest.tableMode].
-     *  Advisory until the table structurer exists; reading-order rows are the answer either way. */
+     *  Advisory: the reading-order rows are the answer either way, and the table reconstruction, where
+     *  one comes out, follows them. */
     val tableMode: Boolean = false
 )

@@ -41,9 +41,10 @@ import com.voxapps.vision.domain.liveview.LiveViewCategories
 import kotlinx.coroutines.launch
 
 /**
- * LiveView's own settings page: the frame toggle, then one card per built-in kind — the same
- * exact/fuzzy switch the duplicate rules carry, with the target app underneath — and the person's
- * own categories, each a name, a pattern of theirs, and the app that receives what it matches.
+ * LiveView's own settings page, in three cards: the frame (its toggle, the detector's pace, how
+ * readily a reading is let go of, the result style), the built-in kinds that offer a choice — the
+ * same exact/fuzzy switch the duplicate rules carry, where the kind has one, with the added apps
+ * underneath — and the person's own categories, each a name, a pattern of theirs, and its own apps.
  */
 @Composable
 fun LiveViewSettingsPage(container: VisionContainer, modifier: Modifier = Modifier) {

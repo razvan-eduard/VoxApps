@@ -15,8 +15,8 @@ import org.json.JSONObject
  * [attachmentUri] optionally carries a content:// URI (the caller must have granted Commander read
  * access, e.g. via [android.content.Context.grantUriPermission]) to an image to attach alongside
  * [promptText] — only meaningful when the caller already confirmed Commander's configured engine is
- * multimodal (see `VoxCapabilityClient.isMultimodal`); ignored otherwise. Currently only used by
- * Expenses' receipt-scan flow.
+ * multimodal (see `VoxCapabilityClient.isMultimodal`); ignored otherwise. The scan flows of Expenses,
+ * Notes and Calendar send one.
  */
 data class VoxLlmRequest(
     val sourcePackage: String,

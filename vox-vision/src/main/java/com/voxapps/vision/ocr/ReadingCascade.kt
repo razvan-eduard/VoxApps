@@ -12,9 +12,9 @@ private const val TAG = "ReadingCascade"
  *
  * The judge is the arithmetic that already decides whether a scan was read at all: rows that sum to
  * one of the document's own totals to the cent. A pass that closes is kept; a pass that does not is
- * discarded whole. That is what makes trying more renderings safe — a worse rendering cannot leak a
- * figure into the result, because a rendering is accepted or rejected in one piece and never merged
- * with another.
+ * discarded whole, but for the first, whose text is the result when no pass closes. That is what makes
+ * trying more renderings safe — a worse rendering cannot leak a figure into the result, because a
+ * rendering is accepted or rejected in one piece and never merged with another.
  *
  * Cascade rather than parallel, deliberately. Recognition costs seconds, so a document that already
  * reads pays for exactly one pass; only a page that failed buys a second and a third. And the whole
@@ -24,8 +24,8 @@ private const val TAG = "ReadingCascade"
  * The gate here reads with the built-in patterns only: the per-vendor templates live in the app that
  * asked for the scan, and they are not worth copying across the bus to decide a retry. So this judge
  * is the stricter of the two — it can spend a pass on a page the caller would have read anyway,
- * which costs seconds, and it can hand over a page the caller still cannot read, which is exactly
- * what happens today. Neither can make a reading wrong.
+ * which costs seconds, and it can hand over a page the caller still cannot read. Neither can make a
+ * reading wrong.
  */
 object ReadingCascade {
 
@@ -64,9 +64,9 @@ object ReadingCascade {
         )
 
     /**
-     * The first text that closes, and the first text produced otherwise — never nothing, and never
-     * a later pass that failed, so a page that reads no better than before still reads exactly as
-     * well as before.
+     * The first text that closes, and the first text produced otherwise — never that of a later pass
+     * that failed, so a page on which no pass closes reads exactly as well as with one pass alone.
+     * Where none closes, the result is empty if that first text is, or if no pass produced one.
      */
     internal suspend fun choose(passes: List<Pass>): String {
         var first: String? = null
