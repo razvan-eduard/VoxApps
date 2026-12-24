@@ -5,12 +5,14 @@ package com.voxapps.commander.domain.engine
  * contexts, GPU delegates) which should be released under system memory pressure
  * (Application/Service onTrimMemory) without tearing down the whole component.
  *
- * Implementations must be able to transparently reload the released resource on
- * next use (lazy re-init), and must guard against releasing while actively in use
+ * The released resource has to be loaded again before the next use. An on-device LLM
+ * interpreter does that itself, and so does the Vosk wake-word engine when it is told to
+ * listen; any other [BaseVoxEngine] needs a load() from whoever owns it.
+ * Implementations must guard against releasing while actively in use
  * (e.g. mid-transcription/mid-generation) to avoid crashing an in-flight native call.
  *
- * Default implementation is a no-op, so lightweight components (API-based engines,
- * system TTS, etc.) don't need to override this.
+ * Default implementation is a no-op, so lightweight components such as the cloud
+ * interpreter don't need to override this.
  */
 interface MemoryManagedComponent {
     fun releaseForMemoryPressure() { /* no-op by default */ }

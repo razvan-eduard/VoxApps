@@ -19,12 +19,13 @@ import kotlinx.coroutines.runBlocking
 import kotlin.concurrent.thread
 
 /**
- * Runs a real GPU inference for one engine in an ISOLATED process (declared via android:process
- * in the manifest) — whisper transcribes a second of silence, llama decodes a grammar sentinel —
- * validating the entire GPU pipeline exactly as production uses it. If the GPU workload crashes
- * the process natively, only this process dies; the client observes the disconnect and
- * attributes it, keeping the main app crash-free. Which engine is probed rides in
- * [EXTRA_ENGINE] ([SettingsRepository.GPU_WHISPER] / [SettingsRepository.GPU_LLAMA]).
+ * Runs a real inference with the GPU switched on, for one engine, in an ISOLATED process (declared
+ * via android:process in the manifest) and through the pipeline that production uses: whisper
+ * transcribes a second of silence, and any answer passes; llama decodes a grammar sentinel, and
+ * only that answer passes.
+ * If the GPU workload crashes the process natively, only this process dies; the client observes
+ * the disconnect and attributes it, keeping the main app crash-free. Which engine is probed rides
+ * in [EXTRA_ENGINE] ([SettingsRepository.GPU_WHISPER] / [SettingsRepository.GPU_LLAMA]).
  */
 class GpuProbeService : Service() {
 
@@ -167,14 +168,15 @@ class GpuProbeService : Service() {
         const val MSG_RUN_TEST = 1
         const val MSG_RESULT = 2
 
-        /** A real GPU ran the workload and produced the right answer. */
+        /** The workload passed: whisper came back without an exception, llama gave its sentinel. */
         const val RESULT_OK = 1
-        /** The workload ran but failed, or the process died carrying it. */
+        /** The test failed: the model or a library did not load, the workload threw, or llama gave
+         *  another answer. A process that dies sends nothing; [GpuProbe] judges its exit record. */
         const val RESULT_FAILED = 0
         /**
-         * There is no GPU device to test. Distinct from a failure because the workload does not
-         * crash and does not answer wrongly — it quietly runs on the CPU and looks like a pass,
-         * which would hand out a verified verdict for work no GPU touched.
+         * The probe asked for a GPU device and there is none. Distinct from a failure because the
+         * workload does not crash and does not answer wrongly — it quietly runs on the CPU and
+         * looks like a pass, for work no GPU touched.
          */
         const val RESULT_NO_GPU = 2
         const val EXTRA_MODEL_PATH = "model_path"

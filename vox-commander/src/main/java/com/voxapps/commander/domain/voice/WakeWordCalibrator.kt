@@ -49,9 +49,9 @@ class WakeWordCalibrator(
 
     private data class RoundResult(val rms: Float, val audioSamples: ShortArray)
 
-    // SupervisorJob so the scope stays usable if one calibration run fails, and so [release] has a
-    // job to cancel — without it a screen exit mid-calibration left the recording loop running with
-    // the mic still open.
+    // SupervisorJob so the scope stays usable if one calibration run fails. [release] cancels the
+    // scope when the screen goes, which ends a run that waits for the user's "Ready": nothing reads
+    // the flags of [stop] there.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // @Volatile on both: written from the UI thread ([startCalibration]/[stop]) and read from the
@@ -165,8 +165,8 @@ class WakeWordCalibrator(
                 val maxRms = allRmsValues.max()
                 val avgRms = allRmsValues.average().toFloat()
 
-                // Set threshold between measured background noise and the quietest wake word
-                // Use the midpoint between noise floor and quietest speech, but at least 1.5x the noise
+                // Set threshold between measured background noise and the quietest wake word: 1.5x
+                // the noise floor, but at most 0.7x the quietest speech and at least the floor
                 val noiseFloor = measuredNoiseRms.coerceAtLeast(SILENCE_RMS_DEFAULT)
                 val threshold = (noiseFloor * 1.5f).coerceAtMost(minRms * 0.7f).coerceAtLeast(noiseFloor)
 
@@ -334,7 +334,7 @@ class WakeWordCalibrator(
             return@withContext null
         }
 
-        // Phase 2: Record until voice ends (silence for ~1s after voice detected)
+        // Phase 2: Once voice is detected, record until a timeout below runs out or the run stops
         val SILENCE_TIMEOUT_MS = 1000L
         val lastVoiceTime = System.currentTimeMillis()
         val recordStart = System.currentTimeMillis()

@@ -16,12 +16,10 @@ import org.vosk.Recognizer
 /**
  * Offline STT through Vosk.
  *
- * The engine no longer looks for its model. It used to resolve one itself in three tiers — a custom
- * path, then the active model id, then any directory under the app's files whose name started with
- * `vosk-model-` and mentioned the language — and then walk down subdirectories hunting for `am` or
- * `conf`. That walk existed because the extraction layout was not guaranteed, and it had to agree
- * with the download validator's separate idea of the same thing. Both are now answered once, by the
- * engine's declared entry point in models.json, and the resolved directory arrives in [ModelSpec].
+ * The engine does not look for its model: the resolved directory arrives in [ModelSpec]. The
+ * engine's declared entry point in models.json decides which directory that is, for the download
+ * validator as well. A search of the engine's own, by directory name and by the folders inside,
+ * would have to agree with the validator about the layout of an extracted archive.
  */
 class VoskSttEngine(
     private val context: Context

@@ -23,7 +23,7 @@ import java.io.File
  * Piper TTS engine using sherpa-onnx OfflineTts with VITS Piper voice models.
  *
  * Models are downloaded on-demand via ModelDownloader and stored as directories
- * containing model.onnx, tokens.txt, espeak-ng-data/, and optionally lexicon.txt.
+ * containing the `.onnx` weights, tokens.txt, espeak-ng-data/, and optionally lexicon.txt.
  *
  * Audio is generated offline as FloatArray samples and played via AudioTrack.
  * Sentence-by-sentence generation for responsive stop and dynamic speech rate.
@@ -43,11 +43,11 @@ class PiperTtsEngine : BaseVoxEngine(), ITtsEngine {
     /**
      * Builds the sherpa-onnx model from an already-resolved entry point.
      *
-     * The engine no longer looks for anything: it is handed the `.onnx` weights that
+     * The engine looks for nothing itself: it is handed the `.onnx` weights that
      * `ModelDownloader.resolveEntryPoint` resolved from the engine's declared entry point in
-     * models.json, and reads its siblings from the same directory. It used to scan the app's files
-     * directory for `vits-piper-*` names and pick by quality suffix — a heuristic that had to agree
-     * with the download validator's own, separate idea of the layout, and did not.
+     * models.json, and reads their siblings from the same directory. A search of its own would have
+     * to agree with the download validator about the layout, and could find another voice than the
+     * one selected.
      */
     override suspend fun onLoad(spec: ModelSpec): Boolean {
         val local = spec as? ModelSpec.LocalModel ?: run {
@@ -95,9 +95,8 @@ class PiperTtsEngine : BaseVoxEngine(), ITtsEngine {
     }
 
     override fun speak(text: String, utteranceId: String?, onDone: (() -> Unit)?) {
-        // Readiness is the caller's responsibility now — TtsManager loads before speaking. The
-        // engine used to reload itself here, which meant a blocking model load on whatever thread
-        // happened to ask for speech.
+        // Readiness is the caller's responsibility: TtsManager loads before speaking. Loading here
+        // would put a blocking model load on whatever thread happens to ask for speech.
         val engine = tts ?: run {
             Logger.log("Piper TTS has no model loaded, cannot speak", TAG)
             onDone?.invoke()
@@ -107,7 +106,7 @@ class PiperTtsEngine : BaseVoxEngine(), ITtsEngine {
         stopped = false
         speakJob = AppScope.io.launch {
             try {
-                // Pins the model for the duration: a concurrent unload (memory pressure) defers
+                // Pins the model for the duration: a concurrent unload (memory pressure) is skipped
                 // instead of releasing the native handle mid-generation.
                 withModel {
                     for (chunk in TextUtils.splitSentences(text)) {

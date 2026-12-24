@@ -75,9 +75,8 @@ class CloudDeadlineTest {
     fun `a call that outlives its deadline gives the caller null`() = runTest {
         withTimeoutSetting(10)
 
-        // No network here: the point under test is that the *caller* is released on time, which is
-        // what lets the cascade move on to the user's fallback. Releasing the socket is the
-        // interceptor's half of the contract.
+        // No network here: the point under test is that a call which suspends releases its *caller*
+        // on time. Ending a call that blocks its thread is the interceptor's half of the contract.
         val result = CloudDeadline.run(Strings.AiProcessors.OPENAI, settingsRepo) {
             delay(60_000)
             "answered eventually"

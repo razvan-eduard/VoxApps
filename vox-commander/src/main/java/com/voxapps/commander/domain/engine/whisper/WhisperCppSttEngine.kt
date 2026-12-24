@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Hybrid STT Engine: Supports Vulkan with automatic fallback to NEON (CPU).
+ * Hybrid STT Engine: Supports the GPU through OpenCL, with automatic fallback to NEON (CPU).
  */
 class WhisperCppSttEngine(
     private val context: Context,
@@ -39,13 +39,11 @@ class WhisperCppSttEngine(
     /**
      * Builds the whisper context from an already-resolved model file.
      *
-     * The engine no longer decides where its model is: it used to look up its own key by extension,
-     * check the custom path, then rebuild the download layout by hand. Locating the file — including
-     * honouring a custom import — happens once, in the caller that also knows which model is
-     * selected. The GPU/CPU tiering stays, because that is genuinely this engine's business.
+     * The engine does not decide where its model is. Locating the file — including honouring a
+     * custom import — happens once, in the caller that also knows which model is wanted. The
+     * GPU/CPU tiering is here, because that is genuinely this engine's business.
      *
-     * No mutex here either. Concurrent loads are serialised by [BaseVoxEngine], which is what
-     * removes the difference between this engine and Vosk, whose own check-then-act had none.
+     * No mutex here either: concurrent loads are serialised by [BaseVoxEngine].
      */
     override suspend fun onLoad(spec: ModelSpec): Boolean = withContext(Dispatchers.IO) {
         val local = spec as? ModelSpec.LocalModel ?: run {
@@ -88,8 +86,8 @@ class WhisperCppSttEngine(
         }
         val snapshot = settingsRepo.getSettingsSnapshot()
 
-        // TIER 1: Try Vulkan (GPU) — the wish and the verdict both live in the shared per-engine
-        // GPU state now; there is no per-construction flag, so every caller gets the same answer.
+        // TIER 1: Try the GPU — the wish and the verdict both live in the shared per-engine GPU
+        // state, so every caller gets the same answer; [gpuOverride] replaces the wish alone.
         run {
             val attemptVulkan = (gpuOverride ?: snapshot.whisperGpuEnabled) && !snapshot.whisperGpuIncompatible
             if (attemptVulkan) {
@@ -139,9 +137,8 @@ class WhisperCppSttEngine(
         val currentContext = whisperContext
             ?: return@withContext "Error: Whisper engine not initialized"
 
-        // Pins the model for the duration, so a concurrent unload defers rather than freeing the
-        // native context underneath the inference. This replaces a hand-rolled `isTranscribing`
-        // flag whose read order had to be commented to stay correct.
+        // Pins the model for the duration, so a concurrent unload is skipped rather than freeing
+        // the native context underneath the inference.
         withModel {
             try {
                 val floatAudio = AudioConvert.pcm16ToFloat(audio)
@@ -156,7 +153,8 @@ class WhisperCppSttEngine(
             
                 // Crash-cookie: a native GPU crash during inference cannot be caught by
                 // try/catch. Commit a marker before real GPU work; if the process dies,
-                // AppContainer detects the leftover cookie next launch and disables Vulkan.
+                // AppContainer finds the leftover cookie at the next launch, counts a strike when
+                // the exit record shows a native crash, and turns the GPU off at the strike limit.
                 val snapshot = settingsRepo.getSettingsSnapshot()
                 val guardGpu = isUsingGpu && !snapshot.whisperGpuRuntimeVerified
                 if (guardGpu) settingsRepo.setGpuRuntimeAttemptSync(SettingsRepository.GPU_WHISPER, true)
@@ -165,7 +163,8 @@ class WhisperCppSttEngine(
                 val result = currentContext.transcribeData(floatAudio, threads, language = langCode, printTimestamp = false)
 
                 if (guardGpu) {
-                    // Survived a real GPU transcription -> device is genuinely compatible.
+                    // The process came through a transcription with the GPU switched on: the device
+                    // counts as verified, and later transcriptions run without the cookie.
                     settingsRepo.setGpuRuntimeAttemptSync(SettingsRepository.GPU_WHISPER, false)
                     kotlinx.coroutines.runBlocking {
                         settingsRepo.setGpuRuntimeVerified(SettingsRepository.GPU_WHISPER, true)

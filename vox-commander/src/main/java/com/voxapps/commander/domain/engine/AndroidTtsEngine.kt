@@ -22,10 +22,10 @@ class AndroidTtsEngine(private val appContext: Context) : BaseVoxEngine(), ITtsE
 
     override val engineKey: String = ENGINE_KEY
 
-    // Written from the platform's init callback and from a cancelled load, read from whatever
-    // thread asks for speech. The pair carries an invariant speak() depends on — `ready` true
-    // means [tts] is a live connection — so they are only ever written together, under the
-    // init lock in onLoad.
+    // Written from the platform's init callback, from a cancelled load and from whichever thread
+    // loads or unloads; read from whatever thread asks for speech. speak() takes `ready` to mean
+    // that [tts] is a live connection, so settle() sets the two together, under the init lock in
+    // onLoad.
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ready = false
     private var speechRate: Float = 1.0f
@@ -48,10 +48,9 @@ class AndroidTtsEngine(private val appContext: Context) : BaseVoxEngine(), ITtsE
     /**
      * Connects to the platform TTS service and waits for it to report ready.
      *
-     * The old form returned `true` immediately and let the service become ready later, which forced
-     * a `pendingText` queue here for speech requested in the meantime, and meant the caller could
-     * never actually know whether TTS worked. Suspending until `onInit` fires removes both: `load()`
-     * returning true means the engine can speak now.
+     * Suspends until `onInit` fires, so `load()` returning true means the engine can speak now.
+     * Returning at once, with the service still connecting, would leave the caller no way to know
+     * whether TTS works, and would need a queue here for speech requested in the meantime.
      */
     override suspend fun onLoad(spec: ModelSpec): Boolean = suspendCancellableCoroutine { cont ->
         val language = spec.language
@@ -162,7 +161,7 @@ class AndroidTtsEngine(private val appContext: Context) : BaseVoxEngine(), ITtsE
     override fun speak(text: String, utteranceId: String?, onDone: (() -> Unit)?) {
         if (!ready) {
             // Readiness is the caller's responsibility: TtsManager loads before speaking, and
-            // load() now only returns once the service has reported ready.
+            // load() returns true only once the service has reported ready.
             Logger.log("Android TTS has no service connection, cannot speak", TAG)
             onDone?.invoke()
             return

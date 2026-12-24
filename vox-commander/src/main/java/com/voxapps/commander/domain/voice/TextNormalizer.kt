@@ -53,9 +53,9 @@ object TextNormalizer {
 
             schemaVersion = root.optInt(KEY_SCHEMA_VERSION, 1)
 
-            // The file says which languages it covers: every key but the version. A language added
-            // to it used to need this list edited to match, and adding one without that edit looked
-            // exactly like the rules not working.
+            // The file says which languages it covers: every key but the version. A list of
+            // languages here would have to match it, and one that only the file names would be
+            // skipped, which looks exactly like the rules not working.
             val declaredLangs = root.keys().asSequence().filter { it != KEY_SCHEMA_VERSION }.toList()
             for (lang in declaredLangs) {
                 val langObj = root.getJSONObject(lang)
@@ -118,7 +118,8 @@ object TextNormalizer {
      *
      * @param text The raw text to normalize.
      * @param language The 2-letter language code (e.g. "en", "ro", "de", "fr").
-     * @return The normalized text, or the original text if no rules are available.
+     * @return The normalized text. A language without rules of its own gets the English ones;
+     *         without those, or with nothing loaded, the original text comes back.
      */
     fun normalize(text: String, language: String): String {
         if (!loaded) {

@@ -14,8 +14,7 @@ import kotlinx.coroutines.launch
  * Coordinates the conversation pipeline: STT → LLM → TTS with barge-in support.
  *
  * Uses [ConversationStateMachine] to track the current phase.
- * During SPEAKING, the wake word engine stays active so the user can
- * interrupt (barge-in) by saying the wake word.
+ * A wake word heard during SPEAKING interrupts the response (barge-in).
  *
  * Singleton — initialized once from [AppContainer].
  */
@@ -56,8 +55,8 @@ object ConversationHandler {
      * Speaks a response via TtsManager and transitions through the
      * SPEAKING → IDLE lifecycle.
      *
-     * If barge-in occurs during SPEAKING, TTS is stopped and the state
-     * transitions to BARGE_IN → LISTENING_COMMAND (handled by [handleBargeIn]).
+     * If barge-in occurs during SPEAKING, TTS is stopped, the state goes back to IDLE and the
+     * voice state to LISTENING_COMMAND (handled by [handleBargeIn]).
      */
     fun speakResponse(text: String, onComplete: (() -> Unit)? = null) {
         if (text.isBlank()) {
@@ -70,7 +69,8 @@ object ConversationHandler {
         appStateManager?.setVoiceState(VoiceState.PROCESSING)
 
         TtsManager.speak(text) {
-            // TTS finished (or was interrupted by barge-in)
+            // TTS finished or could not start. When playback is cut short this may not come, so
+            // [handleBargeIn] does not count on it and sets the state itself.
             if (stateMachine.state == ConversationState.SPEAKING) {
                 stateMachine.transitionTo(ConversationState.IDLE)
                 appStateManager?.setVoiceState(VoiceState.IDLE)
@@ -80,12 +80,12 @@ object ConversationHandler {
     }
 
     /**
-     * Called when the wake word is detected during TTS playback (barge-in).
-     * Stops TTS immediately and transitions to BARGE_IN, which should be
-     * followed by LISTENING_COMMAND for the next user command.
+     * Called when the wake word is detected. In the state SPEAKING, that is a barge-in: this stops
+     * TTS immediately, transitions to IDLE and sets the voice state to LISTENING_COMMAND for the
+     * next user command.
      *
-     * Returns true if barge-in was handled (i.e., TTS was speaking),
-     * false if TTS was not active (normal wake word flow).
+     * Returns true if barge-in was handled (i.e., the state was SPEAKING), false if not (normal
+     * wake word flow).
      */
     fun handleBargeIn(): Boolean {
         if (stateMachine.state != ConversationState.SPEAKING) {
@@ -95,7 +95,7 @@ object ConversationHandler {
         Logger.log("Barge-in! Stopping TTS playback", TAG)
         TtsManager.stop()
         stateMachine.transitionTo(ConversationState.IDLE)
-        // Don't set voiceState here — the background trigger in WakeWordService
+        // Don't set voiceState to IDLE here — the background trigger in WakeWordService
         // collects wakeWordEvents and will call processVoiceCommand.
         // Setting voiceState=IDLE would trigger handleVoiceStateChange(IDLE)
         // which restarts wake word engine and can cause false detections → loops.
@@ -106,9 +106,8 @@ object ConversationHandler {
     }
 
     /**
-     * Transitions from BARGE_IN to LISTENING_COMMAND.
-     * Called after barge-in when the system is ready to listen
-     * for the next command.
+     * Transitions from BARGE_IN to LISTENING_COMMAND, once the system is ready to listen
+     * for the next command. [handleBargeIn] goes to IDLE and has no need of it.
      */
     fun onBargeInComplete() {
         if (stateMachine.state == ConversationState.BARGE_IN) {

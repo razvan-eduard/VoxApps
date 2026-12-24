@@ -5,14 +5,16 @@ import com.voxapps.logging.Logger
 /**
  * States for the conversation pipeline (STT → LLM → TTS with barge-in).
  *
- * State transitions:
- *   IDLE → [wake word] → LISTENING_COMMAND → PROCESSING → SPEAKING → IDLE
- *                                    ↑           |           |
- *                              [barge-in]  [barge-in]  [barge-in] → LISTENING_COMMAND
+ * The transitions that [ConversationStateMachine] accepts; it logs any other and ignores it:
+ *   IDLE              → LISTENING_COMMAND, SPEAKING
+ *   LISTENING_COMMAND → PROCESSING, IDLE
+ *   PROCESSING        → SPEAKING, IDLE
+ *   SPEAKING          → IDLE, BARGE_IN
+ *   BARGE_IN          → LISTENING_COMMAND, IDLE
  *
- * During SPEAKING, the wake word engine stays active.
- * If the user says the wake word, barge-in fires: TTS stops and we
- * transition back to LISTENING_COMMAND.
+ * A wake word heard during SPEAKING is a barge-in: [ConversationHandler.handleBargeIn] stops TTS
+ * and goes from SPEAKING to IDLE. What it sets to LISTENING_COMMAND is the voice state of the app,
+ * which is not this state.
  */
 enum class ConversationState {
     IDLE,               // No active conversation

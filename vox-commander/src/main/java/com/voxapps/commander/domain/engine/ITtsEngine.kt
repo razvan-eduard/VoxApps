@@ -7,8 +7,9 @@ package com.voxapps.commander.domain.engine
 interface ITtsEngine : VoxEngine {
 
     /**
-     * Speaks the given text. If [utteranceId] is non-null, [onDone] is invoked
-     * when playback finishes (or is interrupted).
+     * Speaks the given text. [onDone] is invoked when playback finishes or cannot start, whatever
+     * [utteranceId] is. When playback is cut short, such as by [stop], by another [speak] or by an
+     * unload, it may not come.
      */
     fun speak(text: String, utteranceId: String? = null, onDone: (() -> Unit)? = null)
 
