@@ -17,9 +17,9 @@ data class AppSettings(
     // these fields exist so an export can carry them and an import can put them back. Reading one
     // off a live AppSettings gets you nothing, which is the point — there is one route to a secret.
     //
-    // engineApiKeys is the current shape: one credential per engine, keyed by the engine key. The
-    // three single-key fields below it are what backups carried before that and are still written
-    // and still honoured on import, so a backup moves in both directions between app versions.
+    // engineApiKeys holds one credential per engine, keyed by the engine key. The two single-key
+    // fields, apiKey and picovoiceAccessKey, are written beside it and honoured on import, so a
+    // backup moves in both directions between this build and one that knows those two alone.
     val engineApiKeys: Map<String, String> = emptyMap(),
     val apiKey: String? = null,
 
@@ -51,8 +51,10 @@ data class AppSettings(
      *  is both a voice and a wake-word engine) but not a choice — someone may want a large model for
      *  transcription and a small one always resident for the wake word.
      *
-     *  [wakeWordModelPath] stays as the migration path: it held the same thing under a name that
-     *  implied a filesystem path, and old installs and backups still carry it. */
+     *  A pick on the wake-word screen writes the same id to [wakeWordModelPath], whatever that name
+     *  says. The two can differ: an import and the id of a restored backup are written here alone,
+     *  and a change of the wake-word engine clears that one alone. Where no id is stored for this
+     *  one, the settings flow reads that one here. */
     val activeWakeModelId: String? = null,
     val commandQueueEnabled: Boolean = true,
     val wakeWordProfileJson: String? = null,
@@ -104,8 +106,9 @@ data class AppSettings(
     val llamaGpuRuntimeVerified: Boolean = false,
     val llamaGpuCrashStrikes: Int = 0,
     /** One-shot guard for the whisper-Vulkan retirement rewrite — see the migration in
-     *  [SettingsRepositoryImpl]. Rides exports like the other migration flags: harmless in both
-     *  directions, and a restored backup should not re-trigger a rewrite already performed. */
+     *  [SettingsRepositoryImpl]. Rides exports like the other migration flags, and is the one of
+     *  them that a restore writes back: a backup in which it is not set makes the next start run
+     *  the rewrite again, and one in which it is set does not. */
     val gpuStateMigrated: Boolean = false,
 
     // --- WHISPER ENGINE (DLC) ---
@@ -113,8 +116,8 @@ data class AppSettings(
 
     // --- GOOGLE ON-DEVICE SUPPORT ---
     // Gates engines the schema marks with the "google_service" capability (system speech
-    // recognition). Separate from cloudIntelligenceEnabled: those services run on the phone,
-    // but they are Google-operated and opaque about what leaves it.
+    // recognition, the LLM engines on LiteRT-LM). Separate from cloudIntelligenceEnabled: those
+    // services run on the phone, but they are Google-operated and opaque about what leaves it.
     // Off by default, like the cloud toggle: anything Google-operated is an explicit opt-in.
     val googleServicesEnabled: Boolean = false,
 
@@ -126,12 +129,12 @@ data class AppSettings(
      *  exactly what this build shipped with, and turning it off deletes the downloaded copies. */
     val useRemoteSchemas: Boolean = true,
 
-    /** Whether the copies left by the previous schema loader have been discarded — see
+    /** Whether the one-time discard of the saved schema copies has run — see
      *  SchemaCatalog.discardCopiesFromOlderScheme. Set once, never shown to the user. */
     val schemaStoreMigrated: Boolean = false,
-    /** Whether imports made before an import selected itself have been given their selection. */
+    /** Whether the one-time selection of the imports in the single slots has run. */
     val importSelectionMigrated: Boolean = false,
-    /** Whether the single-slot custom-model entries have been rewritten as named imports. */
+    /** Whether the one-time rewrite of single-slot custom-model entries as named imports has run. */
     val multiImportMigrated: Boolean = false,
 
     // --- DEFAULT APPS PER DOMAIN ---
@@ -190,7 +193,8 @@ data class AppSettings(
     val ttsAudioFocusMode: String = "duck", // "none", "duck", "pause"
     val overlayTextSize: Float = 1.0f, // multiplier for overlay text size
     /** The user's explicitly picked Piper voice model id (e.g. "vits-piper-en_US-lessac-medium").
-     *  null = no explicit pick yet, PiperTtsEngine falls back to its own on-disk heuristic. */
+     *  null = no explicit pick yet: TtsManager then takes the first model of the engine's list that
+     *  is downloaded. */
     val piperVoiceModelId: String? = null,
 
     // --- APP ALIASES ---
@@ -236,11 +240,10 @@ data class AppSettings(
     }
 
     /**
-     * Every language [engineKey] has an imported model for, read from what is stored.
+     * Every language [engineKey] has a model for in its single slots, with the path.
      *
-     * The caller used to walk a written-down list of four languages and ask for each, so a model
-     * imported for a fifth was stored and then never seen again — the path was in here, and nothing
-     * asked for it.
+     * Read from the stored keys: with a written-down list of languages to ask for, a model stored
+     * for any other language would never be found.
      */
     fun customModelPathsByLanguage(engineKey: String): Map<String, String> {
         val prefix = "${engineKey}_"

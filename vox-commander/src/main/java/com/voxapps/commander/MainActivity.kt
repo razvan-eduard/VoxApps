@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
 
     // Compose state hoisted here (not just read once in onCreate) so a widget tap while the
     // Activity is already running (onNewIntent, no fresh onCreate/setContent — MainActivity is
-    // launchMode="singleTop") still reaches MainScreen's composition. Counter, not a plain
+    // launchMode="singleTask") still reaches MainScreen's composition. Counter, not a plain
     // Boolean, so a second widget tap still re-triggers even though a Boolean would look
     // "unchanged". 0 = no pending request (the default, normal launch).
     private val autoStartListeningTrigger = mutableIntStateOf(0)
@@ -134,9 +134,9 @@ class MainActivity : ComponentActivity() {
     ) { uri: Uri? ->
         uri?.let {
             val engineKey = appContainer.appStateManager.uiState.value.voiceProcessor
-            // An archive engine keeps one import per language, and this launcher now serves them
-            // too — it is how the vendor's .zip is picked. Dropping the language here stored the
-            // model under a key nothing looks up, so it vanished from the list it had just joined.
+            // The archive of an engine whose models are per language is picked here too, and such an
+            // import is filed under a language. Stored without one, it would be in the model list of
+            // no language.
             val langCode = pendingModelLanguage
                 ?.takeIf { com.voxapps.commander.data.remote.RemoteModelRegistry.isPerLanguage(engineKey) }
             appContainer.modelManagementViewModel.selectCustomModel(it, engineKey, langCode)
@@ -146,13 +146,10 @@ class MainActivity : ComponentActivity() {
     private val customOpenWakeWordModelLauncher = registerForActivityResult(
         OpenDocumentAtDownloads()
     ) { uri: Uri? ->
-        // Imported the same way every other engine's model is, rather than by hand here.
-        //
-        // This used to copy the file into a private directory of its own and then refresh the
-        // registry — which builds its list from the schema, so the file appeared in no list, could
-        // not be selected, and was never loaded by anything. Going through the view model stores it
-        // as this engine's custom model, which is what the picker reads, what the wake service now
-        // resolves, and what "delete unused models" protects.
+        // Imported through the view model, as every other engine's model is, rather than by hand
+        // here. It stores the file as an import of this engine, which is what the model list reads
+        // and what "delete unused models" protects. The registry builds its list from the schemas,
+        // so a file that is only copied into a directory appears in no list and cannot be selected.
         uri?.let {
             appContainer.modelManagementViewModel.selectCustomModel(
                 it, OpenWakeWordEngine.ENGINE_KEY, forWakeWord = true
@@ -336,7 +333,8 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // --- UI STATE OBSERVERS ---
-                // Background trigger logic is now handled in WakeWordService for system-wide reliability.
+                // The wake word trigger is not among them: WakeWordService collects it, so it works
+                // without an activity on screen.
 
                 if (showVulkanError) {
                     AlertDialog(
@@ -398,8 +396,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onImportCustomModel = { langCode ->
                                 // An archive engine takes either the extracted folder or the archive
-                                // upstream ships, so it is the one case with a choice to make; the
-                                // rest take a single file, filtered to what the engine declares.
+                                // upstream ships, so it is the one case with a choice to make. An
+                                // engine that declares no extension gets the folder picker, and the
+                                // rest pick a single file, whose name is checked once it is picked.
                                 val proc = appContainer.appStateManager.uiState.value.voiceProcessor
                                 val registry = com.voxapps.commander.data.remote.RemoteModelRegistry
                                 pendingModelLanguage = langCode

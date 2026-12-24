@@ -1,29 +1,28 @@
 package com.voxapps.commander.data.preferences
 
 /**
- * The secrets held in encrypted storage, keyed by the engine that uses them.
+ * The API keys held in encrypted storage, keyed by the engine that uses them.
  *
  * One key per engine, not one key per app. The engines that need a credential already say so — they
  * declare the `requires_api_key` capability in the schema — so who needs a key is data, and this is
  * simply the store shaped to match: a map, addressed by the same engine key everything else uses.
  *
- * It replaces three named fields, which forced two decisions nobody made deliberately. Cloud intent
- * parsing and cloud transcription are separate services billed separately, yet both read a single
- * `api_key`, so a key entered for one silently became the key for the other; and a fourth credential
- * (Porcupine's) sat outside the scheme entirely with a setter of its own. Anything an engine
- * declares now gets a slot, and two engines share a credential only if the user puts the same value
- * in both.
+ * Cloud intent parsing and cloud transcription are separate services billed separately, so each has
+ * a slot of its own. With one field for both, a key entered for one would silently become the key
+ * for the other. No engine reads the slot of another: two use the same credential only where the
+ * same value stands in both slots.
  *
- * Storage lives in `EncryptedSharedPreferences` under one namespace, managed like every other
- * setting: [SettingsRepository.credentialsFlow] to observe, [SettingsRepository.getCredentialsSnapshot]
- * to read, [SettingsRepository.setEngineApiKey] to write.
+ * Storage lives in `EncryptedSharedPreferences`, under a name prefix for each of the two maps, and is
+ * managed like every other setting: [SettingsRepository.credentialsFlow] to observe,
+ * [SettingsRepository.getCredentialsSnapshot] to read, [SettingsRepository.setEngineApiKey] and
+ * [SettingsRepository.setSearchProviderApiKey] to write.
  */
 data class Credentials(
     val byEngine: Map<String, String> = emptyMap(),
     /** The same store, for the search providers that own a key rather than borrowing an engine's.
      *  They are declared in a schema of their own and addressed by provider name, so they cannot
-     *  share the engine map — but there is no reason for them to be read and written differently,
-     *  which is what a separate synchronous accessor made them. */
+     *  share the engine map. [SettingsRepository.getSearchProviderApiKeySync] and
+     *  [SettingsRepository.getAllSearchProviderApiKeys] read the same entries of the store. */
     val bySearchProvider: Map<String, String> = emptyMap()
 ) {
 

@@ -374,9 +374,9 @@ fun AdvancedSettingsTab(
     }
 
     // --- GPU TEST DEFERRED DIALOG ---
-    // Enabling the switch normally answers the compatibility question on the spot. With no model
-    // loaded for that engine there is nothing to answer it with, so say when the answer will come
-    // rather than leaving a switch on with no verdict behind it.
+    // Enabling the switch normally answers the compatibility question on the spot. Where the probe
+    // finds no model file to test with, there is nothing to answer it with, so the dialog says that
+    // the test is put off rather than leaving a switch on with no verdict behind it.
     if (gpuTestDeferred != null) {
         AlertDialog(
             onDismissRequest = { appStateManager.dismissGpuTestDeferred() },

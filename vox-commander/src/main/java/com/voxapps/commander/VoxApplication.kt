@@ -33,14 +33,13 @@ class VoxApplication : Application() {
     override fun onCreate() {
         super.onCreate()
 
-        // Android runs Application.onCreate in EVERY process of the app, and the GPU probe's
-        // isolated :gpuprobe process exists to run four lines of native self-test and die —
-        // observed doing so after fetching six remote schemas, rebuilding every registry, and
-        // loading a gigabyte of LLM it never used, all inside a 5-second lifetime. Worse than
-        // waste: a second process holding a model-sized allocation is itself memory pressure,
+        // Android runs Application.onCreate in EVERY process of the app, and the GPU probe has one
+        // of its own, :gpuprobe, which runs a native self-test and is done. The startup below would
+        // fetch the schemas, build every registry and load the local LLM there for nothing. Worse
+        // than waste: a second process holding a model-sized allocation is itself memory pressure,
         // the exact condition the main process's engines then get released for. A secondary
-        // process gets a logger and nothing else; everything it genuinely needs (library dir,
-        // model path, engine name) arrives through its binding intent.
+        // process gets a logger and nothing else; what the probe has to be told, the model path and
+        // the engine name, arrives through its binding intent.
         if (!isMainProcess()) {
             // LogLevel.NONE: matches every other app's off-by-default convention instead of the
             // 2-arg overload's LOGCAT_ONLY default, which hardcoded this process's logcat on

@@ -36,7 +36,7 @@ class SettingsRepositoryImpl(
     private val dataStore: DataStore<Preferences> = DataStoreProvider.get(appContext)
     private val gson = Gson()
 
-    // Encrypted storage for API key only
+    // Encrypted storage for the API keys, and for the tokens and ids of the API integrations
     private val masterKey = MasterKey.Builder(appContext)
         .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
         .build()
@@ -50,11 +50,11 @@ class SettingsRepositoryImpl(
     )
 
     /**
-     * Names of the entries in the encrypted store — [Keys]' counterpart for the other store.
+     * Names of the API-key entries in the encrypted store — [Keys]' counterpart for the other store.
      *
-     * Written out as constants for the same reason the DataStore keys are: they were string
-     * literals repeated at each read and each write, which is one typo away from a credential that
-     * saves to one name and is read from another. Stored names, so never renamed.
+     * Written out as constants for the same reason the DataStore keys are: a string literal repeated
+     * at each read and each write is one typo away from a credential that saves to one name and is
+     * read from another. Stored names, so never renamed.
      */
     private object SecureKeys {
         /** One entry per engine that declares `requires_api_key`, addressed by the engine key
@@ -73,18 +73,20 @@ class SettingsRepositoryImpl(
         fun searchProviderOf(prefName: String) = prefName.removePrefix(SEARCH_PREFIX)
         fun isSearchKey(prefName: String) = prefName.startsWith(SEARCH_PREFIX)
 
-        /** The single-key names used before credentials were per engine. Read once by
-         *  [migrateLegacyCredentials] and then gone; never written again. */
+        /** The single-key names, outside the per-engine namespace. Two migrations write to them,
+         *  [migrateFromSharedPreferencesIfNeeded] and [migratePicovoiceKey], and
+         *  [migrateLegacyCredentials] moves what it finds there into the namespace and removes the
+         *  entry. */
         const val LEGACY_OPENAI = "api_key"
         const val LEGACY_PICOVOICE = "picovoice_access_key"
     }
 
     /**
-     * Which engine inherits each single-key credential.
+     * Which engines take over each single-key credential.
      *
-     * `api_key` seeds *both* cloud OpenAI engines because that is what it was: one value the intent
-     * interpreter and the transcription engine both read. Splitting it without seeding both would
-     * silently unconfigure whichever the user thought of second.
+     * `api_key` seeds *both* cloud OpenAI engines: the one value stands for the intent interpreter
+     * and the transcription engine alike, and seeding one of them alone would silently leave the
+     * other without a key.
      */
     private val legacyCredentialOwners = listOf(
         SecureKeys.LEGACY_OPENAI to listOf(Strings.AiProcessors.OPENAI, Strings.Processors.WHISPER_API),
@@ -119,8 +121,8 @@ class SettingsRepositoryImpl(
         val COMMAND_QUEUE_ENABLED = booleanPreferencesKey("command_queue_enabled")
         val WAKE_WORD_PROFILE = stringPreferencesKey("wake_word_profile")
         val WAKE_WORD_ENGINE_TYPE = stringPreferencesKey("wake_word_engine_type")
-        /** Legacy: the Picovoice key lived here in plaintext until [migratePicovoiceKey] moved it
-         *  to the encrypted store. Kept solely so that migration can find and clear it. */
+        /** Legacy: a plaintext entry that no setting uses. Only [migratePicovoiceKey] reads it, to
+         *  move the key it finds to the encrypted store and clear the entry. */
         val PICOVOICE_ACCESS_KEY = stringPreferencesKey("picovoice_access_key")
         val WAKE_WORD_SENSITIVITY = stringPreferencesKey("wake_word_sensitivity")
         val WAKE_WORD_AEC_ENABLED = booleanPreferencesKey("wake_word_aec_enabled")
@@ -147,15 +149,16 @@ class SettingsRepositoryImpl(
         val VULKAN_RUNTIME_ATTEMPT = booleanPreferencesKey("vulkan_runtime_attempt")
         val VULKAN_RUNTIME_VERIFIED = booleanPreferencesKey("vulkan_runtime_verified")
 
-        // Per-engine GPU state ("whisper" / "llama") — one key family instead of a second copy
-        // of the vulkan_* block per engine.
+        // Per-engine GPU state ("whisper" / "llama") — one key family for both engines.
         //
         // Verdict keys carry the backend in their name because a verdict is about a backend, not
-        // about GPUs in general: a device that crashes Vulkan's compute pipelines runs OpenCL
-        // fine, and an un-scoped "incompatible" recorded under the first would permanently deny
-        // the second. Un-suffixed keys from the Vulkan era are simply orphaned — the honest state
-        // for a new backend is "never probed". Only the enabled flag stays backend-free: it is
-        // the user's wish, not a finding about the hardware.
+        // about GPUs in general: a device that crashes under one backend can run another fine, and
+        // an un-scoped "incompatible" recorded under the first would permanently deny the second.
+        // Under a new GPU_BACKEND an engine reads as never probed, which is the honest state, since
+        // a verdict on another backend stands under other names. One exception:
+        // migrateWhisperVulkanRetirement copies the vulkan_* verdict to Whisper's keys of the
+        // backend named here. Only the enabled flag stays backend-free: it is the user's wish, not
+        // a finding about the hardware.
         private const val GPU_BACKEND = "opencl"
         fun gpuEnabled(engine: String) = booleanPreferencesKey("gpu_${engine}_enabled")
         fun gpuIncompatible(engine: String) = booleanPreferencesKey("gpu_${engine}_${GPU_BACKEND}_incompatible")
@@ -226,8 +229,8 @@ class SettingsRepositoryImpl(
         // App Aliases
         val APP_ALIAS_RULES_JSON = stringPreferencesKey("app_alias_rules_json")
 
-        // Location: Home Town fallback (stored as strings since DataStore has no doublePreferencesKey),
-        // cache TTL, and "always use this location" (shared :core:location module).
+        // Location: Home Town fallback (latitude and longitude stored as strings), cache TTL, and
+        // "always use this location" (shared :core:location module).
         val LOCATION_HOME_TOWN_LAT = stringPreferencesKey("location_home_town_lat")
         val LOCATION_HOME_TOWN_LON = stringPreferencesKey("location_home_town_lon")
         val LOCATION_CACHE_TTL = stringPreferencesKey("location_cache_ttl")
@@ -320,8 +323,6 @@ class SettingsRepositoryImpl(
                 // Whisper Engine (DLC)
                 all["whisper_system_enabled"]?.let { prefs[Keys.WHISPER_SYSTEM_ENABLED] = it as Boolean }
 
-                // Gemini
-
                 // Remote repository
                 all[Strings.Preferences.KEY_MODEL_REPO_BASE_URL]?.let { prefs[Keys.MODEL_REPO_BASE_URL] = it as String }
 
@@ -364,11 +365,11 @@ class SettingsRepositoryImpl(
     // --- REACTIVE FLOW ---
     override val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
         AppSettings(
-            // apiKey is deliberately absent: it lives in the encrypted store, which
-            // this flow cannot observe, so reading them here produced a copy that went stale the
-            // moment a key was entered and stayed stale until an unrelated setting happened to
-            // write. They are served by credentialsFlow, and the fields on AppSettings survive only
-            // as backup transport (see CommanderExportHandler).
+            // The API keys are deliberately absent: they live in the encrypted store, which this
+            // flow cannot observe, so a copy read here would go stale the moment a key is entered
+            // and stay stale until an unrelated setting happens to write. They are served by
+            // credentialsFlow, and the fields on AppSettings are backup transport only (see
+            // CommanderExportHandler).
 
             language = prefs[Keys.LANGUAGE] ?: Strings.Preferences.DEFAULT_LANGUAGE,
             voiceLanguage = prefs[Keys.VOICE_LANGUAGE] ?: Strings.Preferences.DEFAULT_LANGUAGE,
@@ -377,7 +378,7 @@ class SettingsRepositoryImpl(
 
             voiceProcessor = prefs[Keys.VOICE_PROCESSOR] ?: com.voxapps.commander.data.remote.RemoteModelRegistry.getDefaultVoiceEngineKey() ?: "",
             activeVoiceModelId = prefs[Keys.ACTIVE_VOICE_MODEL_ID],
-            // Falls back to the legacy key so an existing install keeps the model it was using.
+            // Falls back to the key of wakeWordModelPath: an install can hold its pick there alone.
             activeWakeModelId = prefs[Keys.ACTIVE_WAKE_MODEL_ID] ?: prefs[Keys.WAKE_WORD_MODEL_PATH],
 
             // The derived default follows the consent toggle, in the one place that can read it:
@@ -493,9 +494,11 @@ class SettingsRepositoryImpl(
 
     // --- SYNCHRONOUS READS ---
     // Cache kept warm by collecting settingsFlow on a background scope, so the hot-path
-    // getters below (called from MainActivity/WakeWordService onCreate, IntentRouter.route)
-    // never block the calling thread. Only the very first read before the cache warms up
-    // falls back to a one-off runBlocking.
+    // getSettingsSnapshot and the getters on it (called from MainActivity onCreate,
+    // IntentRouter.route) do not block the calling thread. The cache belongs to the instance: a
+    // read before it warms up falls back to runBlocking, such as the first one on a repository just
+    // built (WakeWordService onCreate, VoiceTriggerReceiver). So does one that finds a snapshot
+    // without an intent engine, once the registry can name one (below).
     @Volatile private var cachedSnapshot: AppSettings? = null
 
     init {
@@ -514,10 +517,12 @@ class SettingsRepositoryImpl(
         // Secrets only round-trip if the export actually carried them (includeSecrets was on) —
         // absent/default means "not part of this import", not "clear it".
         //
-        // The per-engine map is applied first and the single-key fields fill only what it left
-        // unset, so a backup carrying both (every backup this build writes) restores from the map,
-        // while one written before per-engine credentials existed still restores from the old
-        // fields. An engine named by neither keeps whatever is already on the device.
+        // The per-engine map is applied first. A single-key field then goes to each of its owners
+        // (legacyCredentialOwners) that the map did not name. So a backup carrying the single-key
+        // fields alone restores from those, and one carrying both restores from the map, with one
+        // exception: a map that names OPENAI and not WHISPER_API leaves the latter to `apiKey`,
+        // which also replaces a key the device has for it. An engine that neither reaches keeps
+        // whatever is already on the device.
         val restored = mutableSetOf<String>()
         for ((engineKey, key) in imported.engineApiKeys) {
             setEngineApiKey(engineKey, key)
@@ -694,8 +699,8 @@ class SettingsRepositoryImpl(
 
     // --- SYNCHRONOUS WRITE (crash cookie) ---
     override fun setVulkanRuntimeAttemptSync(active: Boolean) {
-        // Must be synchronous: if process crashes during GPU work, this flag must already be on disk.
-        // Use runBlocking to ensure DataStore writes before returning.
+        // runBlocking, so that the write is on disk when this returns. No GPU work arms this cookie:
+        // the startup check clears it here, so that it counts as an attempt once.
         runBlocking {
             dataStore.edit { prefs ->
                 prefs[Keys.VULKAN_RUNTIME_ATTEMPT] = active
@@ -729,8 +734,8 @@ class SettingsRepositoryImpl(
     }
 
     override fun setGpuRuntimeAttemptSync(engine: String, attempted: Boolean) {
-        // Same contract as setVulkanRuntimeAttemptSync: the whole point of the cookie is to
-        // survive a native crash, so it must be on disk before the GPU work begins.
+        // Must be synchronous: the whole point of the cookie is to survive a native crash, so it
+        // must be on disk before the GPU work begins.
         runBlocking {
             dataStore.edit { it[Keys.gpuRuntimeAttempt(engine)] = attempted }
         }
@@ -816,11 +821,11 @@ class SettingsRepositoryImpl(
      * Rewrites the retired WHISPER_VULKAN pseudo-processor into the per-engine GPU state.
      *
      * One-shot behind [Keys.GPU_STATE_MIGRATED] rather than self-guarding: the legacy vulkan_*
-     * keys are *copied*, not moved — they stay the live source for the code that still reads
-     * them until the shared GPU mechanism replaces it — and a copy that re-ran on every launch
-     * would overwrite the new state with the stale legacy values the moment the new state
-     * becomes the one being written. "WHISPER_VULKAN" is a literal for the same reason the
-     * retired engine keys above are: it names a stored identifier, not a live constant.
+     * keys are *copied*, not moved, and a copy that re-ran on every launch would overwrite what the
+     * probe and the engines have written into the per-engine state with the stale legacy values. It
+     * would turn Whisper's GPU switch off as well, since by then the retired name is not the stored
+     * voice processor. "WHISPER_VULKAN" is a literal for the same reason the retired engine keys
+     * above are: it names a stored identifier, not a live constant.
      */
     suspend fun migrateWhisperVulkanRetirement() {
         val retiredKey = "WHISPER_VULKAN"
@@ -830,9 +835,8 @@ class SettingsRepositoryImpl(
             prefs[Keys.gpuIncompatible(whisper)] = prefs[Keys.VULKAN_INCOMPATIBLE] ?: false
             prefs[Keys.gpuProbeDone(whisper)] = prefs[Keys.VULKAN_PROBE_DONE] ?: false
             prefs[Keys.gpuRuntimeVerified(whisper)] = prefs[Keys.VULKAN_RUNTIME_VERIFIED] ?: false
-            // GPU-on maps only from the pseudo-processor being *selected* — that was the one
-            // arrangement in which the old design actually ran on the GPU. The old visibility
-            // toggle alone never engaged it.
+            // GPU-on maps only from the pseudo-processor being *selected*: that selection is the
+            // user's wish to run on the GPU, while the vulkan_* keys are findings about the device.
             val wasSelected = prefs[Keys.VOICE_PROCESSOR] == retiredKey
             prefs[Keys.gpuEnabled(whisper)] = wasSelected
             if (wasSelected) prefs[Keys.VOICE_PROCESSOR] = "stt_whisper"
@@ -850,13 +854,13 @@ class SettingsRepositoryImpl(
     }
 
     /**
-     * Moves an existing Porcupine key out of DataStore, where it was kept in plaintext.
+     * Moves an existing Porcupine key out of DataStore, which keeps it in plaintext.
      *
-     * The backup has always classified it as a secret and stripped it from an export without
-     * "include API keys" — so the app already considered it one while storing it beside the
-     * ordinary preferences. Self-guarding rather than flag-driven: the legacy entry is removed as
-     * part of the move, so the read below finds nothing on every later launch. An existing
-     * encrypted value always wins, so a re-run can never overwrite a newer key with an older one.
+     * The key is a secret — the backup strips it from an export without "include API keys" — so it
+     * does not belong beside the ordinary preferences. Self-guarding rather than flag-driven: the
+     * legacy entry is removed as part of the move, so the read below finds nothing on every later
+     * launch. An existing encrypted value always wins, so a re-run can never overwrite a newer key
+     * with an older one.
      */
     private suspend fun migratePicovoiceKey() {
         val legacy = dataStore.data.first()[Keys.PICOVOICE_ACCESS_KEY] ?: return
@@ -1281,8 +1285,8 @@ class SettingsRepositoryImpl(
         readCredentials().bySearchProvider
 
     // --- DECLARATIVE API INTEGRATION OAUTH TOKENS (stored in encrypted prefs, keyed by service id).
-    // Key format "${serviceId}_access_token" etc matches the pre-existing "spotify_access_token"
-    // naming exactly, so Spotify's already-persisted tokens keep working with zero migration. ---
+    // Stored names, so the format "${serviceId}_access_token" etc never changes: under another one
+    // the tokens on a device would not be found, and its integrations would read as disconnected. ---
     override fun getServiceAccessTokenSync(serviceId: String): String? = encryptedPrefs.getString("${serviceId}_access_token", null)
     override fun getServiceRefreshTokenSync(serviceId: String): String? = encryptedPrefs.getString("${serviceId}_refresh_token", null)
     override fun getServiceTokenExpirySync(serviceId: String): Long = encryptedPrefs.getLong("${serviceId}_token_expiry", 0)
@@ -1295,10 +1299,11 @@ class SettingsRepositoryImpl(
         }.apply()
     }
 
-    // --- DECLARATIVE API INTEGRATION DEVICE ID (stored in encrypted prefs, keyed by service id) ---
+    // --- DECLARATIVE API INTEGRATION CLIENT ID AND DEVICE ID (stored in encrypted prefs) ---
     override fun getServiceClientIdSync(serviceId: String): String? =
         encryptedPrefs.getString("${'$'}{serviceId}_client_id", null)
-            // Spotify's client id predates per-service storage; read the old key until it is moved.
+            // For Spotify the DataStore key is asked next. A restored backup writes the client id
+            // there, and nothing moves it into this store.
             ?: if (serviceId == "spotify") getSettingsSnapshot().spotifyClientId else null
 
     override suspend fun setServiceClientId(serviceId: String, clientId: String?) {
@@ -1351,27 +1356,19 @@ class SettingsRepositoryImpl(
     private fun parseCustomModelPaths(json: String?): Map<String, String> = parseStringMap(json)
 
     /**
-     * Maps legacy engine spellings onto the `models.json` keys the app uses today.
+     * The `models.json` key for an engine name that is not one: the short name of a wake-word or
+     * TTS engine, or the name of a retired engine.
      *
-     * One table for every domain, applied where settings are read. The TTS alias used to live in a
-     * `TtsEngineType` enum resolved at the point of use instead, which meant two mechanisms for the
-     * same problem and an unnormalised value persisting in DataStore indefinitely.
-     *
-     * Nothing is rewritten on disk: stored identifiers stay exactly as they are, because
-     * `restoreImportedSettings` writes them verbatim from backups with no version field and there is
-     * no migration mechanism. Normalising on read costs nothing and keeps old backups importable.
-     */
-    /**
-     * The current key for an engine spelling that predates the `models.json` keys.
-     *
-     * Applied on every read *and* on import. Import used to write these values raw, which is why
-     * the wake-word service carried its own `"wake_porcupine" || "porcupine"` tests: a restored
-     * backup could put the short name back into storage. Normalising at both doors is what lets the
-     * readers stop guarding, and this table stays the one place the old spellings are known.
+     * One table for every domain. An import passes the voice, intent, wake-word and TTS engine
+     * through it, because a backup can hold any of these names. The settings flow passes the
+     * wake-word and TTS engine through it as well, so no reader of a settings snapshot has to test
+     * those two for a short name; [clearEngineSelections] compares the TTS engine as it is stored.
+     * A stored voice or intent engine is read as it is: the migrations above rewrite a retired name
+     * on disk. The offline fallbacks do not pass through it at all.
      */
     private fun normalizeEngineKey(raw: String): String = when (raw) {
         // The retired GPU pseudo-processor: stt_whisper asked to run on the GPU. The engine is
-        // the same; the GPU wish is carried by whisperGpuEnabled now.
+        // the same; the GPU wish has a setting of its own, whisperGpuEnabled.
         "WHISPER_VULKAN" -> "stt_whisper"
         "vosk" -> "wake_vosk"
         "porcupine" -> "wake_porcupine"

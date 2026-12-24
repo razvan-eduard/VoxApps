@@ -25,33 +25,36 @@ interface SettingsRepository {
     val settingsFlow: Flow<AppSettings>
 
     /**
-     * Bulk-applies every field of [imported] EXCEPT raw local paths (wakeWordModelPath/
-     * customModelPaths) and pure caches/probe results (appCacheJson/
-     * downloadedModelIds/the vulkan flags/wakeWordProfileJson) — those are always
-     * left alone since they were never present in an exported snapshot to begin with. Secrets
-     * (apiKey/picovoiceAccessKey/searchProviderApiKeys) are applied only where
-     * [imported] actually carries a value (non-null / non-empty) — an export made without
-     * `includeSecrets` leaves them at their [AppSettings] defaults, so the current on-device value is
-     * preserved rather than cleared; an export made with it overwrites them. Used by Vox Hub's import
-     * flow ([com.voxapps.commander.receiver.VoxCommandReceiver]'s `OP_IMPORT`).
+     * Bulk-applies the fields of [imported] EXCEPT raw local paths (customModelPaths), the model id
+     * in wakeWordModelPath and caches/findings of this device (appCacheJson/downloadedModelIds/the
+     * vulkan flags/the per-engine GPU verdicts/wakeWordProfileJson) — an export blanks those.
+     * useRemoteSchemas and the migration flags other than gpuStateMigrated are in an export and are
+     * left alone here all the same. Secrets (engineApiKeys/apiKey/picovoiceAccessKey/
+     * searchProviderApiKeys) are applied only where [imported] actually carries a value (non-null /
+     * non-empty) — an export made without `includeSecrets` leaves them at their [AppSettings]
+     * defaults, so the current on-device value is preserved rather than cleared; an export made with
+     * it overwrites them. Used by Vox Hub's import flow
+     * ([com.voxapps.commander.receiver.VoxCommandReceiver]'s `OP_IMPORT`) and by the restore from a
+     * file in the settings screen.
      */
     suspend fun restoreImportedSettings(imported: AppSettings)
 
-    // --- SYNCHRONOUS READS (for non-coroutine consumers during migration) ---
+    // --- SYNCHRONOUS READS (for non-coroutine consumers) ---
     fun getSettingsSnapshot(): AppSettings
 
     /**
-     * The encrypted store, managed like the DataStore one: [credentialsFlow] to observe,
-     * [getCredentialsSnapshot] to read, [setEngineApiKey] to write.
+     * The API keys of the encrypted store, managed like the DataStore one: [credentialsFlow] to
+     * observe, [getCredentialsSnapshot] to read, [setEngineApiKey] and [setSearchProviderApiKey] to
+     * write.
      *
-     * This replaces `getApiKeySync()`/`getGeminiApiKeySync()` *and* the copies that used to ride
-     * along inside [AppSettings]. Two routes to one value is one route too many: they disagreed,
-     * and which caller got the stale one was decided by which line of code it happened to call.
+     * A settings emission carries no copy of them in [AppSettings]. A copy there could disagree with
+     * the store, and which caller got the stale one would be decided by which line of code it
+     * happened to call.
      */
     val credentialsFlow: Flow<Credentials>
     fun getCredentialsSnapshot(): Credentials
 
-    // --- SYNCHRONOUS WRITE (crash cookie: must survive process death immediately) ---
+    // --- SYNCHRONOUS WRITE (the legacy whisper crash cookie; the startup check clears it) ---
     fun setVulkanRuntimeAttemptSync(active: Boolean)
 
     /**
@@ -80,10 +83,11 @@ interface SettingsRepository {
     suspend fun setCloudIntelligenceEnabled(enabled: Boolean)
     suspend fun setGoogleServicesEnabled(enabled: Boolean)
 
-    /** Forgets every stored selection that names one of [engineKeys] — processor choices, their
-     *  active model ids, per-engine model memories, TTS engine, offline fallbacks — in one atomic
-     *  edit. Removing the preference (rather than writing some substitute value) is the point:
-     *  the next read resolves the same schema-driven default a fresh install would. */
+    /** Forgets the stored selections that name one of [engineKeys] — processor choices, their
+     *  active model ids, per-engine model memories, TTS engine, offline fallbacks, but not the
+     *  wake-word engine — in one atomic edit. Removing the preference (rather than writing some
+     *  substitute value) is the point: the next read resolves the same schema-driven default a
+     *  fresh install would. */
     suspend fun clearEngineSelections(engineKeys: Set<String>)
 
     // --- PER-ENGINE MODEL SELECTIONS ---
@@ -120,8 +124,9 @@ interface SettingsRepository {
 
     // --- GPU ACCELERATION (per-engine) ---
     // One setter family for both engines; [engine] is GPU_WHISPER or GPU_LLAMA. The sync cookie
-    // setter mirrors [setVulkanRuntimeAttemptSync]'s contract: committed to disk before an
-    // unverified GPU inference, because a native GPU crash leaves no other evidence behind.
+    // setter returns once the cookie is on disk: on an unverified device it is armed ahead of the
+    // GPU inference of transcribe, processCommand and rawPrompt, and for llama ahead of the model
+    // load too, and a native crash there gives the process no chance to write anything afterwards.
     suspend fun setGpuEnabled(engine: String, enabled: Boolean)
     suspend fun setGpuIncompatible(engine: String, incompatible: Boolean)
     suspend fun setGpuProbeDone(engine: String, done: Boolean)
@@ -150,9 +155,11 @@ interface SettingsRepository {
     /**
      * Empties the settings store, leaving every setting at its default.
      *
-     * Deliberately narrow: the DataStore only. Credentials live in the encrypted store and models on
-     * disk, and someone resetting *settings* is not asking to re-enter their API keys or re-download
-     * two gigabytes — a reset that takes those with it is one nobody dares press.
+     * Deliberately narrow: the DataStore only. Credentials live in the encrypted store and model
+     * files on disk, and someone resetting *settings* is not asking to re-enter their API keys or to
+     * lose those files — a reset that takes them with it is one nobody dares press. What this store
+     * knows about the files goes all the same: the downloaded marks and the paths of the imports are
+     * entries in it, and so are the flags of the migrations that have run.
      */
     suspend fun clearAllSettings()
 
@@ -206,11 +213,10 @@ interface SettingsRepository {
     suspend fun setServiceTokens(serviceId: String, accessToken: String?, refreshToken: String?, expiry: Long)
 
     /**
-     * The client id a service's OAuth flow needs, keyed by service id.
+     * The client id a service's OAuth flow needs, as the user enters it in the integrations screen.
      *
-     * Spotify's lived in its own DataStore key and its own getter, which is why the integrations
-     * screen could only ever configure Spotify. Declared integrations each get a slot, and Spotify's
-     * existing value is migrated into it.
+     * For Spotify, the value under the DataStore key of its own is returned while none is stored
+     * here.
      */
     fun getServiceClientIdSync(serviceId: String): String?
     suspend fun setServiceClientId(serviceId: String, clientId: String?)

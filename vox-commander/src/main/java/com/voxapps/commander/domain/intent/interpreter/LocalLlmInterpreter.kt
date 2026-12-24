@@ -290,7 +290,8 @@ class LocalLlmInterpreter(
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         // The cookie covers the *load*, not only inference: allocating a multi-gigabyte model is
         // where a GPU actually runs out, and a load that takes the process down leaves no other
-        // evidence behind. Cleared as soon as the load returns; inference arms it again.
+        // evidence behind. Cleared as soon as the load returns; processCommand and rawPrompt arm it
+        // again.
         val guardLoad = useGpu && !gpuSettings.llamaGpuRuntimeVerified
         if (guardLoad) settingsRepo.setGpuRuntimeAttemptSync(SettingsRepository.GPU_LLAMA, true)
         handle = try {
@@ -623,11 +624,12 @@ class LocalLlmInterpreter(
     }
 
     /**
-     * The GPU crash cookie, llama's half: a native GPU crash mid-decode cannot be caught, so an
-     * unverified GPU inference is journaled to disk before it starts. AppContainer finds a
-     * surviving cookie at next launch, attributes the death through the OS exit record, and
-     * strike-counts toward an incompatible verdict. Verified devices skip the bookkeeping —
-     * the cookie exists to catch the first betrayals, not to tax every call forever.
+     * The GPU crash cookie, llama's half: a native GPU crash mid-decode cannot be caught, so
+     * processCommand and rawPrompt journal a GPU inference to disk before it starts, as long as the
+     * device is unverified. AppContainer finds a surviving cookie at next launch, attributes the
+     * death through the OS exit record, and strike-counts toward an incompatible verdict. Verified
+     * devices skip the bookkeeping — the cookie exists to catch the first betrayals, not to tax
+     * every call forever.
      */
     private fun armGpuCrashCookie(settings: com.voxapps.commander.data.preferences.AppSettings): Boolean {
         val guard = loadedGpu && !settings.llamaGpuRuntimeVerified

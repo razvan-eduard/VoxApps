@@ -34,14 +34,16 @@ class AppContainer(context: Context) {
     // Always use the application context to avoid leaking an Activity.
     private val appContext = context.applicationContext
 
-    // --- SETTINGS REPOSITORY (DataStore-backed, singleton) ---
-    /** Held at the concrete type because the one-time SharedPreferences migration below is an
-     *  implementation detail that deliberately isn't on [SettingsRepository] — every other consumer
-     *  gets the interface via [settingsRepository], which is the same object. */
+    // --- SETTINGS REPOSITORY (DataStore-backed) ---
+    /** Held at the concrete type because the one-time migrations below are an implementation detail
+     *  that deliberately isn't on [SettingsRepository] — whatever takes its settings from this
+     *  container gets the interface via [settingsRepository], which is the same object.
+     *  WakeWordService and VoiceTriggerReceiver build an instance of their own, over the same
+     *  stores. */
     private val settingsRepositoryImpl = SettingsRepositoryImpl(appContext)
     val settingsRepository: SettingsRepository = settingsRepositoryImpl
 
-    // --- SINGLETON MANAGERS ---
+    // --- MANAGERS ---
     val appStateManager = AppStateManager.getInstance(settingsRepository, appContext)
     val modelDownloader = ModelDownloader(appContext)
     val whisperEngineManager = WhisperEngineManager(appContext, settingsRepository)
@@ -77,9 +79,9 @@ class AppContainer(context: Context) {
 
     /**
      * Every on-device LLM implementation, in resolution order — an engine whose schema entry names
-     * no backend gets the first, which is the one it got when there was only one. Each is told about
-     * the others so the one about to load a model can ask them to let theirs go first: two
-     * gigabyte-class models resident at once is what the eviction exists to prevent.
+     * no backend, or one that none of these has, gets the first. Each is told about the others so
+     * the one about to load a model can ask them to let theirs go first: two gigabyte-class models
+     * resident at once is what the eviction exists to prevent.
      */
     val localLlmEngines: List<com.voxapps.commander.domain.intent.interpreter.LocalLlmEngine> by lazy {
         listOf(localLlmInterpreter, liteRtInterpreter)
@@ -94,8 +96,8 @@ class AppContainer(context: Context) {
 
     /**
      * The on-device engine the current selection routes to, or null when the selection is not an
-     * on-device LLM at all. One place to ask, so the warm-up, the benchmark and the diagnostics rows
-     * cannot disagree about which engine "the local LLM" means.
+     * on-device LLM at all. One place to ask, so the warm-up and the benchmark cannot disagree
+     * about which engine "the local LLM" means.
      */
     fun selectedLocalLlmEngine(): com.voxapps.commander.domain.intent.interpreter.LocalLlmEngine? {
         val processor = settingsRepository.getSettingsSnapshot().aiProcessor
@@ -106,10 +108,10 @@ class AppContainer(context: Context) {
     val intentRouter = IntentRouter(appContext, settingsRepository)
 
     // --- VIEW MODELS ---
-    // Named "ViewModel" but deliberately app-scoped, not Activity-scoped: neither class extends
-    // androidx.lifecycle.ViewModel, and MainViewModel is driven by WakeWordService (an OS-created
-    // Service that outlives every Activity — see its enqueueVoiceCommand/processVoiceCommand calls),
-    // so a voice command arriving with no Activity on screen still has to reach a live instance.
+    // Both extend androidx.lifecycle.ViewModel but are deliberately app-scoped, not Activity-scoped:
+    // MainViewModel is driven by WakeWordService (an OS-created Service that outlives every
+    // Activity — see its enqueueVoiceCommand/processVoiceCommand calls), so a voice command arriving
+    // with no Activity on screen still has to reach a live instance.
     // Holding them here is what makes the service and the UI talk to the same object; scoping them
     // to an Activity would give the service a second, dead one.
     val mainViewModel = MainViewModel(masterIntentEngine, intentRouter, appStateManager, languageManager)
@@ -131,16 +133,14 @@ class AppContainer(context: Context) {
             settingsRepositoryImpl.migrateGoogleLlmRemoval()
             settingsRepositoryImpl.migrateWhisperVulkanRetirement()
             // Try loading from cache (fast path). If cache empty, splash screen will scan.
-            // One read, reused below — this used to call getSettingsSnapshot() twice in a row, and
-            // on a cold start (empty cache) each call is its own blocking DataStore round-trip.
             val snapshot = settingsRepository.getSettingsSnapshot()
             AppRegistry.initFromCache(snapshot.appCacheJson)
         }
 
-        // Media-service config moved off the blocking path: these are plain setters whose values
-        // aren't read until the user actually triggers playback/search, so nothing downstream needs
-        // them to be set by the time this constructor returns. (NewPipe's warmUp() already dispatches
-        // to AppScope.io internally, so it was never the expensive part here.)
+        // Media-service config is off the blocking path: these are plain setters whose values
+        // aren't read until the user does something, such as play or search, so nothing downstream
+        // needs them to be set by the time this constructor returns. (NewPipe's warmUp() dispatches
+        // to AppScope.io internally.)
         AppScope.io.launch {
             val snapshot = settingsRepository.getSettingsSnapshot()
             com.voxapps.commander.service.SpotifyRemoteManager.setClientId(snapshot.spotifyClientId)
@@ -160,15 +160,17 @@ class AppContainer(context: Context) {
     }
 
     /**
-     * Crash-cookie check, per engine. Before a real GPU inference on an unverified device,
-     * [SettingsRepository.setGpuRuntimeAttemptSync] is committed synchronously; a cookie still
-     * pending here means the process died mid-attempt. A death is not automatically the GPU's
-     * fault, so where the platform keeps an exit record (API 30+) only a crash counts a strike —
-     * an OOM kill, a force-stop or a swipe-away clears the cookie and counts nothing — and the
+     * Crash-cookie check, per engine. Before the GPU inference of transcribe, processCommand and
+     * rawPrompt on an unverified device, and for llama before the model load too,
+     * [SettingsRepository.setGpuRuntimeAttemptSync] is committed synchronously, and cleared once
+     * that is done. A cookie still pending here is one that its call never cleared, as when the
+     * process dies mid-attempt. A death is not automatically the GPU's fault, so where the platform
+     * keeps an exit record (API 30+) only a native crash counts a strike — any other death, such as
+     * an OOM kill, a force-stop or a swipe-away, clears the cookie and counts nothing — and the
      * verdict latches at two strikes, not one. Where there is no record (API 29, or none kept),
      * nothing is counted: a device can only be condemned on evidence.
      *
-     * A legacy whisper cookie (written by the pre-alignment single-engine mechanism) is honored
+     * A legacy whisper cookie, the `vulkan_runtime_attempt` entry that no GPU work arms, is honored
      * as a whisper attempt once, then cleared.
      */
     private fun checkGpuCrashCookies() {
