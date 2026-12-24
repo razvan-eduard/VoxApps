@@ -178,7 +178,10 @@ private fun CategoryNode(
     val providerNames = remember(categoryName) {
         SearchProviderRegistry.getProviderNames(categoryName)
     }
-    // What answers this category: the stored choice, or the schema's default until one is made.
+    // What is shown as selected: the stored choice as it stands, even when it lacks the key it
+    // needs, since the field for that key is drawn beneath it. Until one is made, what answers this
+    // category: the schema's default, or, when that lacks its key, a provider that needs none, if
+    // the category has one. For a spoken query a stored choice gives way in the same case.
     val defaultProviderName = remember(categoryName, providerNames) {
         SearchProviderRegistry.getProvider(categoryName)?.name.orEmpty()
     }
@@ -253,10 +256,7 @@ private fun CategoryNode(
                      *
                      * Every declared provider is listed and every one can be chosen, including those
                      * still missing a key — the key field appears directly beneath the selection, so
-                     * choosing one is how you get to configure it. The old screen split them into a
-                     * usable list and a locked "Requires API Key" list, which put the fix for being
-                     * locked in a second place and made the two lists look like different kinds of
-                     * thing.
+                     * choosing one is how you get to configure it.
                      */
                     if (providerNames.isNotEmpty()) {
                         val entries = remember(providerNames, categoryName, uiState.language) {

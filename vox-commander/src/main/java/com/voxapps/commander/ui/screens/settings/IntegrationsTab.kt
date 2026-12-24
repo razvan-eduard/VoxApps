@@ -50,9 +50,8 @@ fun IntegrationsTab(
         )
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Every declared integration, rendered by one card. This screen used to hold a single
-    // hand-written Spotify card and ask the registry for that one entry by package name, so a
-    // second integration in api_integrations.json appeared nowhere at all.
+    // Every declared integration, rendered by one card, so a further entry with an `auth` block in
+    // api_integrations.json is shown without a change here.
     val integrations = remember { ApiIntegrationRegistry.all() }
 
     Column(
@@ -74,7 +73,7 @@ fun IntegrationsTab(
                 settingsRepo = settingsRepo,
                 languageManager = languageManager,
                 context = context,
-                // The only per-service code left: a compiled SDK that has to be told the same
+                // The only per-service code here: a compiled SDK that has to be told the same
                 // client id, and torn down on disconnect. Keyed by the declaration's own id.
                 onConnected = { clientId ->
                     if (integration.id == SPOTIFY_SERVICE_ID) SpotifyRemoteManager.setClientId(clientId)
@@ -202,9 +201,9 @@ private fun VoxAppsSection(languageManager: LanguageManager) {
                                     }
                                 )
                             }
-                            // Debugging aid only (per the plan: informational, never drives
-                            // invalidation) — shows whether a cached extraction contract exists and
-                            // its KSP-generated schema version.
+                            // Debugging aid only (informational, never drives invalidation) — shows
+                            // whether an extraction contract is cached and, for one that takes a
+                            // second LLM pass, the field schema version it reports.
                             val cached = schemaCache[app.packageName]
                             val schemaLabel = if (!supportsSchema) null else when (schemaStatus[app.packageName]) {
                                 "refreshing" -> languageManager.getString("vox_apps_schema_refreshing") ?: "Refreshing schema…"

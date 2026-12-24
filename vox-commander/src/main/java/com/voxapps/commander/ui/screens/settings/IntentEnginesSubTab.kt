@@ -50,7 +50,7 @@ fun IntentEnginesSubTab(
     var pendingDownloadSize by remember { mutableStateOf("") }
     var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     
-    // 1. Engine key IS the processor — same value from models.json
+    // 1. Engine key IS the processor — same value from models.json or virtual_models.json
     val engineKey = uiState.aiProcessor
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -60,18 +60,16 @@ fun IntentEnginesSubTab(
                 // The cloud/Google toggles live in Advanced settings → Engine & Model Management;
                 // this screen only reflects them (gated entries disable in the picker below).
 
-                // Every engine that interprets, on-device or not. The cloud services used to be
-                // appended here by hand — three lines that had to be kept in step with a label
-                // table and an availability check elsewhere; they are declared engines now.
+                // Every engine that interprets, on-device or not. The cloud services are declared
+                // engines too, in virtual_models.json, and arrive with the rest.
                 val aiOptions = remember(uiState.availableModels) {
                     RemoteModelRegistry.serviceEntries("llm")
                 }
 
                 // One component decides what belongs under the selection, from what the engine
                 // declares: the key field for a cloud service, the reachability test for
-                // anything with an endpoint, neither for an on-device one. This screen used to
-                // draw the test inside the picklist and the key field after it, which is the
-                // opposite order from the search providers doing the same job.
+                // anything with an endpoint, neither for an on-device one. The search providers
+                // use it as well, so both screens show those parts in the same order.
                 ServicePicklist(
                     items = aiOptions,
                     selected = aiOptions.firstOrNull { it.id == uiState.aiProcessor },
@@ -82,10 +80,10 @@ fun IntentEnginesSubTab(
                         appStateManager.setEngineApiKey(entry.credentialOwnerId, key)
                     },
                     credentialLabel = languageManager.getString("engine_api_key"),
-                    // The toggle above gates exactly what its stored key says — cloud engines.
+                    // The cloud toggle gates exactly what its stored key says — cloud engines.
                     // AiEngineResolver only consults it for a Choice whose requiresCloud is
                     // true, so a local engine runs (and is configured here) regardless; hiding
-                    // this whole picker behind the toggle made a fully-local setup demand a
+                    // this whole picker behind the toggle would make a fully-local setup demand a
                     // cloud-named consent to reach its own engine.
                     // Both schema-driven gates, the same predicates the voice picker applies:
                     // `runtime: "cloud"` answers to the cloud toggle, the "google_service"
@@ -126,12 +124,14 @@ fun IntentEnginesSubTab(
 
         // --- NLU MODEL SELECTION ---
         SettingsSectionCard(languageManager.getString("nlu_model_selection_title")) {
-            // Only show if the current engine is a JSON-defined LLM with actual models
+            // The models the schemas declare for this engine. Without one, and without an import,
+            // no list is shown below.
             val declaredNlu = uiState.availableModels[engineKey] ?: emptyList()
             // The user's own gguf files, listed first and treated like any other model — same
             // mechanism as the voice tabs, gated on the engine declaring custom_model_import.
-            // Keyed on the active selection too: importing selects the new import, so the second
-            // import in a row changes neither the declared list nor the trigger — only the selection.
+            // They come from the settings snapshot, which Compose does not observe, so they are
+            // read again only when one of these keys changes. An import and a delete raise
+            // refreshTrigger; a model picked from the list changes the selection.
             val nluModels = remember(declaredNlu, refreshTrigger, uiState.activeIntentModelId) {
                 com.voxapps.commander.domain.engine.EngineSpecs.importedRows(settingsRepo, engineKey) + declaredNlu
             }
@@ -153,9 +153,11 @@ fun IntentEnginesSubTab(
                 EngineModelSection(
                     title = languageManager.getString("nlu_model_selection_title"),
                     showHeaderTitle = false,
-                    // Only a downloadable engine can be an offline fallback. Left at its default, the
-                    // checkbox would also appear for a cloud engine — whose models report isBuiltIn,
-                    // which this section reads as "already downloaded" and therefore selectable.
+                    // Only a downloadable engine can be an offline fallback. The section leaves out
+                    // a cloud engine by itself; with the default, the checkbox would still appear
+                    // for one of another runtime, such as an engine the OS supplies — whose models
+                    // can report isBuiltIn, which the section reads as "already downloaded" and
+                    // therefore selectable.
                     showFallback = RemoteModelRegistry.runtimeOf(engineKey) == EngineRuntime.LOCAL_FILE,
 
                     settingsRepo = settingsRepo,

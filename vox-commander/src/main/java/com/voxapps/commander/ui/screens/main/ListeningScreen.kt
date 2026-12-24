@@ -30,7 +30,8 @@ fun ListeningScreen(
     onStop: () -> Unit = { VoiceManager.stopListening() }
 ) {
         val languageManager = LocalLanguageManager.current
-    // TEST: Migrating to collectAsStateWithLifecycle to verify manual Lifecycle sync in WindowManager
+    // Collected only while the LifecycleOwner is at least STARTED. The overlay window has no
+    // activity to supply one: VoiceOverlayManager attaches its own and drives it to RESUMED.
     val isListening by VoiceManager.isListeningFlow.collectAsStateWithLifecycle()
     val partialTranscription by VoiceManager.partialTranscriptionFlow.collectAsStateWithLifecycle()
     val volume by VoiceManager.volumeFlow.collectAsStateWithLifecycle()

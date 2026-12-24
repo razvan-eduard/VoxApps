@@ -126,8 +126,8 @@ fun AdvancedSettingsTab(
             }
         }
 
-        // The timeout, what is in force, and the button that clears it, together — the button used
-        // to sit two sections away from the thing it clears.
+        // The timeout, the fallback models in force, and the button that clears those models,
+        // together. The button leaves the timeout as it is.
         SettingsSectionCard(languageManager.getString("offline_fallback_section")) {
             val offlineFallbackTimeout = settings.offlineFallbackTimeout
             val timeoutOptions = listOf(
@@ -189,7 +189,7 @@ fun AdvancedSettingsTab(
         SettingsSectionCard(languageManager.getString("engine_model_management")) {
                     // --- Cloud AI engines ---
                     // Restricts engines the schema declares `runtime: "cloud"` — no engine names
-                    // are hardcoded here or anywhere the gate is applied.
+                    // are hardcoded here.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -541,7 +541,7 @@ private fun GpuAccelerationRow(
         }
         if (verdict != null) {
             // Stacked rather than sharing a row: a verdict runs to a full sentence, and beside it
-            // the button was squeezed to a column of single letters.
+            // the button would be squeezed to a column of single letters.
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     verdict,

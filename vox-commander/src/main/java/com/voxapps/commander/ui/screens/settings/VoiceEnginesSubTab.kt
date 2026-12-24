@@ -60,7 +60,7 @@ fun VoiceEnginesSubTab(
     var pendingDownloadSize by remember { mutableStateOf("") }
     var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    // 1. Engine key IS the processor — same value from models.json
+    // 1. Engine key IS the processor — same value from models.json or virtual_models.json
     val engineKey = uiState.voiceProcessor
     
     val isCurrentProcessorMultilingual = RemoteModelRegistry.isMultilingual(engineKey)
@@ -84,7 +84,7 @@ fun VoiceEnginesSubTab(
 
     // 1. Processor Selection
     SettingsSectionCard(languageManager.getString("voice_processor_section")) {
-        // Build list of processors: JSON engines (type=voice) + Local/Virtual injections
+        // Build list of processors: every engine the schemas declare with type=voice
             val processors = remember(uiState.availableModels, uiState.isWhisperSystemEnabled) {
                 val list = RemoteModelRegistry.getEngineKeysByType("voice").toMutableList()
 
@@ -95,9 +95,9 @@ fun VoiceEnginesSubTab(
 
                 // Nothing is injected by hand: the cloud and OS-supplied engines are declared in
                 // virtual_models.json and arrive with every other voice engine, and whisper's GPU
-                // mode is a property of the whisper engine (the GPU toggle in Advanced), not a row —
-                // a pseudo-engine here shared the real engine's models but not its selections, so
-                // choosing it silently emptied the model picker.
+                // mode is a property of the whisper engine (the GPU toggle in Advanced), not a row.
+                // The models are looked up by the engine key, so choosing a row whose key no schema
+                // declares would leave no model to pick.
                 list
             }
 
@@ -121,13 +121,12 @@ fun VoiceEnginesSubTab(
                 itemEnabled = { entry ->
                     val proc = entry.id
                     /*
-                     * Only what this device cannot do disables a row.
+                     * Only a toggle the user has off disables a row, or, for the Google engine, a
+                     * device without any speech recognition service.
                      *
                      * A missing key does not: the field for it appears under the selection, so an
                      * engine greyed out for wanting a credential is an engine whose credential can
-                     * never be entered. It was worse than that here — the guard consulted the *intent*
-                     * engine's OpenAI key, a leftover from when every service shared one — so the
-                     * transcription engine unlocked when a key for something else was entered.
+                     * never be entered.
                      */
                     when {
                         // Schema-driven gates, same predicates the engines' own availability probes
@@ -160,9 +159,8 @@ fun VoiceEnginesSubTab(
         if (!isCurrentProcessorMultilingual && availableLanguages.isNotEmpty()) {
             Text(text = languageManager.getString("model_language_filter") ?: "Model Language Filter", style = MaterialTheme.typography.labelLarge)
 
-            // A plain choice, drawn plainly. It used the model picker — the one with per-row download
-            // arrows, on-device badges and a bottom sheet — with every row told it was already
-            // downloaded and no download callback given, because a language is not a file.
+            // A plain choice, drawn plainly: a language is not a file, so the per-row download
+            // arrows and on-device badges of the model picker have nothing to show for it.
             Picklist(
                 items = availableLanguages,
                 selected = modelFilterLang.takeIf { it in availableLanguages },
@@ -199,24 +197,23 @@ fun VoiceEnginesSubTab(
     }
 
     // 4. Engine Specific Sections
-    // Two different questions that used to be one. Which language slot an import belongs to is
-    // about the engine's models; which picker to open is about how its model is packaged.
+    // Two different questions. Which language slot an import belongs to is about the engine's
+    // models; which picker to open is about how its model is packaged.
     val isPerLanguage = RemoteModelRegistry.isPerLanguage(engineKey)
     val isDirectoryBased = RemoteModelRegistry.isArchiveEngine(engineKey) ||
         RemoteModelRegistry.getExtension(engineKey).isBlank()
 
     // Agnostic model filtering by language
-    // Keyed on the imported path as well: an import lands while this screen is composed, and
-    // nothing else in these keys changes when it does — the row appeared only after leaving the
-    // tab and coming back.
+    // The imported rows come from the settings snapshot, which Compose does not observe, so they
+    // are read again only when one of these keys changes. An import and a delete raise
+    // refreshTrigger; the imported path stands for an import kept in the engine's single slot.
     val filteredModels = remember(
         models, modelFilterLang, isCurrentProcessorMultilingual, refreshTrigger, uiState.customVoiceModelPath
     ) {
         val declared = if (isCurrentProcessorMultilingual) models
             else models.filter { it.langCode == modelFilterLang }
         // What the user imported, listed first and treated like any other model: it is chosen from
-        // here, and removed by the same trash icon. It used to live in a card of its own below,
-        // outranking whatever this list showed as selected.
+        // here, and removed by the same trash icon.
         val imported = EngineSpecs.importedRows(
             settingsRepo,
             engineKey,
@@ -227,16 +224,14 @@ fun VoiceEnginesSubTab(
 
     // --- CUSTOM MODEL IMPORT ---
     val supportsCustomModel = RemoteModelRegistry.supportsCustomImport(engineKey)
-    // Already resolved for this engine and language by AppState — the screen used to choose
-    // between two engine-named fields by asking how the engine is packaged.
+    // Already resolved for this engine and language by AppState.
     val customModelPath = uiState.customVoiceModelPath
     val hasCustomModel = !customModelPath.isNullOrBlank() && java.io.File(customModelPath).exists()
 
     SettingsSectionCard(languageManager.getString("select_model")) {
         if (supportsCustomModel) {
-            // No "custom model active" card any more: an import is a row in the list above, marked as
-            // imported, selected like any other model and deleted by the same trash icon. The card said
-            // the same thing in a second place and was the only way to remove one.
+            // This button only starts an import. The import itself is a row in the list below,
+            // marked as imported, selected like any other model and deleted by the same trash icon.
             OutlinedButton(
                 onClick = { onImportCustomModel(if (isPerLanguage) modelFilterLang else null) },
                 modifier = Modifier.fillMaxWidth()
@@ -254,9 +249,11 @@ fun VoiceEnginesSubTab(
             EngineModelSection(
                 title = languageManager.getString("select_model"),
                 showHeaderTitle = false,
-                // Only a downloadable engine can be an offline fallback. Left at its default, the
-                // checkbox would also appear for a cloud engine — whose models report isBuiltIn, which
-                // this section reads as "already downloaded" and therefore selectable.
+                // Only a downloadable engine can be an offline fallback. The section leaves out a
+                // cloud engine by itself; with the default, the checkbox would still appear for one
+                // of another runtime, such as an engine the OS supplies — whose models can report
+                // isBuiltIn, which the section reads as "already downloaded" and therefore
+                // selectable.
                 showFallback = RemoteModelRegistry.runtimeOf(engineKey) == EngineRuntime.LOCAL_FILE,
 
                 settingsRepo = settingsRepo,
@@ -267,14 +264,11 @@ fun VoiceEnginesSubTab(
                     filteredModels.find { it.id == uiState.activeVoiceModelId }
                 },
                 itemLabel = { model ->
-                    // An import is named for what it is and which language slot it fills — the two
-                    // facts that decide how it behaves. Its file name is one we invented when we copied
-                    // it in ("wake_vosk_custom_de"), and the name the user picked is not kept anywhere.
-                    // Marked, too: a downloaded model can be fetched again, this one cannot.
+                    // Marked as imported: a downloaded model can be fetched again, this one cannot.
                     if (model is ImportedModel) {
-                        // Named by its own file: with several imports side by side, only the filename
-                        // tells them apart. The generic string survives only for a legacy slugless
-                        // entry whose file kept the invented name from the single-slot era.
+                        // Named by the file or folder that is loaded, unless that name is one the
+                        // app made when it copied the import in: the engine key, "_custom" and what
+                        // follows. That one gives way to the generic string and the language slot.
                         val name = model.label.takeUnless { it.startsWith("${model.engineType}_custom") }
                             ?: (languageManager.getString("model_imported_name") +
                                 (model.langCode?.let { " (${it.uppercase()})" } ?: ""))
