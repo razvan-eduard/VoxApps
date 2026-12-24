@@ -27,10 +27,10 @@ private val Context.satelliteSchemaDataStore get() = VoxDataStore.get(this, SCHE
  * per-app and nothing lives in intents.json. A user's own app that advertises the contract shows up
  * here automatically and becomes routable.
  *
- * Also caches each satellite's [VoxSatelliteSchema] (see the collapsed voice-command plan) —
- * fetched proactively via [refreshSchema] (Integrations' Refresh button, or the automatic push in
- * [applyPushedSchema]), never per voice command. DataStore-backed so the cache survives process
- * death; manual-only invalidation — nothing here re-fetches on a timer or a version check.
+ * Also caches each satellite's [VoxSatelliteSchema]. It comes in through [refreshSchema]
+ * (Integrations' Refresh button) or is pushed by the satellite ([applyPushedSchema]), and is never
+ * fetched per voice command. DataStore-backed so the cache survives process death; nothing here
+ * re-fetches on a timer or a version check.
  */
 object VoxSatelliteRegistry {
 
@@ -63,9 +63,9 @@ object VoxSatelliteRegistry {
     fun handles(domain: String): Boolean = domains().contains(domain)
 
     /**
-     * Synchronous in-memory read — the only thing the voice-command hot path touches. Null means
-     * "never refreshed yet"; callers fall back to today's live per-command behavior in that case
-     * (see the plan's first-run fallback).
+     * Synchronous in-memory read — the only way the voice-command hot path uses the schema cache.
+     * Null means no schema of [packageName] is cached; the caller then sends the satellite the
+     * command itself, as it does for one that needs no extraction pass.
      */
     fun cachedSchema(packageName: String): VoxSatelliteSchema? = _schemaCache.value[packageName]
 
@@ -93,9 +93,9 @@ object VoxSatelliteRegistry {
 
     /**
      * Called by the satellite-initiated push receiver ([VoxIpc.ACTION_SCHEMA_CHANGED]) — auto-applies
-     * the fresh schema immediately, the one deliberate exception to manual-only invalidation (see the
-     * plan): the satellite itself is the only thing that can know *for certain*, at the exact moment
-     * its own data changed, that the cache is now wrong.
+     * the fresh schema immediately, the one deliberate exception to manual-only invalidation: the
+     * satellite itself is the only thing that can know *for certain*, at the exact moment its own
+     * data changed, that the cache is now wrong.
      */
     suspend fun applyPushedSchema(context: Context, packageName: String, schema: VoxSatelliteSchema) {
         persistSchema(context.applicationContext, packageName, schema)

@@ -246,10 +246,10 @@ class IntentDecisionMapTest {
     }
 
     /**
-     * Every on-device processor key resolves to the same LocalLlmInterpreter instance, so a fallback
-     * naming the primary's own selection has nothing to escalate to: it would re-run the inference
-     * that just failed, on the model already in memory, for the price of a second full timeout.
-     * Settings can arrive in that shape from an imported backup whatever the picker allows.
+     * One on-device processor key resolves to one interpreter instance, so a fallback naming the
+     * primary's own selection has nothing to escalate to: it would re-run the inference that just
+     * failed, on the model already in memory, for the price of a second full timeout. Settings can
+     * arrive in that shape from an imported backup whatever the picker allows.
      */
     @Test
     fun `an on-device fallback on the primary's own selection is not run twice`() = runTest {
@@ -311,9 +311,9 @@ class IntentDecisionMapTest {
     }
 
     /**
-     * The defect that made the whole feature inert: the fallback stage ran, but the interpreter
-     * loaded `activeIntentModelId` — the *primary's* model — so it re-ran the failed inference and
-     * the user's chosen fallback model was never loaded by anything.
+     * The fallback stage hands the interpreter its own selection. An interpreter that read
+     * `activeIntentModelId` would load the *primary's* model and re-run the inference that has just
+     * failed, and nothing would ever load the model the user chose as the fallback.
      */
     @Test
     fun `L3 runs the fallback's own model, not the active one`() = runTest {

@@ -11,7 +11,8 @@ import com.voxapps.logging.Logger
 /**
  * Parses LLM JSON output into NluIntent using the anatomy-based schema.
  *
- * New schema: {action_verb, logical_subject, modifiers, context_words, domain, action, targetApp, category, confidence, extras}
+ * Anatomy schema: {action_verb, logical_subject, modifiers, context_words, domain, action,
+ * targetApp, category, media_type, confidence, extras}
  * Legacy schema: {domain, action, targetApp, parameters, confidence} — mapped to anatomy fields.
  * Old legacy: {category, actionType, artist, track, album, destination} — mapped via IntentTaxonomy.LegacyMapper.
  */
@@ -21,10 +22,11 @@ object NluIntentParser {
     private val gson = Gson()
 
     /**
-     * Generic cleanup for the LLM hook (satellite raw-prompt requests): strips markdown fences and
-     * isolates the first JSON object if the response contains one, otherwise returns the trimmed raw
-     * text unchanged. Domain-agnostic — unlike [parse], it does not assume or require JSON output, so
-     * it works for future non-JSON hook tasks too. Reuses the exact same cleanup [parse] applies today.
+     * Generic cleanup for the LLM hook (satellite raw-prompt requests): strips markdown fences,
+     * turns literal backslash-n/backslash-t into whitespace and isolates the first JSON object if
+     * the response contains one, otherwise returns the text that is left. Domain-agnostic — unlike
+     * [parse], it does not assume or require JSON output, so it works for non-JSON hook tasks too.
+     * The same cleanup [parse] applies.
      */
     fun cleanGenericOutput(raw: String): String = extractJsonBlock(raw)
 
@@ -48,7 +50,9 @@ object NluIntentParser {
     }
 
     /**
-     * Extracts the first valid JSON object from an LLM response.
+     * Extracts the first { ... } block from an LLM response, or returns the text that is left when
+     * no block closes. It counts braces, those inside a string too, and does not check that the
+     * block is valid JSON.
      * Handles markdown fences (```json ... ```) and multiple JSON blocks.
      */
     private fun extractJsonBlock(raw: String): String {
@@ -60,12 +64,14 @@ object NluIntentParser {
             text = text.replace(Regex("```"), "")
         }
 
-        // Some on-device models (confirmed: Qwen-based nlu_llm) occasionally emit literal
-        // backslash-n/backslash-t escape *text* for their own pretty-printing whitespace instead
-        // of real newline/tab characters — as if the whole object were written as though it were
-        // a JSON string value, minus the surrounding quotes. A real, unescaped backslash-n/t is
-        // never valid JSON syntax outside a quoted string, so unescaping it here can only turn
-        // invalid syntax into valid whitespace; it can't corrupt an already-valid response.
+        // Some on-device models occasionally emit literal backslash-n/backslash-t escape *text* for
+        // their own pretty-printing whitespace instead of real newline/tab characters — as if the
+        // whole object were written as though it were a JSON string value, minus the surrounding
+        // quotes. A real, unescaped backslash-n/t is never valid JSON syntax outside a quoted
+        // string, so there unescaping can only turn invalid syntax into valid whitespace. Inside a
+        // string it replaces the escape by the raw character, which Gson takes as well. But it also
+        // hits an escaped backslash ahead of an n or a t: a valid reply that holds one is then read
+        // wrong, or does not parse.
         text = text.replace("\\n", "\n").replace("\\t", "\t")
 
         // Find the first { ... } block (handles multiple JSON objects)
@@ -123,8 +129,9 @@ object NluIntentParser {
     }
 
     /**
-     * Parses the new anatomy-based schema:
-     * {action_verb, logical_subject, modifiers, context_words, domain, action, targetApp, category, confidence, extras}
+     * Parses the anatomy-based schema:
+     * {action_verb, logical_subject, modifiers, context_words, domain, action, targetApp, category,
+     * media_type, confidence, extras}
      */
     private fun parseAnatomySchema(obj: JsonObject): NluIntent? {
         val actionVerb = obj.getSafeString("action_verb")

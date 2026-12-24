@@ -12,11 +12,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * The one satellite-initiated broadcast in this contract: a satellite fires this the instant its own
- * dynamic context (categories, currency, etc.) changes, so [VoxSatelliteRegistry]'s cache is corrected
- * immediately instead of staying wrong until the user presses Refresh. See the collapsed voice-command
- * plan's reasoning for why this is a deliberate, narrow exception to manual-only cache invalidation —
- * a precise, verified-event push, not a poll or timer.
+ * The one broadcast of the schema contract ([VoxSatelliteSchema]) that the satellite starts. It
+ * fires this the instant the names of its categories or calendars change, or the level at which its
+ * voice flow asks a model, and [VoxSatelliteRegistry]'s cache takes the schema it carries, without
+ * a press of Refresh. A deliberate, narrow exception to manual-only cache invalidation — a precise,
+ * verified-event push, not a poll or timer.
  */
 class SchemaChangedReceiver : BroadcastReceiver() {
 

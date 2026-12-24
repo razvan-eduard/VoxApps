@@ -11,11 +11,10 @@ import com.voxapps.commander.utils.Strings
 /**
  * Maps an `aiProcessor` settings key to the engine that serves it.
  *
- * This mapping was written out three times — [IntentDecisionMap]'s L2 step, its L3 fallback step
- * (a near-verbatim copy of L2), and [LlmHookEngineSelector] — each restating the same four branches
- * *and* the same "cloud processors only run when cloud intelligence is enabled" gate. Three copies
- * of a `when` over the same keys means adding an engine is three edits, and the two inside
- * [IntentDecisionMap] had already drifted into a different branch order.
+ * [IntentDecisionMap]'s L2 and L3 steps and [LlmHookEngineSelector] all ask here, for the mapping
+ * and for the "cloud processors only run when cloud intelligence is enabled" gate. With a `when` of
+ * its own in each of them, adding an engine would be as many edits, and their branches could drift
+ * apart.
  *
  * The gate is expressed as data ([Choice.requiresCloud]) rather than repeated `if` branches, so a
  * caller decides once what an unavailable engine means to it: the cascade treats it as "skip to the
@@ -32,7 +31,7 @@ class AiEngineResolver(
 
     /**
      * The engine registered for [processor], ignoring availability, or `null` when the key names no
-     * engine at all — an unrecognised value, or a model id that isn't an LLM.
+     * LLM engine at all — an unrecognised value, or an engine of another kind.
      */
     fun resolve(processor: String): Choice? = when (processor) {
         // requiresCloud comes from the schema, not from this file: an engine is gated on the
@@ -40,12 +39,12 @@ class AiEngineResolver(
         // second copy of that fact.
         Strings.AiProcessors.OPENAI ->
             Choice(openAiEngine, requiresCloud = RemoteModelRegistry.runtimeOf(processor) == com.voxapps.commander.data.remote.EngineRuntime.CLOUD)
-        // Everything else is a model id from models.json rather than one of the built-in keys above.
+        // Everything else is an engine key from models.json rather than the built-in key above.
         else -> if (RemoteModelRegistry.isLlmEngine(processor)) {
             // Which on-device implementation runs it is the schema's `backend` field, for the same
-            // reason requiresCloud is: the engines are data. An engine that names no backend —
-            // every one of them, in a schema written before there was more than one implementation
-            // — resolves to the first, which is what it resolved to when there was only one.
+            // reason requiresCloud is: the engines are data. A schema served from a repository can
+            // name no backend for an engine, or one that no implementation here has; either
+            // resolves to the first.
             val backend = RemoteModelRegistry.backendOf(processor)
             val engine = backend?.let { named -> localLlmEngines.firstOrNull { it.backendId == named } }
                 ?: localLlmEngines.firstOrNull()
@@ -69,10 +68,10 @@ class AiEngineResolver(
      * The engine for [processor] *and* the model it should run — everything needed to make the
      * call, resolved together.
      *
-     * Together, because they were resolved apart: the cascade picked an engine here and the engine
-     * picked a model from global settings, so a level running a non-active selection was not
-     * expressible. Only an engine that can be told which model to run gets a selection; for the
-     * rest, [Call.selection] is null because the model is the service's, not ours.
+     * Together, because an engine that picks its own model can only take the active one from global
+     * settings, and a level running a non-active selection would not be expressible. Only an engine
+     * that can be told which model to run gets a selection; for the rest, [Call.selection] is null
+     * because the model is the service's, not ours.
      */
     fun callFor(processor: String, modelId: String?, cloudIntelligenceEnabled: Boolean): Call? {
         val engine = engineFor(processor, cloudIntelligenceEnabled) ?: return null

@@ -8,8 +8,8 @@ import com.voxapps.commander.domain.intent.registry.IntentCatalog
  *
  * The domain/action string CONSTANTS are code contracts (handlers dispatch on them) and stay here.
  * The LISTS (`Domains.ALL`, `Actions.ALL`, `getActionsForDomain`) are the NLU *vocabulary* — they
- * read from `intents.json` via [IntentCatalog] (hot-reloadable), falling back to the code seed
- * below when the JSON isn't loaded. This lets a new vertical enter the LLM's vocabulary + Rules UI
+ * read from `intents.json` via [IntentCatalog] (hot-reloadable), which falls back to a seed of its
+ * own when the JSON isn't loaded. This lets a new vertical enter the LLM's vocabulary + Rules UI
  * by config; a domain with bespoke nucleus behavior still needs a handler.
  */
 object IntentTaxonomy {
@@ -77,8 +77,8 @@ object IntentTaxonomy {
         IntentCatalog.taxonomyActionsForDomain(domain)?.takeIf { it.isNotEmpty() } ?: listOf("launch")
 
     /**
-     * Maps legacy actionType values (from old IntentPayload / FastMapRule) to new domain+action pairs.
-     * Used for backward compatibility with existing FastMap rules.
+     * Maps an `actionType` value to the domain, action and target app it stands for.
+     * NluIntentParser reads a model's reply in the {category, actionType, …} shape through it.
      */
     object LegacyMapper {
         data class Mapped(val domain: String, val action: String, val targetApp: String?)

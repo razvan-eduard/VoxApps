@@ -8,11 +8,16 @@ import com.voxapps.logging.Logger
 /**
  * Resolves the target AppEntry for an NluIntent.
  *
- * Resolution chain:
- * 1. Explicit targetApp from the intent (package name lookup, if installed)
- * 2. User's default app for the domain (from SettingsRepository/DataStore)
+ * Resolution chain, by the numbers of the steps below:
+ * 1. Explicit targetApp from the intent, as a package name, then as a display name
+ * 1b. The user's alias rule for that targetApp
+ * 2. User's default app for the domain
+ * 2b. The first app the user assigned to the domain
  * 3. Domain default (first installed app in domain)
  * 4. null (system default / implicit intent)
+ *
+ * An app of steps 1 to 2b counts only if it is installed. Steps 1b, 2 and 2b read the settings
+ * snapshot of the caller, and are skipped without one.
  *
  * Returns the full AppEntry (with URI templates) or null for system default.
  */
@@ -86,7 +91,7 @@ object AppResolver {
     }
 
     /**
-     * Resolves an app by explicit package name (used by FastMap rules with targetPackage).
+     * Resolves an app by explicit package name.
      * @return AppEntry if installed, null otherwise.
      */
     fun resolveByPackage(packageName: String?): AppRegistry.AppEntry? {

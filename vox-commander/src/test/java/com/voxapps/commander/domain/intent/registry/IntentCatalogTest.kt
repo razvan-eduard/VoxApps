@@ -22,8 +22,8 @@ class IntentCatalogTest {
     private val gson = Gson()
 
     private fun readIntentsJson(): String {
-        // Gradle runs unit tests with the module dir (app/) as CWD; the source of
-        // truth lives at the repo root and is copied into assets by copyIntentsJson.
+        // Gradle runs unit tests with the module dir as CWD; the source of truth lives in
+        // remote-schemas/ at the repo root and is copied into assets by copyShippedSchemas.
         val candidates = listOf(
             File("../remote-schemas/commander/intents.json"),
             File("remote-schemas/commander/intents.json"),

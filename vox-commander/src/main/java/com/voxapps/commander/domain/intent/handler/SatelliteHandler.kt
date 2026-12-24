@@ -25,19 +25,21 @@ import kotlinx.coroutines.launch
 /**
  * Generic bridge from the NLU to ANY Vox satellite discovered at runtime (via
  * [VoxSatelliteRegistry]). The satellite that advertised the intent's [domain] receives a
- * [VoxCommand] over the JSON bus — Commander holds all the NLU; the satellite just executes.
+ * [VoxCommand] over the JSON bus, or on the collapsed path below the reply to its own prompt.
+ * Commander classifies the utterance; making a record of it is the satellite's part.
  *
  *  - `create` → fire-and-forget append (note/task/etc. content taken from the utterance), OR, when
  *    the satellite has a cached [com.voxapps.ipc.VoxSatelliteSchema] declaring
- *    `needsExtractionPass = true`, the collapsed path: Commander runs the extraction LLM call itself
- *    locally using the cached prompt template, then delivers the result via [VoxIpc.ACTION_LLM_RESULT]
- *    — the same wire shape the satellite's existing `LlmResultReceiver` already handles, so no
- *    satellite-side receiver changes are needed for delivery. Falls back to today's unmodified
- *    `VOX_COMMAND`/`OP_CREATE` flow whenever no cache exists yet (first-run) or the contract declares
- *    `needsExtractionPass = false` (e.g. Notes) — that flow was already optimal for those cases.
+ *    `needsExtractionPass = true`, the collapsed path: Commander runs the extraction LLM call
+ *    itself, from the cached prompt template and on the engine the user selected, a cloud one
+ *    included, then delivers the result via [VoxIpc.ACTION_LLM_RESULT] — the same wire shape the
+ *    satellite's `LlmResultReceiver` handles for the generic LLM hook.
+ *    With no schema cached, or one that declares `needsExtractionPass = false`, the satellite gets
+ *    that content in a `VOX_COMMAND`/`OP_CREATE`, and its own flow decides whether to ask a model.
  *  - `read`   → ordered broadcast; the returned text is spoken with Commander's TTS.
  *
  * No per-app code lives here — a user's own contract app is routed the same way once it's scanned.
+ * On the collapsed path the result is delivered only to an app signed with Commander's key.
  */
 class SatelliteHandler : IntentHandler {
 
@@ -77,8 +79,8 @@ class SatelliteHandler : IntentHandler {
             return true
         }
 
-        // No cache yet (first-run fallback) or the contract declares no second pass (e.g. Notes) —
-        // today's unmodified flow, already optimal for both cases.
+        // No schema cached, or one that declares no second pass: the satellite gets the content,
+        // and its own flow takes it from there.
         val payload = VoxCommand(
             op = VoxIpc.OP_CREATE,
             text = text,
@@ -96,8 +98,8 @@ class SatelliteHandler : IntentHandler {
      * The collapsed path: build the satellite's prompt from its cached template + this call's full
      * structured decomposition ([NluIntent.toDecompositionText] — not just [NluIntent.logicalSubject]),
      * run the extraction LLM call inside Commander's own process, then deliver the result the same
-     * way [com.voxapps.commander.service.LlmHookWorker] already does today for the generic hook — so
-     * the satellite's existing `LlmResultReceiver` needs no changes to consume it.
+     * way [com.voxapps.commander.service.LlmHookWorker] does for the generic hook — so the
+     * satellite's `LlmResultReceiver` consumes both alike.
      */
     private fun runExtractionPassLocally(
         context: Context,

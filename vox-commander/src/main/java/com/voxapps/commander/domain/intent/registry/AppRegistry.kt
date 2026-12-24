@@ -87,14 +87,11 @@ object AppRegistry {
             val rawCached = gson.fromJsonOrNull<List<AppEntry>>(json) {
                 Logger.log("AppRegistry cache parse failed: ${it.message}", TAG)
             }
-            // Gson deserializes via reflection, not Kotlin's constructor — a cache entry from a
-            // different/older schema (missing a field Gson can't fill in) leaves that "non-null"
-            // AppEntry field genuinely null at runtime despite the Kotlin type, which doesn't fail
-            // here (Gson doesn't throw for a missing field) but crashes much later wherever that
-            // entry's packageName/displayName is actually used — confirmed on-device: a corrupt
-            // cached entry reached AppSelectorDropdown -> AppPickerEntry's constructor and crashed
-            // Settings' tab navigation with a NullPointerException. Filtered out here, once, so every
-            // downstream consumer of scannedApps can keep trusting AppEntry's non-null contract.
+            // An absent field takes AppEntry's default, but Gson writes an explicit null into a
+            // field whatever its Kotlin type says. That doesn't fail here but much later, wherever
+            // the entry's packageName/displayName is actually used. Filtered out here, once,
+            // together with an entry that names no package, so every downstream consumer of
+            // scannedApps can trust those two.
             val cached = rawCached?.filter { !it.packageName.isNullOrBlank() && it.displayName != null }
                 ?: emptyList()
             if (cached.isEmpty()) return false
@@ -124,8 +121,9 @@ object AppRegistry {
     }
 
     /**
-     * Resolves an app by human-readable display name (case-insensitive).
-     * Also matches common aliases (e.g. "youtube" matches "YouTube").
+     * Resolves an app by human-readable display name (case-insensitive): the whole name, else a
+     * part of it, else the end of the package name (e.g. "youtube" for
+     * `com.google.android.youtube`).
      */
     fun resolveByName(name: String?): AppEntry? {
         if (name.isNullOrBlank()) return null
@@ -183,9 +181,8 @@ object AppRegistry {
     }
 
     /**
-     * Catalog of standard Android intents we probe for per app.
-     * Structured as a map: action -> list of URI variants.
-     * Each variant has its own probe URI, URI template, and templateAction.
+     * Catalog of standard Android intents we probe for per app: one [IntentOption] for each URI
+     * variant of an action, with its own probe URI, URI template, and templateAction.
      */
     object KnownIntents {
 
@@ -206,9 +203,8 @@ object AppRegistry {
         val LAUNCH_VARIANT = UriVariant(null, null, "Launch app", requiresQuery = false)
 
         /**
-         * The probe catalog is now data-driven — the source of truth is `intents.json`
-         * (repo root → assets → filesDir → remote), served by [IntentCatalog]. See that
-         * object for the load/hot-reload plumbing and the last-resort fallback seed.
+         * The probe catalog is data: `intents.json`, served by [IntentCatalog]. See that object for
+         * how it is loaded and for the last-resort fallback seed.
          */
         private fun catalogVariants(): List<IntentOption> =
             IntentCatalog.getAll().map { def ->

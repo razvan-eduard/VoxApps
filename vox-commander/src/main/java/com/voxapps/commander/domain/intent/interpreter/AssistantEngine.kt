@@ -27,8 +27,8 @@ interface AssistantEngine : MemoryManagedComponent {
  * Only the on-device engines can answer to this — a cloud engine's model belongs to the service —
  * which is why it is a separate interface and not a parameter on [AssistantEngine]: an argument
  * every cloud implementation is obliged to accept and then ignore is not a contract, it is a
- * convention waiting to be broken. Asking `is SelectableModelEngine` asks about a capability; the
- * type tests this codebase has been removing asked about an implementation.
+ * convention waiting to be broken. Asking `is SelectableModelEngine` asks about a capability, where
+ * a test for a concrete class would ask about an implementation.
  */
 interface SelectableModelEngine : AssistantEngine {
     suspend fun processCommand(

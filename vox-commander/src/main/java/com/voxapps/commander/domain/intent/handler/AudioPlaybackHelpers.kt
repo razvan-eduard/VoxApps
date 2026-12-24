@@ -11,12 +11,12 @@ import com.voxapps.logging.Logger
 import com.voxapps.commander.domain.service.toOAuthConfig
 
 /**
- * Playback helpers used by [AudioIntentHandler]'s search-based `play` fallback chain. Renamed
- * from the original Spotify-only `SpotifyPlaybackHelper` — [pipedPlayDirect] was never actually
- * Spotify-specific (it's the YouTube/Piped search-and-play path), and [tryApiIntegrationPlaySearch]
- * now routes through the generic declarative API engine ([ApiIntegrationRegistry] +
- * [DeclarativeApiExecutor] + [OAuth2Manager]) instead of calling Spotify's Web API directly, so
- * any future service with an `api_integrations.json` entry gets this for free.
+ * Playback helpers of [AudioIntentHandler]'s search-based `play` fallback chain, shared with
+ * [GenericLaunchHandler]. [pipedPlayDirect] is the YouTube/Piped search-and-play path.
+ * [tryApiIntegrationPlaySearch] goes through the generic declarative API engine
+ * ([ApiIntegrationRegistry] + [DeclarativeApiExecutor] + [OAuth2Manager]), so a service with an
+ * `api_integrations.json` entry needs no playback code of its own, apart from its client id
+ * (see [clientIdFor]).
  */
 object AudioPlaybackHelpers {
 
@@ -73,9 +73,9 @@ object AudioPlaybackHelpers {
     }
 
     private fun clientIdFor(serviceId: String): String? = when (serviceId) {
-        // Client id storage stays per-service-hardcoded here until a second OAuth-based
-        // integration ships — generalizing SettingsRepository's client-id storage is deferred,
-        // real follow-on work, not required for this pass (Spotify-only migration).
+        // Each OAuth service needs a line here: the client id that the integrations screen stores
+        // for it (SettingsRepository.setServiceClientId) is not looked up. For a service without a
+        // line tryApiIntegrationPlaySearch returns false, and the generic chain plays the query.
         "spotify" -> SpotifyRemoteManager.getClientId()
         else -> null
     }
