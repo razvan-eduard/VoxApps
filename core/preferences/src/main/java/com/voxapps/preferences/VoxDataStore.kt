@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -30,7 +31,7 @@ import java.io.File
 object VoxDataStore {
     private val stores = HashMap<String, DataStore<Preferences>>()
 
-    /** The dispatcher of every store: its file work and the whole of its read path. */
+    /** The dispatcher of every store: its file work, its read path and the transform of an edit. */
     private val dispatcher = Dispatchers.IO
 
     /** Matches the delegate's own scope: IO for the file work, SupervisorJob so one store's failure
@@ -50,30 +51,34 @@ object VoxDataStore {
 
     /** Builds the store of one file. [get] adds the one-instance-per-file caching on top. */
     internal fun create(produceFile: () -> File): DataStore<Preferences> =
-        StoreDispatcherReads(
+        OnStoreDispatcher(
             PreferenceDataStoreFactory.create(scope = scope, produceFile = produceFile),
             dispatcher
         )
 
     /**
-     * Runs the read path of [delegate] on [dispatcher], whatever context collects [data].
+     * Runs the read path of [delegate], and the transform of an edit, on [dispatcher], whatever
+     * context the caller is in.
      *
      * A collection of the bare store's `data` takes the store's init lock in the collector's own
-     * context, and resumes there with the lock still held. A collector on the main dispatcher then
-     * needs the main thread to release the lock, and a `runBlocking` read on that thread, waiting
-     * for the same lock, never yields it. Behind `flowOn` the lock is held, and waited for, only by
-     * coroutines of [dispatcher]; the collector receives values and nothing else.
+     * context, and resumes there with the lock still held. An edit of the bare store runs its
+     * transform in the caller's context while the store holds its write lock, with every later
+     * edit queued behind it. Either way a caller on the main dispatcher needs the main thread
+     * before the store can go on, and a `runBlocking` read or edit on that thread, waiting for
+     * the same store, never yields it. Here the locks are held, and waited for, only by coroutines
+     * of [dispatcher]: a collector receives the values, the caller of an edit its result, and
+     * nothing else runs in their context.
      *
      * `conflate` keeps [data] what the bare store's flow is: the latest state, with no queue of
      * older ones for a slow collector.
      */
-    private class StoreDispatcherReads(
+    private class OnStoreDispatcher(
         private val delegate: DataStore<Preferences>,
-        dispatcher: CoroutineDispatcher
+        private val dispatcher: CoroutineDispatcher
     ) : DataStore<Preferences> {
         override val data: Flow<Preferences> = delegate.data.flowOn(dispatcher).conflate()
 
         override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
-            delegate.updateData(transform)
+            withContext(dispatcher) { delegate.updateData(transform) }
     }
 }
