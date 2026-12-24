@@ -24,10 +24,10 @@
          actually granted via the ACTION_MANAGE_WRITE_SETTINGS screen this app opens on first use. -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
-    <!-- Lets the onboarding/General settings screen show the system's "Ignore battery
+    <!-- Lets the onboarding and the Permissions settings screen show the system's "Ignore battery
          optimizations?" dialog directly (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) — without
-         this, some OEMs' aggressive background-process killers unbind WakeWordService while
-         backgrounded, silently dropping wake-word detection until the OS gets around to rebinding it. -->
+         the exemption, some OEMs' aggressive background-process killers stop WakeWordService while
+         backgrounded, silently dropping wake-word detection until it is started again. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Custom permission for external voice trigger (MacroDroid, Tasker, etc.) -->
@@ -36,7 +36,8 @@
         android:protectionLevel="normal"
         android:label="Trigger VoxCommander Voice Assistant" />
 
-    <!-- Custom permission guarding the TTS hook (any app can ask Commander to speak text). -->
+    <!-- Custom permission guarding the TTS hook (an app signed with the same key as Commander can
+         ask it to speak text). -->
     <permission
         android:name="com.voxapps.commander.permission.SPEAK"
         android:protectionLevel="signature"
@@ -47,8 +48,7 @@
         satellite (and let satellites call its LLM hook) are declared once in :core:ipc's own manifest
         (shared across every Vox app) and folded in here automatically via manifest merger — see
         VoxIpc.kt's class doc comment. No per-satellite <uses-permission> lines needed here, for any
-        satellite, ever — this is also what makes it structurally impossible to forget one, unlike the
-        old per-satellite-named scheme.
+        satellite, ever — this is also what makes it structurally impossible to forget one.
     -->
 
     <application
@@ -114,7 +114,7 @@
             </intent-filter>
         </service>
 
-        <!-- Runs the Vulkan GPU self-test in an isolated process so a native GPU crash
+        <!-- Runs the GPU self-test in an isolated process so a native GPU crash
              cannot take down the main app. -->
         <service
             android:name=".domain.diagnostic.GpuProbeService"
@@ -171,9 +171,9 @@
             </intent-filter>
         </receiver>
 
-        <!-- Vox command bus entry point: lets Vox Hub discover Commander and export/import its
-             settings (see VoxCommandReceiver's own doc comment for why only ping/export/import are
-             handled here). -->
+        <!-- Vox command bus entry point: lets Vox Hub discover Commander, export/import its
+             settings and relay media commands (see VoxCommandReceiver's own doc comment for why
+             create and read are not handled here). -->
         <receiver
             android:name=".receiver.VoxCommandReceiver"
             android:exported="true"
@@ -198,7 +198,7 @@
         </receiver>
 
         <!-- Any first-party app can synchronously ask which capabilities Commander's currently-
-             configured engine has (e.g. Vision, before deciding whether to attach a scanned photo). -->
+             configured engine has (e.g. Notes, before deciding whether to attach a scanned photo). -->
         <receiver
             android:name=".service.CapabilityQueryReceiver"
             android:exported="true"
@@ -222,8 +222,9 @@
                 android:resource="@xml/speak_widget_info" />
         </receiver>
 
-        <!-- The vendor OpenCL driver the GPU backend links against. Being listed in the
-             platform's public.libraries.txt is not enough on its own: an app's linker namespace
+        <!-- The vendor OpenCL driver of the GPU backend. The engines link a shim of this repository
+             (src/main/cpp/opencl-shim), which opens the driver by name at run time. Being listed in
+             the platform's public.libraries.txt is not enough on its own: an app's linker namespace
              resolves a vendor library only when the app declares it here. Optional, because the
              library is a GPU-vendor component — a device without it must still install and run
              on the CPU. -->

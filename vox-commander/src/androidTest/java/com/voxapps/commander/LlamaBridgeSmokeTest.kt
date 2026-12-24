@@ -110,13 +110,12 @@ class LlamaBridgeSmokeTest {
 
             // A prompt past half the context must still decode. Asking for more than one KV
             // sequence divides the context between them unless the pool is unified, which silently
-            // halves what any single call can hold — and the size guard, measuring the context
-            // total rather than what a sequence actually gets, let such a prompt through to fail
-            // inside the decode with nothing said about why. Sized past half and well inside the
-            // whole, so it passes only when the pool is shared.
-            // 40 repetitions, not more: the test model's tiny vocabulary tokenizes prose at
-            // nearly two tokens per word, so the count is chosen against measured tokens (~370
-            // here) — past the 256 a divided pool would allow, safely under the 512 whole.
+            // halves what any single call can hold — and the size guard, measuring what one
+            // sequence actually gets, then refuses such a prompt. Sized past half and well inside
+            // the whole, so it passes only when the pool is shared.
+            // 40 repetitions, not more: the test model's tiny vocabulary takes nearly two tokens
+            // for a word of prose, which puts the prompt past the 256 that a divided pool would
+            // allow and safely under the 512 of the whole.
             val longPrompt = (1..40).joinToString(" ") { "the little dog ran home" }
             val longOut = LlamaBridgeImpl.complete(
                 handle,
@@ -134,8 +133,7 @@ class LlamaBridgeSmokeTest {
 
             // The capacity query the offload decision depends on. Null is a legitimate answer
             // (no GPU device), but a *thrown* one is not: the symbol has to bind, or the
-            // interpreter's fail-open turns the whole capacity check into a silent no-op — which
-            // is exactly how it shipped inert once.
+            // interpreter's fail-open turns the whole capacity check into a silent no-op.
             val mem = LlamaBridgeImpl.gpuMemory()
             if (mem != null) {
                 assertEquals("gpuMemory should report free and total", 2, mem.size)

@@ -97,17 +97,11 @@ class ModelManagementViewModel(
     private val _downloadingItem = MutableStateFlow<AppModel?>(null)
     val downloadingItem: StateFlow<AppModel?> = _downloadingItem.asStateFlow()
 
-    // Neither DownloadCompleteReceiver nor this class's own progress polling used to check
-    // DownloadManager's COLUMN_STATUS/COLUMN_REASON at all — a failed download (bad URL, network
-    // drop, server error) looked identical to the user as one that just silently never finished:
-    // the progress bar vanished with zero explanation. Confirmed on-device against a real failure
-    // (HuggingFace's Xet CDN backend 403ing every Whisper model file).
     /**
      * The outcome of the last custom import, for the dialog that reports it.
      *
-     * Both outcomes are worth saying out loud: an accepted import changes what the engine will load,
-     * and a rejected one leaves the user looking at a list that did not change with no idea why. It
-     * used to be a toast reading "download failed" for a file they had picked themselves.
+     * Both outcomes are worth saying out loud: an accepted import also changes a model selection,
+     * and a rejected one leaves the user looking at a list that did not change with no idea why.
      */
     data class ImportResult(
         val accepted: Boolean,
@@ -115,14 +109,15 @@ class ModelManagementViewModel(
         val detail: String?,
         /** The engine it was imported for, and the languages that engine declares models in — empty
          *  for an engine whose models serve every language. Non-empty means the user is asked which
-         *  language this model is, rather than it being taken from whatever filter was set. */
+         *  language this model is; it stays filed under [language] until they name another. */
         val engineKey: String = "",
         val languages: List<String> = emptyList(),
         val language: String? = null,
         /**
-         * The archive the model was unpacked from, when it came from one and the provider will let
-         * us delete it. Offered rather than deleted: it is the user's file, sitting where they put
-         * it, and a copy now lives inside the app — but it is theirs to keep.
+         * The archive the model was unpacked from, when it came from one. Offered rather than
+         * deleted: it is the user's file, sitting where they put it, and a copy now lives inside
+         * the app — but it is theirs to keep. Whether the provider lets us delete it shows only
+         * when that is tried.
          */
         val sourceArchive: Uri? = null
     )
@@ -135,19 +130,19 @@ class ModelManagementViewModel(
     /**
      * Files an accepted import under the language the user says it is.
      *
-     * The language used to be whichever filter happened to be set when the picker opened — so a
-     * Romanian model imported while the list showed English became the English one, offered and
-     * loaded for the wrong language, with nothing on screen disagreeing. The file itself cannot say;
-     * the person who chose it can.
+     * An import starts out under the language filter that was set when the picker opened. The file
+     * itself cannot say whether that is its language; the person who chose it can. Left under the
+     * wrong one, it is offered and loaded for that language, with nothing on screen disagreeing.
      *
-     * The copy is renamed rather than re-imported: the language is part of where it lives.
+     * The copy is renamed rather than re-imported, and stored under an id that holds the new
+     * language.
      */
     fun setImportLanguage(engineKey: String, from: String?, to: String) {
         if (from == to) return
         viewModelScope.launch {
             val settings = settingsRepo.getSettingsSnapshot()
-            // The import being re-filed is the one just accepted — under a slugged id since
-            // multi-import; the legacy single slot remains the fallback for pre-migration state.
+            // The import being re-filed is the one just accepted: the last entry stored for this
+            // engine and language. With none there, the path in the engine's single slot stands in.
             val current = settings.importsFor(engineKey, from).entries.lastOrNull()
             val currentPath = current?.value ?: settings.getCustomModelPath(engineKey, from) ?: return@launch
             val slug = ImportedModelId.slugOf(current?.key)
@@ -224,8 +219,8 @@ class ModelManagementViewModel(
                     return
                 }
 
-                // Don't overwrite lastDownloadedId — it was set correctly in downloadModel()
-                // directoryName from broadcast may have -N suffix from DownloadManager
+                // Don't overwrite lastDownloadedId with directoryName: the broadcast takes that
+                // from the downloaded file, whose name may have a -N suffix from DownloadManager
                 Logger.log("Calling handleDownloadSuccess: type=$lastDownloadType, id=$lastDownloadedId", Strings.Tags.MODEL_MANAGEMENT_VIEW_MODEL)
                 handleDownloadSuccess()
             } else {
@@ -244,19 +239,22 @@ class ModelManagementViewModel(
             }
         }
 
-        // Initial fetch
+        // Builds the lists a second time: the collector above does so as soon as it subscribes,
+        // since a StateFlow hands over its current value. Nothing is fetched: only force asks the
+        // repository.
         viewModelScope.launch { loadModels(force = false) }
     }
 
     private fun rebuildUiLists() {
-        // Dynamically resolve all engine keys from models.json
+        // Dynamically resolve all engine keys from the registry
         val voiceKeys = RemoteModelRegistry.getEngineKeysByType("voice")
         val llmKeys = RemoteModelRegistry.getLlmEngineKeys()
 
-        // These two lists drive different import flows — a single-file picker versus a directory
-        // picker — so the split is by packaging, not by engine name. Both are restricted to
-        // downloadable engines: a cloud voice engine has no packaging at all and would otherwise win
-        // the "not an archive" test purely on map order once virtual engines join the registry.
+        // One list for the engine that loads a single file, one for the engine that loads a
+        // directory, so the split is by packaging, not by engine name. Both are restricted to
+        // downloadable engines: a virtual voice engine has no packaging at all, and the virtual
+        // engines stand first in the registry, so one of them would otherwise win the "not an
+        // archive" test purely on map order.
         val downloadableVoiceKeys = voiceKeys.filter {
             RemoteModelRegistry.runtimeOf(it) == EngineRuntime.LOCAL_FILE
         }
@@ -268,8 +266,8 @@ class ModelManagementViewModel(
         _voskModels.value = voskKey?.let { RemoteModelRegistry.getModels(it) } ?: emptyList()
 
         // NLU models = every local-LLM-capable engine's models pooled together (the capability,
-        // not a hardcoded key, decides membership — a second engine key would appear here without
-        // a code change).
+        // not a hardcoded key, decides membership — an engine key added to models.json appears here
+        // without a code change).
         _nluModels.value = llmKeys.flatMap { RemoteModelRegistry.getModels(it) }
 
         _isVoskOffline.value = _voskModels.value.isEmpty()
@@ -308,9 +306,9 @@ class ModelManagementViewModel(
             Logger.log("Model already exists, marking as downloaded: $modelId", TAG)
             viewModelScope.launch { settingsRepo.setModelDownloaded(modelId, true) }
             // Any engine declaring the "local_llm" capability routes through the intent-model
-            // path; anything else is a voice engine. Was previously comparing against only the
-            // FIRST llm-typed engine key, silently misrouting every other one into the
-            // voice-model branch.
+            // path, asked by capability because more than one engine declares it. The model of any
+            // other engine, a speech-synthesis or a wake-word one included, is selected as the
+            // voice model.
             if (RemoteModelRegistry.isLlmEngine(engineType)) {
                 appStateManager.setActiveIntentModelId(modelId)
                 appStateManager.saveIntentModelSelection(engineType, modelId)
@@ -346,23 +344,22 @@ class ModelManagementViewModel(
         }
         // No refreshAll(): UI updates flow from uiState, and the STT engine reloads
         // reactively via VoiceManager's observer on activeVoiceModelId. Bumping
-        // refreshTrigger here churned the model dropdown's `groups` (a re-fire loop).
+        // refreshTrigger here would rebuild the model lists that are keyed on it for nothing.
     }
 
     /**
      * Stores a model the user picked themselves.
      *
-     * One import for every engine, performed where models are kept. The two shapes differ only in
-     * what gets copied — a file, or a directory and everything in it — and ModelDownloader decides
-     * that from the engine's declared packaging, the same way it decides where a download lands.
+     * One import for every engine, performed where models are kept. The shapes differ only in what
+     * gets copied — a file, a directory and everything in it, or what an archive holds — and
+     * ModelDownloader decides that from the engine's declared packaging and from what was picked.
      *
-     * The directory case used to copy nothing at all: it stored `uri.path` of the picked *tree*,
-     * which is a document-id string rather than a filesystem path, so the import reported success
-     * and left behind a value nothing could open.
-     */
-    /**
-     * @param forWakeWord which domain's selection this import becomes. The same engine can serve
-     *        both — Vosk transcribes and listens for the wake word — so the screen decides.
+     * What is stored is the path of the copy. `uri.path` of a picked *tree* is a document-id string
+     * rather than a filesystem path, so storing that would leave behind a value nothing could open.
+     *
+     * @param forWakeWord whether this import becomes the wake-word selection or the voice one. The
+     *        same engine can serve both — Vosk transcribes and listens for the wake word — so the
+     *        screen decides.
      */
     fun selectCustomModel(
         uri: Uri,
@@ -372,8 +369,9 @@ class ModelManagementViewModel(
     ) {
         when (val outcome = modelDownloader.importCustomModel(uri, engineKey, langCode)) {
             is ModelDownloader.ImportOutcome.Accepted -> {
-                // Selecting it is what loads it now, so an import that did not select itself would
-                // sit in the list doing nothing — the user picked this file; that is the choice.
+                // An import is not loaded merely because it exists, so one that did not select
+                // itself would sit in the list doing nothing — the user picked this file; that is
+                // the choice.
                 val importedId = outcome.importId.ifBlank { ImportedModelId.of(engineKey, langCode) }
                 viewModelScope.launch {
                     settingsRepo.putImport(importedId, outcome.file.absolutePath)
@@ -426,13 +424,11 @@ class ModelManagementViewModel(
     }
 
     /**
-     * Whether a custom import for [engineKey] is one file to copy, as opposed to a directory to
-     * reference where it lies.
+     * Whether a custom import for [engineKey] is one file to copy, as opposed to a directory.
      *
      * Both halves matter. An archive engine has an extension but loads from a directory, so testing
-     * the extension alone sent it down the file path — which is why importing a custom Vosk model
-     * did nothing. An engine with no extension has no single file to copy either, so it belongs on
-     * the directory path as well.
+     * the extension alone would send it down the file path. An engine with no extension has no
+     * single file to copy either, so it belongs on the directory path as well.
      */
     private fun isSingleFileEngine(engineKey: String): Boolean =
         !RemoteModelRegistry.isArchiveEngine(engineKey) &&
@@ -475,8 +471,8 @@ class ModelManagementViewModel(
     fun deleteModel(modelId: String, engineKey: String) {
         if (ImportedModelId.isImported(modelId)) {
             // Removed the same way as any other model, from the same trash icon. What differs is
-            // only where the file is: this one was copied in rather than downloaded, so nothing
-            // could resolve it from the registry.
+            // only where the file is: this one was copied in rather than downloaded, so the
+            // registry cannot resolve it, and the stored path leads to it.
             val langCode = ImportedModelId.langOf(modelId)
             val snapshot = settingsRepo.getSettingsSnapshot()
             val slugged = ImportedModelId.slugOf(modelId) != null
@@ -492,11 +488,10 @@ class ModelManagementViewModel(
         }
         viewModelScope.launch { settingsRepo.setModelDownloaded(modelId, false) }
 
-        // Deleting a model the user had chosen as a fallback used to move the checkbox onto the
-        // active model — writing the *primary's* processor as the fallback processor, a value the
-        // cascade skips (it requires fallback != primary) and the voice path never reads at all. The
-        // choice was silently replaced by an inert one. Clearing it is the honest outcome: the
-        // fallback is gone, and the settings screen shows that.
+        // Deleting the model a fallback names clears that fallback. Moving it onto the active model
+        // would replace the choice by an inert one: the voice path and the intent cascade both skip
+        // a fallback that is the same engine on the same model as the primary. Clearing it is the
+        // honest outcome: the fallback is gone, and the settings screen shows that.
         val snapshot = settingsRepo.getSettingsSnapshot()
         if (snapshot.defaultVoiceFallbackModel == modelId) {
             viewModelScope.launch { settingsRepo.clearDefaultVoiceFallback() }

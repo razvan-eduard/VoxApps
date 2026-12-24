@@ -41,15 +41,14 @@ class VoxApplication : Application() {
         // process gets a logger and nothing else; what the probe has to be told, the model path and
         // the engine name, arrives through its binding intent.
         if (!isMainProcess()) {
-            // LogLevel.NONE: matches every other app's off-by-default convention instead of the
-            // 2-arg overload's LOGCAT_ONLY default, which hardcoded this process's logcat on
-            // regardless of the user's real setting (never synced here — see above). forcelog
-            // still reaches this process the same as any other if it's ever needed.
+            // LogLevel.NONE: the default of initialize() is LOGCAT_ONLY, and nothing in this
+            // process reads the user's setting, so logcat would be on whatever that setting says.
+            // forcelog still reaches this process the same as any other if it's ever needed.
             Logger.initialize(this, "VoxCommander", LogLevel.NONE)
             return
         }
 
-        // Initialize Logger early — same shape as every other Vox app's Application class now.
+        // Initialize Logger early, with the persisted flags, so the startup below can already log.
         val snapshot = container.settingsRepository.getSettingsSnapshot()
         Logger.initialize(this, "VoxCommander")
         Logger.setEnabled(snapshot.debugLoggingEnabled)
@@ -138,24 +137,23 @@ class VoxApplication : Application() {
         // indicator is a DataStore set that never gets recomputed, so it drifts when files are
         // deleted externally or an extraction was hollow. Runs in its OWN coroutine, decoupled
         // from the network fetch below (whose readText() has no timeout and could otherwise
-        // block this from ever running); it loads the registry locally itself.
+        // block this from ever running).
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             reconcileDownloadedModels()
         }
 
-        // Warm the local on-device LLM in the background (model load + the system prompt's
-        // prefill), so the first spoken/typed command doesn't pay the cold-start cost. Never
-        // triggers a download — only fires if a local LLM engine is selected AND its model file
-        // is already on disk; otherwise setupLlm() would just no-op anyway on first real use.
-        // Fire-and-forget like every other startup task here: the splash screen isn't gated on
-        // anything in this file (no setKeepOnScreenCondition), so this never delays first paint.
+        // Warm the local on-device LLM in the background, so the first spoken/typed command doesn't
+        // pay the cold-start cost: the model load, and on the llama.cpp engine the prefill of the
+        // system prompt as well. Never downloads a model — only fires if a local LLM engine is
+        // selected AND its model file is already on disk — though the llama.cpp engine may fetch
+        // its runtime library first. Fire-and-forget: no screen waits for it, so this never delays
+        // first paint.
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
-            // The registry loads on a coroutine of its own, so the capability check below can
-            // race an empty schema cache — in which case isLlmEngine() answers false and the
-            // preload silently never happens (observed on a cold start: the first command then
-            // pays the full model load + prefill, and on a slow device that alone can exhaust
-            // the interpreter's 90s budget). Waiting — bounded — for the registry to hold an
-            // LLM engine is what makes this predicate answer from data.
+            // The registry can answer here: init() above reads the schemas before it returns. It
+            // names no local LLM engine when the models.json in force declares none, as the one of
+            // a user's own repository can; isLlmEngine() then answers false below and the preload
+            // is skipped. The bounded wait gives the refresh below time to adopt a copy that
+            // declares one.
             kotlinx.coroutines.withTimeoutOrNull(10_000) {
                 while (RemoteModelRegistry.getLlmEngineKeys().isEmpty()) kotlinx.coroutines.delay(250)
             }
@@ -183,12 +181,13 @@ class VoxApplication : Application() {
         }
 
         /*
-         * An import used to load because it existed; it now loads because it is selected.
+         * An import is not loaded merely because it exists. A path in an engine's single slot can
+         * stand beside a selection that names some registry model, which would load in place of the
+         * model the user imported.
          *
-         * Anyone who imported a model before that change has a stored path and a selection naming
-         * some registry model — which was decorative then and would start loading now, quietly
-         * replacing the model they chose. Their import selects itself once, the same thing an
-         * import does for itself from here on. A value, not a key: nothing is renamed.
+         * So the import of the selected voice engine and that of the selected wake-word engine
+         * select themselves here, once, the same thing an import does for itself when it is stored.
+         * A value, not a key: nothing is renamed.
          */
         if (!snapshot.importSelectionMigrated) {
             CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
@@ -226,10 +225,11 @@ class VoxApplication : Application() {
             }
         }
 
-        // Single-slot custom-model entries become named imports: the map key was
-        // `engineKey[_lang]`, it is now the slugged ImportedModelId — same values, no file moves.
-        // Selections naming the legacy slugless id are rewritten to the slugged one so the row a
-        // user had chosen stays chosen. One-shot, same shape as importSelectionMigrated above.
+        // The entry in a known engine's single slot becomes a named import, one stored for a
+        // language excepted (see below): its path is stored again under a slugged ImportedModelId,
+        // no file moves. The voice, wake-word and per-engine selections that name the slugless id
+        // are rewritten to it, so the row a user had chosen stays chosen. One-shot, same shape as
+        // importSelectionMigrated above.
         if (!snapshot.multiImportMigrated) {
             CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
                 val repo = container.settingsRepository
@@ -241,8 +241,9 @@ class VoxApplication : Application() {
                     .forEach { (legacyKey, path) ->
                         val engineKey: String
                         val lang: String?
-                        // A legacy key is `engineKey` or `engineKey_lang`; engine keys themselves
-                        // contain '_', so the engine is whichever known engine the key extends.
+                        // A legacy key is `engineKey` or `engineKey_lang`, and engine keys
+                        // themselves contain '_'. Only a key that is a known engine's own matches
+                        // here: an entry with a language is left in its slot.
                         val known = RemoteModelRegistry.getEngineTypes()
                             .filter { legacyKey == it || legacyKey.startsWith("${'$'}{it}_") }
                             .maxByOrNull { it.length }
@@ -268,8 +269,9 @@ class VoxApplication : Application() {
             }
         }
 
-        // Copies written by the previous loader cannot say whether they came from the repository or
-        // from assets, so they are discarded once and the app starts from what it shipped with.
+        // RemoteSchema takes a saved copy for one that the repository served. A copy written under
+        // another scheme can come from assets just as well, and nothing in it says which, so the
+        // saved copies are discarded once and the app starts from what it shipped with.
         SchemaCatalog.discardCopiesFromOlderScheme(
             alreadyDone = snapshot.schemaStoreMigrated,
             markDone = {

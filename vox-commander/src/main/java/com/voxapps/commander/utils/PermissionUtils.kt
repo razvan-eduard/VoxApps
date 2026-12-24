@@ -12,7 +12,7 @@ import androidx.core.content.ContextCompat
 
 /**
  * Centralized manager for Android system permissions.
- * Handles Microphone, Notifications, and System Overlay.
+ * Handles Microphone, Notifications, System Overlay, Location and Battery Optimization.
  */
 object PermissionUtils {
 
@@ -64,10 +64,9 @@ object PermissionUtils {
     }
 
     /**
-     * Checks whether the app is already exempt from battery optimization — some OEMs' aggressive
-     * background-process killers unbind WakeWordService while backgrounded, silencing wake-word
-     * detection until the OS gets around to rebinding it (confirmed on-device on Honor's "iAware"
-     * background management, which logs "Service starting has been prevented by iaware or trustsbase").
+     * Checks whether the app is already exempt from battery optimization — without the exemption,
+     * some OEMs' aggressive background-process killers stop WakeWordService while backgrounded,
+     * silencing wake-word detection until it is started again.
      */
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         // Context.POWER_SERVICE + `as?`, not the generic getSystemService(Class<T>) overload — the

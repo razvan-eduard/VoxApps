@@ -4,8 +4,8 @@ package com.voxapps.llamacpp
  * The native llama.cpp surface, one JVM round-trip per operation. An interface so the interpreter
  * can be unit-tested against a fake without native libraries on the test JVM.
  *
- * NOT thread-safe: the caller serializes every call touching a handle (LocalLlmInterpreter's
- * Mutex is the sole owner today), with two exceptions. [cancel] only raises an atomic and may come
+ * NOT thread-safe: the caller serializes every call touching a handle (LocalLlmInterpreter does so
+ * with its Mutex), with two exceptions. [cancel] only raises an atomic and may come
  * from any thread, before, during or after the [complete] it is meant for. [freeModel] may come
  * while a [complete] runs: it ends that call and waits for it. It waits for nothing else, and a
  * freed handle is not recognised as one, so the caller must ensure that no other call, [cancel]
@@ -15,7 +15,7 @@ interface LlamaBridge {
 
     /** Loads the model and creates its context. Returns an opaque handle; throws on failure.
      *  [nGpuLayers]: 0 runs entirely on the CPU; negative offloads every layer to the GPU
-     *  (Vulkan, compiled into the same library). The caller owns the compatibility verdict —
+     *  (OpenCL, compiled into the same library). The caller owns the compatibility verdict —
      *  this is mechanism, not policy. */
     fun loadModel(path: String, nCtx: Int, nThreads: Int, nGpuLayers: Int = 0): Long
 
@@ -31,13 +31,14 @@ interface LlamaBridge {
 
     /**
      * Runs one chat-templated completion (system + user), sampling under [grammarGbnf] when
-     * non-empty. Returns the generated text, or null when [cancel] interrupted the call — the
-     * caller maps null to its own cancellation type. Throws on real failures.
+     * non-empty. Returns the generated text, or null when [cancel] or [freeModel] ended the call.
+     * Throws on real failures.
      *
      * The system prompt's KV prefix is reused across calls (longest-common-prefix), per [slot]:
      * a repeated system prompt costs one decode of the user tail rather than a full re-prefill.
-     * Slots exist because the two kinds of caller share no prompt prefix — under one sequence
-     * each evicted the other's resident prompt on every alternation.
+     * Slots exist because the two kinds of caller share no prompt prefix — in one sequence each
+     * would evict the other's resident prompt on every alternation. Both slots take their room
+     * from the one context, so a call that does not fit beside the other slot's tokens evicts them.
      *
      * [call] is the id a [cancel] names to end this completion and no other. Ids have to rise from
      * one completion on a handle to the next. A caller that never cancels leaves the default.
@@ -69,14 +70,15 @@ interface LlamaBridge {
      * `[freeBytes, totalBytes]` for the GPU ggml would offload to, or null when the build sees no
      * GPU device. Separate from the compatibility probe by design: the probe answers whether GPU
      * inference works at all here, this answers whether a given model has room. On a unified-memory
-     * phone GPU the number is advisory — a share of system RAM, not a reservation — so it belongs
-     * in a warning, not a guarantee.
+     * phone GPU the number is advisory — a share of system RAM, not a reservation — so it can rule
+     * a model out, but does not guarantee that one fits.
      */
     fun gpuMemory(): LongArray?
 
     /** `[promptEvalMs, promptTokens, decodeMs, decodedTokens]` for the most recent [complete] on
-     *  [handle], or null when nothing has run — prefill and decode speed reported separately,
-     *  which is what the benchmark page needs (prefill is where backends differ most). */
+     *  [handle], or null when [handle] is 0 or being freed — prefill and decode speed reported
+     *  separately, which is what the benchmark page needs (prefill is where backends differ
+     *  most). */
     fun lastTimings(handle: Long): LongArray?
 
     companion object {

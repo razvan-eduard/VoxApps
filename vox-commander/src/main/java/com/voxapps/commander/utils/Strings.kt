@@ -129,9 +129,9 @@ object Strings {
     }
 
     object Urls {
-        // The one definition lives in :core:services, beside the signature check that decides
-        // whether a repository counts as the maintainer's. Three copies of a URL is how one of them
-        // ends up naming a repository that was renamed two months ago.
+        // Taken from :core:services, where it stands beside the signature check that decides
+        // whether a repository counts as the maintainer's. A copy written out here could name one
+        // that the check does not know: its schemas would be adopted unsigned, like a fork's.
         const val DEFAULT_MODEL_REPO = com.voxapps.services.SchemaRepo.DEFAULT_BASE_URL
         const val VOSK_MODELS = "https://alphacephei.com/vosk/models"
         const val OPENAI_API = "https://api.openai.com/"
