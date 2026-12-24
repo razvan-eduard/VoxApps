@@ -21,23 +21,21 @@ require(dlcMode in setOf("minimal", "full")) { "voxDlc must be 'minimal' or 'ful
 /**
  * Excluded from the release APK in `full` and fetched on the splash; bundled in `minimal`.
  *
- * Must stay in step with NativeLibManager.libs — and with release-vision.yml, which uploads these
- * from src/main/jniLibs (they are files in the source set, not dependency artifacts, so they exist
- * on disk for upload no matter how the APK is packaged).
+ * Must stay in step with NativeLibManager.libs, which is the list the app tries to download.
+ * collectDlcLibs stages these in build/dlc-libs, and a `full` release uploads them from there.
  */
 val dlcLibs = listOf(
     "libonnxruntime.so",
     "libopencv_core.so",
     "libopencv_imgproc.so",
     "libopencv_imgcodecs.so",
-    // OpenCV 5.0 split geometric algorithms out of imgproc into a new opencv_geometry module (which
-    // itself needs opencv_flann) — both are pure transitive runtime deps now, confirmed via
-    // `readelf -d`: imgproc's NEEDED includes libopencv_geometry.so -> libopencv_flann.so.
+    // OpenCV 5 has its geometric algorithms in a module of their own, opencv_geometry. Vision calls
+    // it, and libopencv_imgproc.so needs it. It needs opencv_flann in turn, which no code here calls.
     "libopencv_geometry.so",
     "libopencv_flann.so",
-    // libopencv_java5.so's own NEEDED entries (readelf -d) list these two directly, even with
-    // calib3d/features2d disabled at build time — OpenCV 5's java bindings link them
-    // unconditionally, no APIs of ours use them.
+    // libopencv_java5.so needs these two: OpenCV's Java bindings link every enabled module that has
+    // a Java API, and the calib3d and features2d flags of scripts/build_opencv_android.sh disable
+    // neither. No code here calls them.
     "libopencv_features.so",
     "libopencv_stereo.so",
     // .so name encodes OpenCV's major version (java4 for 4.x, java5 for 5.x — see
@@ -54,21 +52,17 @@ android {
         targetSdk = 36
         versionCode = 19
         versionName = "0.19"
-        // Without this, onnxruntime-android ships all 4 ABIs (~73MB combined) even though OpenCV/
-        // PaddleOCR are only ever built for arm64-v8a — mirrors the same restriction Notes/Expenses/
-        // Calendar already apply.
+        // Without this, the APK packs the libraries of every ABI that onnxruntime-android ships, even
+        // though OpenCV is built for arm64-v8a alone.
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
-            // material-icons-extended alone is an ~87MB unshrunk jar (thousands of icon classes);
-            // without R8, every unused one ships in the APK — this is why the DEX alone was ~53MB
-            // (56.7MB total APK). Was disabled while debugging an UnsatisfiedLinkError in the
-            // OpenCV 5.0 upgrade (see commit 9e12b6e) that turned out to be an unrelated redundant
-            // System.loadLibrary() call, already removed — proguard-rules.pro already keeps
-            // org.opencv/ai.onnxruntime/com.paddle.ocr, same as it did before this was disabled.
+            // material-icons-extended holds thousands of icon classes. R8 drops the ones that no code
+            // uses; without it, every unused one ships in the APK. proguard-rules.pro keeps
+            // org.opencv, ai.onnxruntime and com.paddle.ocr.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -95,7 +89,7 @@ android {
     buildFeatures {
         compose = true
         // NativeLibManager builds its DLC download URL from BuildConfig.VERSION_NAME — a
-        // compile-time constant that can't disagree with the running build (see its doc comment).
+        // compile-time constant that can't disagree with the running build.
         buildConfig = true
     }
 }
@@ -104,16 +98,14 @@ android {
  * Which native libraries each variant packages.
  *
  * This is here, and not in the `release` block, because a `packaging {}` written inside a build type
- * is not scoped to that build type: AGP 9.6.1 applies it to every variant. With `-PvoxDlc=full` the
- * release excludes below were also stripping OpenCV and onnxruntime out of *debug* builds, which
- * left them 5 libs and an UnsatisfiedLinkError away from doing any OCR at all. Only the variant API
- * scopes for real. Same defect, and the same fix, as vox-commander — where it additionally made
- * AGP's excludes look broken and cost a whole post-build stripping subsystem before it was
- * understood (docs/BUILD_TIME_DEPENDENCIES.md).
+ * is not scoped to that build type. A build type has no block of that name, so the call reaches the
+ * one of `android {}`, which AGP applies to every variant: with `-PvoxDlc=full` the excludes below
+ * would also take OpenCV and ONNX Runtime out of a debug build, which does not download them. Only
+ * the variant API scopes for real.
  *
- * `minimal` excludes nothing: these are ~43MB that every install downloaded on the splash anyway,
- * since Vision is an OCR app and OCR is what these are. Excluding them deferred nothing; it turned
- * one install into an install plus a mandatory download that can fail offline.
+ * `minimal` excludes nothing: Vision is an OCR app and these are what OCR needs. Excluding them
+ * defers nothing; it turns one install into an install plus a mandatory download that can fail
+ * offline.
  */
 androidComponents {
     onVariants { variant ->
@@ -158,7 +150,8 @@ dependencies {
     implementation(project(":core:design"))
     implementation(project(":core:apppicker"))
     // The arithmetic that decides whether a page was read at all — the cascade's judge (see
-    // ReadingCascade). Reading stays where it was; only the verdict is consulted here.
+    // ReadingCascade), which takes only the verdict — and the marker that opens the table section of
+    // a reading (OcrEngine).
     implementation(project(":core:docread"))
     implementation(project(":core:ipc"))
     implementation(project(":core:i18n"))
@@ -167,9 +160,8 @@ dependencies {
     implementation(project(":core:preferences"))
     implementation(project(":vendor:ppocr-sdk"))
     // ML-based document corner detector (see vendor/docquad-sdk/NOTICE) — brings in
-    // ai.onnxruntime.* transitively; libonnxruntime.so itself is already excluded from packaging
-    // above and loaded via NativeLibManager's DLC download instead, same as ppocr-sdk's own use of
-    // this artifact.
+    // ai.onnxruntime.* transitively, as :vendor:ppocr-sdk does. libonnxruntime.so is one of dlcLibs:
+    // a `full` release leaves it out and NativeLibManager downloads it; every other build packs it.
     implementation(project(":vendor:docquad-sdk"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -180,7 +172,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
 
-    // Persisted "selected OCR zone" setting.
+    // Persisted settings (VisionSettingsRepository).
     implementation(libs.androidx.datastore.preferences)
 
     // Camera capture for the scan screen.
@@ -189,7 +181,7 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
 
-    // DLC native library downloading
+    // The HTTP client of :core:nativelibs, which downloads the DLC libraries.
     implementation(libs.okhttp)
 
     testImplementation(libs.junit)

@@ -20,10 +20,8 @@ android {
 
     buildTypes {
         release {
-            // material-icons-extended alone is an ~87MB unshrunk jar (thousands of icon classes);
-            // without R8, every unused one ships in the APK. Shrinking is what actually keeps release
-            // builds under IzzyOnDroid's size guideline — per-ABI splitting wouldn't help here since
-            // the bulk is DEX bytecode, not native libs.
+            // material-icons-extended holds thousands of icon classes. R8 drops the ones that no code
+            // uses; without it, every unused one ships in the APK.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -71,16 +69,15 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.lifecycle.runtime.compose)
 
-    // Preferences (read mode + session timeout)
+    // Preferences (settings, note duplicates that wait for a review)
     implementation(libs.androidx.datastore.preferences)
 
     // Biometric read-gate (UI-level access gate; DB stays encrypted via Keystore passphrase).
     implementation(libs.androidx.biometric)
-    // androidx.biometric:1.1.0 transitively pulls the ancient androidx.fragment:1.2.5, whose strict
-    // "lower 16 bits only" requestCode check crashes against the modern ActivityResultRegistry
-    // (androidx.activity, pulled in by the Compose stack) when requesting a runtime permission via
-    // registerForActivityResult — force a current fragment version so it wins dependency resolution.
-    // Mirrors vox-expenses'/vox-calendar's identical fix.
+    // androidx.biometric transitively pulls an androidx.fragment whose "lower 16 bits only"
+    // requestCode check crashes against the ActivityResultRegistry of the Compose stack when a
+    // runtime permission is requested via registerForActivityResult. This version has no such check,
+    // and it wins dependency resolution.
     implementation("androidx.fragment:fragment-ktx:1.9.1")
 
     // Room + KSP
@@ -94,7 +91,8 @@ dependencies {
     implementation("androidx.sqlite:sqlite:2.7.0")
     implementation(libs.androidx.security.crypto)
 
-    // Scheduled Auto-Merge Categories (off/daily/weekly/monthly)
+    // Scheduled jobs (category auto-merge, note dedup, daily refresh of the widget). The retry of
+    // unanswered LLM requests runs on WorkManager too; its worker is in :core:ipc.
     implementation(libs.androidx.work.runtime.ktx)
 
     // Home-screen widget (Jetpack Glance — current best practice over raw RemoteViews/AppWidgetProvider).
@@ -109,7 +107,7 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation("app.cash.turbine:turbine:1.2.1")
     // org.json ships in android.jar at compile time; unit tests need the real implementation
-    // (mirrors :core:ipc, which needed this for the exact same reason).
+    // (as in :core:ipc).
     testImplementation("org.json:json:20260719")
 }
 

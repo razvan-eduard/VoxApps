@@ -20,10 +20,8 @@ android {
 
     buildTypes {
         release {
-            // material-icons-extended alone is an ~87MB unshrunk jar (thousands of icon classes);
-            // without R8, every unused one ships in the APK. Shrinking is what actually keeps release
-            // builds under IzzyOnDroid's size guideline — per-ABI splitting wouldn't help here since
-            // the bulk is DEX bytecode, not native libs.
+            // material-icons-extended holds thousands of icon classes. R8 drops the ones that no code
+            // uses; without it, every unused one ships in the APK.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -73,7 +71,8 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.lifecycle.runtime.compose)
 
-    // Preferences (read mode + session timeout)
+    // Preferences (settings, and state such as the captured expenses that wait for a review and the
+    // cached exchange rates)
     implementation(libs.androidx.datastore.preferences)
 
     // Biometric read-gate (UI-level access gate; DB stays encrypted via Keystore passphrase).
@@ -98,10 +97,12 @@ dependencies {
     implementation("androidx.sqlite:sqlite:2.7.0")
     implementation(libs.androidx.security.crypto)
 
-    // Scheduled jobs (category auto-merge, expense dedup, spending-limit checks)
+    // Scheduled jobs (category auto-merge, expense dedup, spending-limit checks, recurring payments,
+    // archive purge, daily refresh of the widget). The retry of unanswered LLM requests runs on
+    // WorkManager too; its worker is in :core:ipc.
     implementation(libs.androidx.work.runtime.ktx)
 
-    // Exchange-rate lookups at reporting time (Stage 5)
+    // Exchange-rate lookups (ExchangeRateRepository)
     implementation(libs.okhttp)
 
     // Home-screen widget (Jetpack Glance — current best practice over raw RemoteViews/AppWidgetProvider).
@@ -116,9 +117,9 @@ dependencies {
     testImplementation("org.json:json:20260719")
 }
 
-// The folder of schemas published for this app. Whole folder rather than the one file this app reads
-// today: which schemas an app understands is decided by the code that loads them, not by a list in a
-// build script. The task is a Sync, so a schema that leaves the folder leaves the assets too.
+// The folder of schemas published for this app, copied whole into the assets at build time, so a
+// schema added to the folder ships without an edit here. The task is a Sync, so a schema that
+// leaves the folder leaves the assets too.
 val copyShippedSchemas = tasks.register<Sync>("copyShippedSchemas") {
     group = "build"
     description = "Syncs src/main/assets/schemas/ with this app's schemas and the signed manifest"
@@ -138,7 +139,7 @@ tasks.named("preBuild") {
 }
 
 // SchemaKeepRulesTest reads proguard-rules.pro, so a change there has to invalidate the test task —
-// otherwise Gradle calls it up to date and the check silently stops running (which it did).
+// otherwise Gradle calls it up to date and the check silently stops running.
 // The same goes for the schemas that other tests read. They are named at their source, since the assets
 // are the output of another task.
 tasks.withType<Test>().configureEach {

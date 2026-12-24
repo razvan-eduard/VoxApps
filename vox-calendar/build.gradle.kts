@@ -23,10 +23,8 @@ android {
 
     buildTypes {
         release {
-            // material-icons-extended alone is an ~87MB unshrunk jar (thousands of icon classes);
-            // without R8, every unused one ships in the APK. Shrinking is what actually keeps release
-            // builds under IzzyOnDroid's size guideline — per-ABI splitting wouldn't help here since
-            // the bulk is DEX bytecode, not native libs.
+            // material-icons-extended holds thousands of icon classes. R8 drops the ones that no code
+            // uses; without it, every unused one ships in the APK.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -85,9 +83,10 @@ dependencies {
 
     // Biometric read-gate (UI-level access gate; DB stays encrypted via Keystore passphrase).
     implementation(libs.androidx.biometric)
-    // See vox-expenses/vox-notes' identical comment: forces a current fragment version so the
-    // biometric prompt's registerForActivityResult doesn't crash against the modern
-    // ActivityResultRegistry pulled in by the Compose stack.
+    // androidx.biometric transitively pulls an androidx.fragment whose "lower 16 bits only"
+    // requestCode check crashes against the ActivityResultRegistry of the Compose stack when a
+    // runtime permission is requested via registerForActivityResult. This version has no such check,
+    // and it wins dependency resolution.
     implementation("androidx.fragment:fragment-ktx:1.9.1")
 
     // Room + KSP
@@ -95,8 +94,9 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
-    // WorkManager — first scheduled job in this app (PendingLlmRequestRetryWorker), mirrors
-    // vox-expenses'/vox-notes' existing usage.
+    // Scheduled jobs (sync of the subscribed calendars, daily reset of the routine to-do lists and
+    // refresh of the widgets). The retry of unanswered LLM requests runs on WorkManager too; its
+    // worker is in :core:ipc.
     implementation(libs.androidx.work.runtime.ktx)
 
     // Encrypted-at-rest storage: SQLCipher for Room + Keystore-backed passphrase.
@@ -104,7 +104,7 @@ dependencies {
     implementation("androidx.sqlite:sqlite:2.7.0")
     implementation(libs.androidx.security.crypto)
 
-    // ICS import/export (Phase 5) — pure-Java, few dependencies, Android-compatible.
+    // ICS import/export — pure-Java, few dependencies, Android-compatible.
     implementation("net.sf.biweekly:biweekly:0.6.8")
 
     // Subscribed-calendar sync — fetching a user-supplied .ics URL (see domain/subscription/
@@ -118,8 +118,9 @@ dependencies {
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation("org.json:json:20260719")
-    // Pure-JVM SQLite (no Android/Robolectric) — lets the 9->10 migration test replay its real SQL
-    // against a genuine SQLite engine, same "avoid Android-framework test doubles" spirit as org.json above.
+    // Pure-JVM SQLite (no Android/Robolectric) — lets the migration tests run against a genuine SQLite
+    // engine: Migration9to10SqlTest on the statements of the migration itself, Migration10to11SqlTest
+    // on a copy that it keeps. Same "avoid Android-framework test doubles" spirit as org.json above.
     testImplementation("org.xerial:sqlite-jdbc:3.53.4.0")
 }
 

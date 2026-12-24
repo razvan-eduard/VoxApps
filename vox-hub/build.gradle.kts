@@ -14,16 +14,15 @@ android {
         targetSdk = 36
         versionCode = 15
         versionName = "0.15"
-        // No first-party native libs today; pins the ABI so a future transitive dependency with
-        // multi-ABI .so files cannot quietly quadruple the APK.
+        // This app builds no native library of its own, but the AndroidX dependencies bring some, each
+        // for several ABIs. This packs those of arm64-v8a alone.
         ndk { abiFilters += "arm64-v8a" }
     }
 
     buildTypes {
         release {
-            // material-icons-extended alone is an ~87MB unshrunk jar (thousands of icon classes);
-            // without R8, every unused one ships in the APK — this is what made a dependency-light
-            // app like Hub balloon to 46MB despite having no Room/SQLCipher/native libs.
+            // material-icons-extended holds thousands of icon classes. R8 drops the ones that no code
+            // uses; without it, every unused one ships in the APK.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

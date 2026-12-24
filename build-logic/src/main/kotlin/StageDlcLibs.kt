@@ -32,7 +32,7 @@ abstract class StageDlcLibs : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
     abstract val jniDirs: ConfigurableFileCollection
 
-    /** The libraries to publish, in the order NativeLibs loads them. */
+    /** The libraries to publish. Their order is free: NativeLibs looks a digest up by file name. */
     @get:Input
     abstract val libs: ListProperty<String>
 
