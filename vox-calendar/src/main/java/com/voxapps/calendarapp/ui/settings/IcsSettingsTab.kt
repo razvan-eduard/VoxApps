@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Vox Calendar's own ICS import/export — a separate concern from Hub's JSON backup (Phase 6), for
+ * Vox Calendar's own ICS import/export — a separate concern from Hub's JSON backup, for
  * interop with external calendar apps (Google/Apple/Thunderbird). The import button launches the
  * same [rememberIcsImportFlow] the sidebar's + menu offers; only the export lives here alone.
  */

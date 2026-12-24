@@ -259,8 +259,8 @@ fun SettingsScreen(
                     },
                     onPreview = triggerPreview,
                     getString = { languageManager.getString(it) },
-                    // The confirmation a voice-saved note shows. It went missing when this screen
-                    // moved to the shared card, which had nowhere to put a setting only Notes has.
+                    // The confirmation a voice-saved note shows. The shared card has no row for it, so
+                    // it goes in through `extra`.
                     extra = {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {

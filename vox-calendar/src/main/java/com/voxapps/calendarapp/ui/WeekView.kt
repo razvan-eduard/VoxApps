@@ -154,8 +154,8 @@ fun WeekView(
             }
         }
         // Pinned all-day pane, one column per day — mirrors DayView's "only visible if items
-        // exist" convention. Without this, all-day items were silently dropped in Week view:
-        // DayColumn discards them from the timed grid and nothing else ever showed them.
+        // exist" convention. DayColumn leaves all-day items out of the timed grid, so without this
+        // pane Week view would show them nowhere.
         val allDayEventsByDay = remember(items, days) {
             days.associateWith { day ->
                 items.filter {
@@ -263,9 +263,9 @@ fun WeekView(
                     }
                 }
             }
-            // One continuous now-line spanning every day column — replaces the 7 separate
-            // per-column copies DayColumn would otherwise draw (each confined to its own ~45dp-wide
-            // column, easy to miss); only drawn at all if today falls within this displayed week.
+            // One continuous now-line spanning every day column, in place of the one DayColumn
+            // draws: that one is confined to today's narrow column, easy to miss. Only drawn at all
+            // if today falls within this displayed week.
             if (days.contains(today)) {
                 val currentTimeFraction by rememberCurrentTimeFraction()
                 val dotSize = 8.dp

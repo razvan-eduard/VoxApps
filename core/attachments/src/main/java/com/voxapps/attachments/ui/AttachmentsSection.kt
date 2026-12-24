@@ -79,9 +79,9 @@ data class AttachmentUiItem(
     val uri: Uri,
     val removable: Boolean,
     // Precomputed by the caller (e.g. "2/3") from AttachmentEntity.groupId/groupOrder — null for a
-    // group of one, which renders identically to before this field existed. Kept as a caller-supplied
-    // label rather than raw groupId/groupOrder fields so this component stays presentational and
-    // doesn't need to know how grouping is computed or how it should be sorted within a group.
+    // group of one, which renders without a label. Kept as a caller-supplied label rather than raw
+    // groupId/groupOrder fields so this component stays presentational and doesn't need to know how
+    // grouping is computed or how it should be sorted within a group.
     val groupLabel: String? = null,
     // The raw AttachmentEntity.groupId, distinct from the display-only groupLabel above — lets this
     // module (and rememberVisionCaptureLauncher) compute a photo's group siblings for carousel
@@ -152,10 +152,10 @@ fun AttachmentsSection(
     removeConfirmTitle: String? = null,
     removeConfirmMessage: String? = null,
     removeConfirmLabel: String? = null,
-    // Rescan/retry now lives exclusively in the zoom-view (see below), not the thumbnail strip — a
-    // single icon that, for a grouped photo, always means "refresh the whole group's read," never a
-    // single page in isolation (a group is one physical multi-page document). Null (the default)
-    // hides it entirely — Calendar/Notes have no rescan concept and never wire this.
+    // Rescan/retry lives in the zoom-view (see below), not the thumbnail strip — a single icon that,
+    // for a grouped photo, always means "refresh the whole group's read," never a single page in
+    // isolation (Expenses, which wires it, reads a group as one multi-page document). Null (the
+    // default) hides it entirely — Calendar/Notes have no rescan concept and never wire this.
     onRescan: ((AttachmentUiItem) -> Unit)? = null,
     groupDelete: GroupDeleteConfig? = null
 ) {
@@ -547,7 +547,7 @@ fun AttachmentsSection(
                     ) {
                         // No tap-to-dismiss on the image itself here — it conflicts with this state's
                         // pan/zoom gestures (a tap can get eaten by the zoom gesture detector). The
-                        // explicit close button below is the only way to dismiss besides system back.
+                        // explicit close button below, a tap off the photo and system back dismiss it.
                         ZoomableAsyncImage(
                             model = current.uri,
                             contentDescription = null,
@@ -581,7 +581,7 @@ fun AttachmentsSection(
                         // A stitch group is conceptually one document split across shots — only
                         // whole-group delete makes sense for it, never picking off one page (see
                         // AttachmentUiItem.groupSource's own doc comment). A gallery multi-select
-                        // group (source stays MANUAL) keeps per-photo delete, same as today.
+                        // group (source stays MANUAL) keeps per-photo delete.
                         val isStitchedGroup = isGrouped && current.groupSource == AttachmentSource.STITCHED
                         Row(
                             modifier = Modifier.padding(8.dp).align(Alignment.TopEnd),

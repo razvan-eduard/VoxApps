@@ -27,10 +27,10 @@ internal fun AllDayEventsPane(
     modifier: Modifier = Modifier,
     selectedIds: Set<Long> = emptySet(),
     onItemLongClick: (EntryCalendarItem) -> Unit = {},
-    // WeekView renders 7 of these side by side (each maybe 40-50dp wide) — DayView's single
-    // full-width pane sizing (12dp horizontal padding, 12sp text, one line) leaves almost no room
-    // for a title at that width, which is why it read as empty pills with no visible text. Week
-    // passes compact=true for a much tighter fit that actually shows a couple of words.
+    // WeekView renders one of these for each day of the week, side by side. DayView's single
+    // full-width pane sizing (wide horizontal padding, larger text, one line) leaves almost no room
+    // for a title at that width, so its pills would look empty there. Week passes compact=true for
+    // a much tighter fit that shows a couple of words.
     compact: Boolean = false
 ) {
     if (events.isEmpty()) return

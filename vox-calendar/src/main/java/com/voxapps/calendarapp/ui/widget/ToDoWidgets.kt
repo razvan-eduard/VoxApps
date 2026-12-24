@@ -62,10 +62,10 @@ import java.util.Locale
  *
  *  - [ToDoListsWidget]: every list as a card, rendered like the in-app view faces (list-colored
  *    card, node bullet + item-colored pill per row) as far as Glance's RemoteViews translation
- *    allows (no glows, no star shapes, no animations — same limits CalendarWidget already
- *    documents for its to-do-flavored rows). Tapping a card opens the app with that list flipped
- *    to its edit face; tapping a row opens that item's edit dialog; the bottom "+" creates a new
- *    list straight in edit mode, mirroring the in-app FAB.
+ *    allows (no glows, no animations, and an important item's star is an image). Tapping a card
+ *    opens the app with that list flipped to its edit face; tapping a row opens that item's inline
+ *    editor in its list's card; the bottom "+" creates a new list straight in edit mode, mirroring
+ *    the in-app FAB.
  *
  *  - [ToDoListWidget]: one user-chosen list (picked in [ToDoListWidgetConfigureActivity] when the
  *    widget is placed), same rows WITHOUT the card dressing, and no add button — items are added
@@ -225,9 +225,10 @@ private fun ToDoItemRows(items: List<ToDoItem>, context: Context, blankItemHint:
     }
 }
 
-/** One node row: item-colored bullet + pill (bold + check when done) + due label — the in-app
- *  timeline row, minus what RemoteViews can't draw (glow, star shape, connectors). Tapping opens
- *  the item's edit dialog via the entry-edit deep-link CalendarWidget's rows already use. */
+/** One node row, after the in-app timeline's: a bullet (with a check when done) + a pill (bold when
+ *  done), both in the item's tone, + due label. No glow, no connectors and no "up next" mark, and an
+ *  overdue item looks like any other. Tapping opens the item's inline editor via the entry-edit
+ *  deep-link CalendarWidget's rows already use. */
 @Composable
 private fun ToDoItemRow(item: ToDoItem, context: Context, blankItemHint: String, hasAttachments: Boolean) {
     val editIntent = Intent(context, CalendarActivity::class.java).apply {
@@ -235,8 +236,9 @@ private fun ToDoItemRow(item: ToDoItem, context: Context, blankItemHint: String,
     }
     // The app's own tone/contour rules (see ToDoNodeTimeline.itemTone/toneBorderColor), replicated
     // as far as Glance allows: star node for important, tone-outlined circle otherwise, done check
-    // ON the node (never in the text), pill filled with the four-tone color. A pill outline is the
-    // one piece Glance can't do — wrapping the Text loses it in translation (see comment below).
+    // ON the node (never in the text), pill filled with the tone. A done node's outline is its grey
+    // pressed darker, where the app draws it black. A pill outline is the one piece Glance can't
+    // do — wrapping the Text loses it in translation (see comment below).
     val tone = itemTone(item.colorArgb, item.done, item.isImportant)
     val outline = toneBorderColor(tone)
     val textColor = if (tone.luminance() > 0.5f) Color(0xFF1A1A1A) else Color.White

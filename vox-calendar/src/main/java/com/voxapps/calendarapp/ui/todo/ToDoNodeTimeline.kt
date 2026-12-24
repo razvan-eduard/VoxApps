@@ -106,8 +106,8 @@ private val UP_NEXT_LABEL_COLUMN_WIDTH = 22.dp
 // a slot this wide, and the connector lines are centered on the same axis — so the bigger "next" node
 // doesn't drift off the line the way it would if its own (larger) width shifted its center.
 private val NODE_SLOT_SIZE = NODE_SIZE_NEXT
-// 0.4x the emphasized border: every node/pill is outlined in its glow color, the starred/next
-// one just presses harder.
+// 0.4x the starred node's border: an item's node and pill are both outlined in itemBorderColor, a
+// starred node just presses harder.
 private val NODE_BORDER_WIDTH = 1.2.dp
 private val NODE_BORDER_WIDTH_NEXT = 3.dp
 private val LINE_HEIGHT = 20.dp
@@ -117,8 +117,8 @@ private val GLOW_ELEVATION_NEXT = 26.dp
 private val PAST_ITEM_ALPHA = 0.65f
 private val DRAG_HANDLE_COLUMN_WIDTH = 32.dp
 
-/** Fixed tint for the "done" checkmark (both the node's inline check and the chip's trailing one) —
- *  always this green regardless of the item's own color, rather than a contrast-derived color. */
+/** Fixed tint for the "done" checkmark on a node — always this green regardless of the item's own
+ *  color, rather than a contrast-derived color. */
 private val DONE_CHECK_COLOR = VoxSemanticColors.done
 
 /** 5-point star silhouette an important [TimelineNode] is shaped as (instead of a plain circle with a
@@ -186,22 +186,23 @@ private fun hasMoreDueToday(items: List<ToDoItem>, fromIndex: Int, today: LocalD
     return false
 }
 
-/** View-mode-only "ghosting" check: an item reads as behind-us — done, or dated and already overdue —
- *  and should fade back so the "next up" item stays the visual anchor. A done item is excluded: it
+/** The "ghosting" check of both timelines: a dated and already overdue item reads as behind-us and
+ *  should fade back so the "next up" item stays the visual anchor. A done item is excluded: it
  *  has its own flat grey-and-black rendering, and fading that would be saying the same thing twice
  *  in a way that costs legibility. The "next" item itself is never ghosted either, even when it is
  *  the overdue-but-undone fallback pick. */
 private fun isPastItem(item: ToDoItem, isNext: Boolean, now: Long = System.currentTimeMillis()): Boolean =
     !isNext && !item.done && item.dueMillis != null && item.dueMillis < now
 
-/** The color a task/node's own [colorArgb] should be darkened to for its glow — a tinted, non-neon
- *  shadow rather than the flat saturated fill color itself (which read as too harsh/neon at full
- *  shadow opacity). */
-/** Outline for a node/pill: its own TONE pressed much darker — enough contrast to read as a real
- *  border on all four done/important tone fills (the raw-color glow was near-invisible on them). */
+/** Outline for a node/pill: its own TONE pressed much darker, to read as a real border on the done
+ *  and important tone fills too. The glow color ([glowColorFor]) would be near-invisible on an
+ *  important item's fill, which is almost as dark. */
 internal fun toneBorderColor(tone: Color): Color =
     Color(red = tone.red * 0.45f, green = tone.green * 0.45f, blue = tone.blue * 0.45f, alpha = 1f)
 
+/** The color a task/node's own [colorArgb] is darkened to for its glow — a tinted, non-neon shadow
+ *  rather than the flat saturated fill color itself, which reads as too harsh/neon at full shadow
+ *  opacity. */
 private fun glowColorFor(colorArgb: Long): Color {
     val c = Color(colorArgb.toInt())
     return Color(red = c.red * 0.7f, green = c.green * 0.7f, blue = c.blue * 0.7f, alpha = 0.9f)
@@ -235,15 +236,14 @@ internal fun itemBorderColor(tone: Color, done: Boolean): Color =
 
 
 /**
- * A vertical sequence of colored circular nodes (one per [items]) connected by a line — solid in view
- * mode, dotted with faded ghost "+" insert-nodes at the very start/end in edit mode (matching the
- * spec: dotted connectors + faded "+" nodes "at the beginning and the end" suggest available insert
- * points, not a full insert-anywhere UI — mid-list insertion is done by inserting at an end then
- * dragging into place via [onReorderHandle]).
+ * A vertical sequence of colored nodes, one per [items]: a circle, or a star for an important one. A
+ * line connects them — solid in view mode, where the heading of a new day takes its place, dotted
+ * with faded ghost "+" insert-nodes at the very start/end when [isEditing]. The card's edit face
+ * draws [ToDoNodeTimelineEditable] instead, which has an insert point between every pair and
+ * drag-to-reorder.
  *
- * In view mode, tapping a node toggles [ToDoItem.done]. In edit mode, tapping a task's chip opens its
- * editor; tapping a ghost node adds a new item at that end; each row exposes [onReorderHandle] modifier
- * hooks (from `Modifier.longPressDraggableHandle` in the caller) for drag-to-reorder.
+ * Tapping a task's chip opens its editor (through [onTaskClick]). In view mode, tapping a node toggles
+ * [ToDoItem.done]; when [isEditing], tapping a ghost node adds a new item at that end.
  */
 @Composable
 fun ToDoNodeTimeline(
@@ -264,9 +264,9 @@ fun ToDoNodeTimeline(
     }
 ) {
     val zoneId = remember { ZoneId.systemDefault() }
-    // Ticking, not sampled: every answer below is "as of now", and a list nobody touches used to keep
-    // whatever now meant when it was last composed — the line, its clock, and which items read as
-    // past all froze until something unrelated recomposed the card.
+    // Ticking, not sampled: the answers below are "as of now". A sampled now would stay that of the
+    // last composition on a list nobody touches — the line, its clock, which item is next and which
+    // connectors read as past would all freeze until something else recomposed the card.
     val now by rememberNowMillis()
     val today = remember(now) { LocalDate.now(zoneId) }
     val nextItemId = remember(items, now) { computeNextItemId(items, now) }
@@ -275,8 +275,8 @@ fun ToDoNodeTimeline(
     // this is a display-only reshuffle).
     val displayItems = if (isEditing) items else remember(items) { sortedByDateKeepingUndatedInPlace(items) }
     // View-mode only — see computeNowSplitterIndex's doc comment for the exact placement rule.
-    // A "now" line only means something on a card that has something today. A card whose items are
-    // all next week was drawing one anyway, which read as if today were somehow part of that list.
+    // A "now" line only means something on a card that has something today. The placement rule alone
+    // would draw one on a card whose items are all next week, as if today were part of that list.
     val hasItemToday = remember(displayItems, today) { hasAnyDueToday(displayItems, today, zoneId) }
     val nowSplitterIndex =
         if (isEditing || !hasItemToday) null
@@ -388,8 +388,7 @@ internal fun sortedByDateKeepingUndatedInPlace(items: List<ToDoItem>): List<ToDo
 }
 
 /** Day-grouping header for the view-mode timeline — "Today"/"Tomorrow"/`"EEE, d MMM"`, same
- *  three-way relative-day logic as `CalendarWidget`'s Glance-specific `dayLabel()`, reimplemented
- *  here in plain Compose since that one can't be called directly from a regular composable. */
+ *  three-way relative-day logic as `CalendarWidget`'s `dayLabel()`, with wording of its own. */
 @Composable
 private fun DateGroupHeader(date: LocalDate, today: LocalDate) {
     val languageManager = LocalLanguageManager.current
@@ -444,9 +443,8 @@ private fun DefaultTimelineRow(
     onTaskClick: (ToDoItem) -> Unit,
     isNext: Boolean
 ) {
-    // Ghosting used to be view-mode only, since editing meant re-arranging the list and every row
-    // needed to stay at full strength — but past/done items looked identical to future ones in edit
-    // mode too, which was confusing, so it now applies there as well.
+    // An item whose time has passed fades, so it does not look identical to one still ahead (see
+    // isPastItem for what counts). The edit-mode timeline fades its rows by the same check.
     val ghosted = isPastItem(item, isNext)
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -458,7 +456,7 @@ private fun DefaultTimelineRow(
         node()
         Spacer(Modifier.width(10.dp))
         // Always clickable (not gated on isEditing, which is always false for this row's one caller,
-        // the view-mode timeline) — tapping the chip opens the task's edit dialog directly, without
+        // the view-mode timeline) — tapping the chip opens the task's inline editor directly, without
         // going through the card's own tap-anywhere-to-flip-into-edit-mode handler underneath it.
         TaskChip(item = item, clickable = true, onClick = { onTaskClick(item) }, emphasized = isNext)
         Spacer(Modifier.weight(1f))
@@ -509,7 +507,7 @@ fun TaskChip(
                     MaterialTheme.typography.bodyMedium
                 }
             )
-            // Done shows on the NODE alone — a second check in the pill said the same thing twice.
+            // The done check shows on the NODE alone — one in the pill would say the same thing twice.
             if (hasAttachments.isNotEmpty()) {
                 Spacer(Modifier.width(4.dp))
                 Icon(Icons.Filled.AttachFile, contentDescription = null, tint = textColor, modifier = Modifier.size(12.dp))
@@ -806,10 +804,9 @@ fun ToDoNodeTimelineEditable(
         // and insert points must stay in sight and usable exactly as when no editor is open.
         if (index >= 0) lazyListState.animateScrollToItem((2 * index).coerceAtLeast(0))
     }
-    // The tall inline editor would leave no room for its neighbors under the resting cap — give the
-    // viewport enough height while one is open that the ghost rows around it stay reachable.
-    // The edit face owns the screen while it's open — cap near full height so editing isn't done
-    // through a letterbox (was a fixed 360dp). The floor comes from the edit face's resize handle
+    // The edit face owns the screen while it's open, so the cap follows the screen's height, within
+    // limits: under a low one editing is done through a letterbox, and the tall inline editor leaves
+    // no room for the ghost rows around it. The floor comes from the edit face's resize handle
     // and wins over the cap; fullscreen sidesteps both and fills the room its host gave.
     val maxTimelineHeight = (LocalConfiguration.current.screenHeightDp - 240).dp.coerceIn(360.dp, 720.dp)
     val heightConstraint = if (fillViewport) {

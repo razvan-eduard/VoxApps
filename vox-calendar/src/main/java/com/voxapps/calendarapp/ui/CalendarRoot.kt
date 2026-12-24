@@ -40,8 +40,8 @@ private sealed interface EditTarget {
 
 /**
  * Top-level composable: applies the shared theme, provides [LocalLanguageManager], observes
- * [CalendarUiState], and switches between the lock screen (AuthGate), the calendar, the add/edit
- * screen, and settings (mirrors vox-expenses' ExpensesRoot).
+ * [CalendarUiState], and switches between onboarding, the lock screen (AuthGate), the calendar, the
+ * to-do lists, the add/edit screen, and settings (mirrors vox-expenses' ExpensesRoot).
  */
 @Composable
 fun CalendarRoot(

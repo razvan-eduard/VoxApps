@@ -62,8 +62,10 @@ fun NoteCleanupSettingsTab(
         Toast.makeText(context, languageManager.getString("find_duplicate_notes_sent_toast"), Toast.LENGTH_SHORT).show()
     }
 
-    // Resolved against the *current* notes list — a group shrinks or disappears if a note it
-    // referenced was edited/deleted since the suggestion arrived, rather than showing stale content.
+    // Resolved against the *current* notes list, as the notes screen's own filter leaves it — what is
+    // shown of a group shrinks or disappears if a note it references is deleted or filtered out, and
+    // an edited note shows its current text rather than stale content. The group itself stays as it
+    // was suggested, and that is what Apply hands over.
     val resolvedGroups = remember(pendingGroups, notes) {
         val byId = notes.associateBy { it.id }
         pendingGroups.mapNotNull { group ->

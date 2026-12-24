@@ -60,8 +60,9 @@ import com.voxapps.notes.ui.LocalLanguageManager
 
 /**
  * Categories maintenance: the language that drives both the app's own UI and the Auto-Merge
- * Categories LLM prompt, a checkable list to choose which categories to include in a merge request
- * (defaults to all selected), the manual Auto-Merge trigger, and the scheduled-interval control.
+ * Categories LLM prompt, the categories themselves, the default one for voice notes, a checkable list
+ * to choose which categories to include in a merge request (defaults to all selected), the manual
+ * Auto-Merge trigger, and the scheduled-interval control.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -206,9 +207,7 @@ fun CategoriesSettingsTab(
 
         // --- Voice notes: which category they land in ---
         //
-        // These belong beside the categories they choose between rather than beside notifications,
-        // which is where they used to live and how they came to be dropped when that screen was
-        // replaced by the shared notification card.
+        // These belong beside the categories they choose between rather than beside notifications.
         SettingsSectionCard(languageManager.getString("default_voice_category")) {
             Text(
                 languageManager.getString("default_voice_category_desc"),

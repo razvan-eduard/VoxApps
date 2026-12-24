@@ -23,9 +23,9 @@ import com.voxapps.onboarding.OnboardingPermissionsScreen
 import com.voxapps.onboarding.OnboardingWelcomeScreen
 
 /**
- * First-launch welcome + permission flow, gated by
- * [com.voxapps.calendarapp.data.preferences.CalendarSettings.onboardingCompleted]. Lightweight by
- * design (single welcome page, not a multi-page tutorial) — mirrors vox-notes' NotesOnboardingFlow.
+ * First-launch welcome + tutorial + permission flow, gated by
+ * [com.voxapps.calendarapp.data.preferences.CalendarSettings.onboardingCompleted]. vox-notes'
+ * NotesOnboardingFlow has the same welcome and permission steps, without the tutorial.
  */
 @Composable
 fun CalendarOnboardingFlow(languageManager: LanguageManager, stateManager: CalendarStateManager) {

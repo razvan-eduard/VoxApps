@@ -120,16 +120,14 @@ import com.voxapps.design.VoxSemanticColors
  *  [DONE_CHECK_COLOR] in ToDoNodeTimeline.kt. */
 private val IMPORTANT_STAR_COLOR = VoxSemanticColors.important
 
-/** Colors for the tappable "important" toggle star in [TaskEditDialog] — bright red when active,
- *  a darker red outline glyph when inactive, distinct from [IMPORTANT_STAR_COLOR]'s amber (which
- *  marks already-important items elsewhere) since this is the control that sets the flag. */
+/** Colors for the tappable "important" toggle star in [TaskEditInlineCard] — bright red when active,
+ *  a darker red outline glyph when inactive, distinct from [IMPORTANT_STAR_COLOR]'s amber since this
+ *  is the control that sets the flag. */
 private val IMPORTANT_TOGGLE_ON_COLOR = VoxSemanticColors.importantToggleOn
 private val IMPORTANT_TOGGLE_OFF_COLOR = VoxSemanticColors.importantToggleOff
 
-/** Same fixed green as [ToDoNodeTimeline]'s own `DONE_CHECK_COLOR` (duplicated here rather than
- *  exported — same "fixed-color-regardless-of-item-hue" constant, same cross-file duplication
- *  convention [IMPORTANT_STAR_COLOR] above already follows) — the "Done" toggle uses the exact same
- *  green a done item's node/chip check icon already uses elsewhere, on or off. */
+/** Same fixed green as [ToDoNodeTimeline]'s own `DONE_CHECK_COLOR`, which tints the check on a done
+ *  item's node (duplicated here rather than exported). */
 private val DONE_CHECK_COLOR = VoxSemanticColors.done
 
 /** The drag ceiling for the edit face's resize grip — the same bound the notes editor card uses,
@@ -154,9 +152,10 @@ private val TODO_REMINDER_PRESETS = listOf(
 /**
  * One [ToDoList] presented as a Notes-card-style card with two faces, switched via a real horizontal
  * 3D flip (`graphicsLayer.rotationY`, content swapped at the 90° midpoint so neither face ever renders
- * mirrored): a view face (tap a node to toggle done, tap anywhere else on the card to flip into edit)
- * and an edit face (drag-reorderable node timeline + per-task editing + a vertical color-swatch strip
- * for the list's own color, mirroring vox-notes' `CategoryCoverflow` positioning).
+ * mirrored): a view face (tap a node to toggle done, a chip to edit its item, anywhere else on the
+ * card to flip into edit) and an edit face (drag-reorderable node timeline + per-task editing + a
+ * vertical color-swatch strip for the list's own color, mirroring vox-notes' `CategoryCoverflow`
+ * positioning).
  */
 @Composable
 fun ToDoListCard(
@@ -195,8 +194,8 @@ fun ToDoListCard(
     }
     val rotation by animateFloatAsState(if (isEditing) 180f else 0f, animationSpec = tween(450), label = "todoCardFlip")
     val density = LocalDensity.current
-    // The exact same contour-vs-fill derivation every pill and node uses (toneBorderColor) — one
-    // contrast rule across cards, pills, stars, and circles.
+    // The exact same contour-vs-fill derivation the pill and node of an undone item use
+    // (toneBorderColor) — one contrast rule across cards, pills, stars, and circles.
     val editBorderColor = remember(list.colorArgb) { toneBorderColor(Color(list.colorArgb.toInt())) }
     // The whole card's edit-mode contour breathes exactly like an open inline item editor —
     // "this card has pending edits" — and stills when the card flips back. Same animations gate.
@@ -322,9 +321,10 @@ private fun ToDoListEditFace(
     var title by remember(list.id) { mutableStateOf(list.title) }
     var quickEditItem by remember { mutableStateOf<ToDoItem?>(null) }
     var showDeleteListConfirm by remember { mutableStateOf(false) }
-    // Hoisted here (rather than inside VerticalColorStrip) so it survives the Room Flow round-trip
-    // that updateListColor triggers on every tap — that write recomposes this whole subtree with a
-    // fresh `list`, and a `remember` living further down was observed re-collapsing as a result.
+    // Hoisted here (rather than left to VoxColorSwatchPicker) so it survives the switch between the
+    // card and the fullscreen dialog: each composes a picker of its own (see editFields), whose own
+    // flag starts collapsed. Keyed on the list's id, not on `list`, which every color tap replaces
+    // with a fresh copy (updateListColor's Room Flow round-trip).
     var listColorExpanded by remember(list.id) { mutableStateOf(false) }
     // Same retracted-until-tapped convention as the color strip: the routine lives behind one
     // header icon (gray = not a routine), and its day chips only occupy the card while open.
@@ -357,7 +357,7 @@ private fun ToDoListEditFace(
     // bar's back arrow, the system back — and a title typed but not yet committed must survive
     // every one of them. Committing on dispose covers them all; [scope] is the CARD's (not this
     // face's), so it is still alive to run the write after the flip. The ✓ path commits the same
-    // value first, making this a no-op there.
+    // value first, and a changed title is then written once more here.
     DisposableEffect(list.id) {
         onDispose { commitTitle() }
     }
@@ -440,8 +440,8 @@ private fun ToDoListEditFace(
                 onAddAt = { position ->
                     scope.launch {
                         // A fresh node goes straight into its inline editor with the title focused —
-                        // adding and then hunting for the blank chip to name it was two taps for
-                        // what is one intention.
+                        // adding and then hunting for the blank chip to name it would be two taps
+                        // for what is one intention.
                         val newId = toDoRepository.addItem(list.id, "", atPosition = position)
                         onEditTask(newId)
                     }
@@ -472,9 +472,9 @@ private fun ToDoListEditFace(
                 fillViewport = fullscreen
             )
             Box(modifier = Modifier.width(EDIT_FACE_RIGHT_COLUMN_WIDTH), contentAlignment = Alignment.Center) {
-                // The same picker every other colour choice uses, stood on its side: this card is
-                // row-shaped, so its colours run down the trailing edge. It carried a copy of the
-                // component to get that, which then missed everything the shared one gained.
+                // The shared picker, stood on its side: this card is row-shaped, so its colours run
+                // down the trailing edge. A copy of the component to get that would miss everything
+                // the shared one gains.
                 VoxColorSwatchPicker(
                     selectedColor = list.colorArgb,
                     onColorSelected = { color -> scope.launch { toDoRepository.updateListColor(list, color) } },
@@ -603,10 +603,10 @@ private val VERTICAL_SWATCH_SIZE = 28.dp
 private val VERTICAL_SWATCH_PEEK_OFFSET = 10.dp
 private val VERTICAL_SWATCH_PEEK_ALPHAS = listOf(0.75f, 0.5f, 0.3f)
 
+/** A to-do item's inline editor, the same one whichever screen it is opened from: a tapped
+ *  calendar-grid entry with a [com.voxapps.calendarapp.data.CalendarEntry.listId] is to-do-flavored,
+ *  and [com.voxapps.calendarapp.ui.CalendarRoot] sends it here through its list's card. */
 @OptIn(ExperimentalMaterial3Api::class)
-/** Public so [com.voxapps.calendarapp.ui.CalendarRoot] can reuse it directly when a tapped
- *  calendar-grid entry turns out to be to-do-flavored ([com.voxapps.calendarapp.data.CalendarEntry
- *  .listId] != null) — same dialog, same edit surface, whichever screen it was opened from. */
 @Composable
 fun TaskEditInlineCard(
     item: ToDoItem,
@@ -623,25 +623,25 @@ fun TaskEditInlineCard(
     var important by remember(item.id) { mutableStateOf(item.isImportant) }
     var reminderOffsets by remember(item.id) { mutableStateOf<List<Int>>(emptyList()) }
     var showQuickDateEdit by remember { mutableStateOf(false) }
-    // Collapsed by default — the full preset list (6 chips) dwarfed the rest of the dialog's content
-    // when it was always shown; now it's a single "Reminders" trigger that only expands once there's
-    // actually a date to attach a reminder to.
+    // Collapsed by default to a single "Reminders" trigger — the full preset list, always shown,
+    // would dwarf the rest of the card. Neither is drawn without a due date, which is what a reminder
+    // attaches to.
     var remindersExpanded by remember(item.id) { mutableStateOf(false) }
-    // Hoisted for the same reason as ToDoListEditFace's listColorExpanded — updateItemColor's Room
-    // Flow round-trip recomposes the dialog's content with a fresh `item`, and a `remember` living
-    // inside VoxColorSwatchPicker itself was observed re-collapsing as a result.
+    // Keyed on the item's id like the state around it, not on `item`: toggling done on the node or a
+    // reminder chip writes the row and brings a fresh copy while this card is open, which must not
+    // collapse the picker.
     var colorExpanded by remember(item.id) { mutableStateOf(false) }
     var itemLocation by remember(item.id) { mutableStateOf(item.location.orEmpty()) }
     val container = remember { (context.applicationContext as CalendarApplication).container }
     val stateManager = container.calendarStateManager
-    // Explicit paths (done circle, Cancel, Apply) mark themselves so the dispose-time safety commit
-    // below doesn't run a second time — commit() diffs against a snapshot that may not have
-    // round-tripped yet, and a double toggleDone would flip the flag straight back.
+    // Explicit paths (Cancel, Apply, delete) mark themselves so the dispose-time safety commit below
+    // doesn't run after them — it would save the edits Cancel drops, and it diffs against the item as
+    // it was when the card opened, so it would write what Apply saved once more.
     var closedExplicitly by remember(item.id) { mutableStateOf(false) }
     var showDeleteItemConfirm by remember(item.id) { mutableStateOf(false) }
-    // A blank item is one the ghost-add just created for this dialog: land the cursor in the title
+    // A blank item is one the ghost-add just created for this card: land the cursor in the title
     // with the keyboard up, so naming it is typing, not a third tap. An existing item opens without
-    // stealing focus — this dialog is also how color/date/done get tweaked.
+    // stealing focus — this card is also how color/date get tweaked.
     val titleFocus = remember { FocusRequester() }
     LaunchedEffect(item.id) { if (item.text.isEmpty()) titleFocus.requestFocus() }
 
@@ -679,10 +679,9 @@ fun TaskEditInlineCard(
         }
     }
 
-    // The card sits IN the node's row, in place of the pill — its contour is the node's own color,
-    // so it reads as that node, expanded. Done lives on the node circle beside it, not in here;
-    // flipping it grays the card the way the timeline grays a done node (desaturated contour,
-    // gray-leaning darker wash) so the palette edit visibly "takes".
+    // The card sits IN the node's row, in place of the pill — its contour is the node's own, so it
+    // reads as that node, expanded. Done lives on the node circle beside it, not in here; flipping it
+    // dresses the card the way the timeline dresses a done node: flat grey fill, black contour.
     val itemToneColor = itemTone(item.colorArgb, item.done, item.isImportant)
     val contourColor = itemBorderColor(itemToneColor, item.done)
     // While the editor is open its contour breathes — "this node has unsaved state" — and stills
@@ -707,7 +706,8 @@ fun TaskEditInlineCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surface)
-            // A toned-out wash of the contour color — still clearly "this node", text stays legible.
+            // The node's own tone, washed out unless it is done — still clearly "this node", text
+            // stays legible.
             .background(washColor)
             .border(2.dp, contourColor.copy(alpha = contourColor.alpha * pulseAlpha), RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -739,8 +739,8 @@ fun TaskEditInlineCard(
                     IconButton(
                         onClick = {
                             // Cancel, and for a row created by "+" and never named that means the
-                            // row goes too — skipping the commit alone left it behind as a nameless
-                            // line the list had no way to describe.
+                            // row goes too — skipping the commit alone would leave it behind as a
+                            // nameless line.
                             closedExplicitly = true
                             toDoRepository.discardIfUnnamed(item)
                             onClose()
@@ -808,8 +808,8 @@ fun TaskEditInlineCard(
                         label = languageManager.getString("todo_set_location"),
                         clearContentDescription = languageManager.getString("todo_clear_location"),
                         // Search-first entry (OpenStreetMap place search + GPS lock) — the GPS
-                        // lambda resolves a FRESH fix through a store that remembers nothing:
-                        // calendar keeps no location cache by design.
+                        // lambda takes the phone's last known fix, else asks for a new one, through
+                        // a store that remembers nothing: calendar keeps no location cache by design.
                         gpsLock = {
                             VoxLocationResolver.create(
                                 context, EphemeralLocationStore(), needsReverseGeocode = true
@@ -916,14 +916,13 @@ fun TaskEditInlineCard(
 
 private enum class QuickDateEditStage { DATE, TIME }
 
-/** Direct date-then-time picker chain shared by [TaskEditDialog]'s own date/time button and the
- *  edit-mode timeline's tap-to-quick-edit / drag-mismatch auto-open. No intermediate "hub" screen —
- *  that used to show its own AlertDialog with date/time buttons + Cancel/Apply before ever reaching
- *  the actual calendar/clock, which read as a redundant menu stop (and, after applying a date, landed
- *  back on that same hub instead of returning to the caller). This goes straight from the caller into
- *  [DatePickerDialog], then straight into the time picker, then straight back to the caller — Cancel
- *  at either step discards the whole edit rather than partially applying it. Clearing an existing due
- *  date entirely is handled by [TaskEditDialog]'s own "X" button, not duplicated here.
+/** Direct date-then-time picker chain shared by [TaskEditInlineCard]'s own date/time button and the
+ *  edit-mode timeline's tap-to-quick-edit / drag-mismatch auto-open. No intermediate "hub" screen
+ *  with date/time buttons of its own, which would be a redundant menu stop: this goes straight from
+ *  the caller into [DatePickerDialog], then straight into the time picker, then straight back to the
+ *  caller — Cancel at either step discards the whole edit rather than partially applying it. Clearing
+ *  an existing due date entirely is handled by [TaskEditInlineCard]'s own "X" button, not duplicated
+ *  here.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -982,7 +981,7 @@ private fun DateTimeQuickEditDialog(
 }
 
 /** Replaces [target]'s date portion with [dateMillis]'s date, keeping [target]'s time-of-day —
- *  mirrors EntryEditScreen's identically-named private helper (not shared: that one is file-private). */
+ *  mirrors EntryEditScreen's private `combineDate` (not shared: that one is file-private). */
 private fun combineDateKeepingTime(dateMillis: Long, target: Long, zoneId: ZoneId = ZoneId.systemDefault()): Long {
     val date = Instant.ofEpochMilli(dateMillis).atZone(zoneId).toLocalDate()
     val time = Instant.ofEpochMilli(target).atZone(zoneId).toLocalTime()

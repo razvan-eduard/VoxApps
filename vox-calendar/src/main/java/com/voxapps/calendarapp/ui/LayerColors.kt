@@ -4,11 +4,10 @@ import androidx.compose.ui.graphics.Color
 import com.voxapps.design.color.VoxColorPalette
 
 /**
- * Preset palette offered when creating a calendar.
+ * A calendar's colors: the preset palette, and the encoding they are stored in.
  *
- * The palette and its storage encoding both live in [VoxColorPalette] — this names them in the
- * language of this screen. The encoding in particular was written out here three times, once per
- * app, each with the same comment explaining the same sign-extension trap.
+ * Both live in [VoxColorPalette] — this names them for the calendar. A plain `Int.toLong()` would
+ * not do as the encoding: see [VoxColorPalette.toStored].
  */
 object LayerColors {
     val palette: List<Color> get() = VoxColorPalette.paletteColors

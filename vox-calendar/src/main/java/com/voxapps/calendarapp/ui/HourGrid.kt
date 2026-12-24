@@ -73,9 +73,9 @@ internal fun DayColumn(
     modifier: Modifier = Modifier,
     selectedIds: Set<Long> = emptySet(),
     onItemLongClick: (EntryCalendarItem) -> Unit = {},
-    // WeekView draws its own single now-line spanning all 7 columns instead (see WeekView.kt) —
-    // one continuous ruler reads far better across a full week than 7 copies each confined to a
-    // ~45dp-wide column. DayView keeps this per-column line (its only column, full width).
+    // WeekView draws its own single now-line spanning every column instead (see WeekView.kt) —
+    // one continuous ruler reads far better across a full week than a line confined to today's
+    // narrow column. DayView keeps this per-column line (its only column, full width).
     showNowLine: Boolean = true
 ) {
     val zoneId = ZoneId.systemDefault()
@@ -151,9 +151,9 @@ internal fun DayColumn(
                     dotSize = dotSize,
                     modifier = Modifier.padding(top = nowTop)
                 )
-                // Belongs to the now-line, so it is drawn with it. Outside this guard it also
-                // appeared in the week view — inside a ~45dp column, under no line at all, wrapping
-                // onto three lines. WeekView draws its own full-width line for the same reason.
+                // The "nothing else today" remark belongs to the now-line, so it is drawn with it.
+                // Outside this guard the week view would show it too, squeezed into today's narrow
+                // column. WeekView draws its own full-width line for the same reason.
                 val now = System.currentTimeMillis()
                 val hasMoreToday = timedItems.any {
                     it.occurrenceStartMillis > now &&

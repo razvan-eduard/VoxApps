@@ -143,15 +143,14 @@ private val RECURRENCE_DAYS_GLOW = androidx.compose.ui.graphics.Color(0xFF4CAF50
 private val OffenseRed = Color(0xFFD32F2F)
 
 /** Colors for the tappable "important" toggle star — same bright-red-on/darker-red-off convention as
- *  the to-do item's own toggle in `ToDoListCard.kt`'s `TaskEditDialog`, since [CalendarEntry
- *  .isImportant] is now a general field, not to-do-exclusive. */
+ *  the to-do item's own toggle in `ToDoListCard.kt`'s `TaskEditInlineCard`, since
+ *  [CalendarEntry.isImportant] is a general field, not to-do-exclusive. */
 private val IMPORTANT_TOGGLE_ON_COLOR = VoxSemanticColors.importantToggleOn
 private val IMPORTANT_TOGGLE_OFF_COLOR = VoxSemanticColors.importantToggleOff
 
-/** Same fixed green as `ToDoNodeTimeline`'s/`ToDoListCard`'s `DONE_CHECK_COLOR` — [completed] is the
- *  exact same underlying field as a to-do item's `done` now (unification — see [CalendarEntry]'s doc
- *  comment), so its toggle here matches that one's icon/color/row style exactly instead of the old
- *  plain Material Checkbox. */
+/** Same fixed green as `ToDoNodeTimeline`'s `DONE_CHECK_COLOR`: [CalendarEntry.completed] is the very
+ *  field a to-do item shows as `done` (see [CalendarEntry]'s doc comment), so the Task's toggle here
+ *  takes the color of that check. */
 private val DONE_CHECK_COLOR = VoxSemanticColors.done
 
 private data class PendingCleanup(val entry: CalendarEntry, val tags: List<String>, val dirtyFields: List<DirtyField>)
@@ -171,12 +170,13 @@ private fun entryFieldLabel(languageManager: LanguageManager, fieldKey: String):
 }
 
 /**
- * Add/edit screen for a single Event or Task. [title] is the only mandatory field. Follows the same
+ * Add/edit screen for a single Event or Task. The title is the only mandatory field. Follows the same
  * "paper form" visual language as vox-expenses' `ExpenseEditScreen` — underline-only inline-editable
- * text grouped into soft-bordered, shadowed [SectionCard]s — rather than boxed OutlinedTextFields.
+ * text grouped into soft-bordered, shadowed [SectionCard]s — rather than boxed OutlinedTextFields,
+ * the tag input aside.
  *
- * Phase 1: every entry is assigned [defaultLayer] with no picker UI yet — the layer picker + full
- * layers sidebar lands in Phase 2.
+ * A new entry starts in [defaultLayer]. The calendar picker offers the local calendars alone: the
+ * sync of a subscribed one deletes every entry that its feed does not carry.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -203,9 +203,9 @@ fun EntryEditScreen(
         ReminderOffsetsCodec.decode(currentLayer.reminderOffsetsMinutes)
     }
     val remindersOverriddenByCalendar = calendarReminderOffsets.isNotEmpty()
-    // A subscribed calendar's entries are view-only end-to-end (see the plan's confirmed decision) —
-    // your own edits would just be overwritten by the next sync anyway. Reminders are the one
-    // exception (gated separately above), since a reminder is device-local, not calendar content.
+    // A subscribed calendar's entries are view-only end-to-end: the next sync would write the feed's
+    // title, times and other fields back over an edit. The reminder picker is gated separately
+    // (above), since the sync reads no reminder from the feed and keeps the entry's own.
     val isReadOnly = existing != null && currentLayer.kind == CalendarLayerKind.SUBSCRIBED
     val selectableLayers = remember(layers) { layers.filter { it.kind == CalendarLayerKind.LOCAL } }
 
@@ -215,9 +215,10 @@ fun EntryEditScreen(
     var location by remember { mutableStateOf(existing?.entry?.location ?: "") }
     
     // Non-nullable in this screen's own local state: CalendarEntry.startMillis is nullable only to
-    // represent a dateless to-do checklist item, and this screen is never reached for those (see
-    // CalendarRoot's EditTarget.ExistingTodo routing) — an existing plain Event/Task always has one,
-    // so the fallback below is purely defensive, never expected to actually trigger.
+    // represent a dateless to-do checklist item, and this screen is never reached for those
+    // (CalendarRoot sends an entry with a listId to the to-do screen). What opens an existing entry
+    // here, the grid, the day summary, the widget and a reminder, is for dated entries, so the
+    // fallback below is what a new entry starts at.
     val initialStartMillis = remember {
         val now = java.time.ZonedDateTime.now(zoneId)
         val nextHour = now.truncatedTo(java.time.temporal.ChronoUnit.HOURS).plusHours(1).toInstant().toEpochMilli()
@@ -316,20 +317,20 @@ fun EntryEditScreen(
     }
 
     // Shared by the checkmark button, the back arrow, and the system back gesture/button — this
-    // screen has no separate "discard changes" path, so leaving it any way always tries to save
-    // first. A blank title (the one mandatory field) has nothing meaningful to save, so that case
-    // just closes without writing anything, matching the old Save button's `enabled = title.isNotBlank()`
-    // guard instead of silently creating an empty-titled entry.
+    // screen has no separate "discard changes" path, so each of them tries to save first. A blank
+    // title (the one mandatory field) has nothing meaningful to save, so that case just closes
+    // without writing anything instead of silently creating an empty-titled entry. The checkmark
+    // button is disabled in that case.
     fun attemptSaveAndClose() {
-        // A subscribed calendar's entry is view-only end-to-end — nothing typed/toggled here (other
-        // than the reminders section, which saves through its own separate path) is ever persisted.
+        // A subscribed calendar's entry is view-only end-to-end — nothing typed/toggled here is
+        // persisted, a choice in the reminders section included.
         if (isReadOnly) {
             onDone()
             return
         }
         if (title.isBlank() || isTimeRangeInvalid) {
-            // Nothing will ever link these now — a no-op when editing an existing entry, since
-            // pendingAttachments is only ever populated for a new, not-yet-saved one.
+            // With a blank title nothing will link these. A no-op when editing an existing entry,
+            // since pendingAttachments is only ever populated for a new, not-yet-saved one.
             discardPendingAttachments(pendingAttachments, context)
             if (title.isBlank()) onDone() // Close if title is blank, but don't close if only time is invalid
             return
@@ -380,7 +381,7 @@ fun EntryEditScreen(
                     Box {
                         if (title.isEmpty()) {
                             // Title is the only mandatory field (see attemptSaveAndClose's blank-title
-                            // guard below) — the trailing ellipsis invites typing, same convention as
+                            // guard above) — the trailing ellipsis invites typing, same convention as
                             // the to-do item editor's "New item…" placeholder.
                             Text(
                                 languageManager.getString(
@@ -454,8 +455,8 @@ fun EntryEditScreen(
             if (existing?.entry?.id != null) {
                 // A subscribed entry is view-only end-to-end — attachments write directly to the DB
                 // as soon as you add/remove one (unlike every other field here, which only takes
-                // effect through the now-hidden Save button), so this section is skipped entirely
-                // rather than merely visually disabled.
+                // effect once saveEntry runs), so this section is skipped entirely rather than
+                // merely visually disabled.
                 if (!isReadOnly) {
                     item {
                         EntryAttachmentsSection(existing.entry.id, stateManager)
@@ -483,8 +484,9 @@ fun EntryEditScreen(
                     )
                     // The suite's one location control (see VoxLocationField): retracted glyph,
                     // inline OSM search on expand, filled text opens as a maps link. The GPS lambda
-                    // resolves a FRESH fix through a store that remembers nothing — calendar keeps
-                    // no location cache by design, unlike expenses/commander.
+                    // takes the phone's last known fix, else asks for a new one, through a store
+                    // that remembers nothing — calendar keeps no location cache by design, unlike
+                    // expenses/commander.
                     VoxLocationField(
                         value = location,
                         onValueChange = { if (!isReadOnly) location = it },
@@ -853,7 +855,7 @@ fun EntryEditScreen(
                 startMillis = combineDate(millis, startMillis, zoneId)
                 showStartDatePicker = false
                 // The time has never been set on this brand-new entry: chain straight into the time
-                // picker rather than leaving whatever midnight-ish default combineDate produced.
+                // picker rather than leaving the default time of day, which combineDate keeps.
                 if (!allDay && existing == null && !isStartTimeSetManually) {
                     showStartTimePicker = true
                 }
@@ -1061,8 +1063,9 @@ private fun TimeOnlyPickerDialog(
 internal fun EntryAttachmentsSection(
     entryId: Long,
     stateManager: CalendarStateManager,
-    // To-do items take exactly ONE capture path — a single cropped photo (produceOCR is already
-    // false for every calendar attachment; this additionally drops the stitch/batch modes).
+    // For to-do items: of Vision's capture modes it leaves the single cropped photo and drops
+    // stitch/batch. The plain camera and the gallery stay (produceOCR is false for every calendar
+    // attachment either way).
     singleCaptureOnly: Boolean = false
 ) {
     val languageManager = LocalLanguageManager.current
@@ -1099,11 +1102,11 @@ internal fun EntryAttachmentsSection(
     val takeStandardPhoto = rememberCameraCaptureLauncher(CalendarAttachments.FILE_PROVIDER_AUTHORITY) { uri ->
         handlePickedUris(listOf(uri))
     }
-    // Zero attachments yet: single + stitch (a stitch group is one document, whole-group delete
-    // only — see AttachmentUiItem.groupSource). Already has attachments: single + batch, each new
-    // photo independent (Calendar never runs OCR/LLM on attachments at all — see LlmTasks.
-    // CALENDAR_ATTACHMENT_CAPTURE's doc comment, so "batch" here differs from Expenses' only in that
-    // there's no rescan-suggestion step, just independent staging).
+    // Zero attachments yet: single + stitch (a stitch group is one document, which the zoom view
+    // deletes as a whole only — see AttachmentUiItem.groupSource). Already has attachments: single +
+    // batch. Calendar takes no text from an attachment (see LlmTasks.CALENDAR_ATTACHMENT_CAPTURE's
+    // doc comment), so unlike in Expenses no rescan suggestion follows a batch: its photos are just
+    // staged, and OcrResultReceiver decides how they are grouped.
     val takePhotoSingle = rememberVisionCaptureLauncher(
         baseTask = "${LlmTasks.CALENDAR_ATTACHMENT_CAPTURE}:$entryId", hint = null, produceOCR = false,
         captureMode = VoxOcrRequest.CAPTURE_MODE_SINGLE
@@ -1189,9 +1192,9 @@ private fun PendingEntryAttachmentsSection(pendingAttachments: List<String>, onC
         items = items,
         canAdd = pendingAttachments.size < 10,
         onPickFromGallery = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-        // Draft (not-yet-saved) entry attachments still use the plain system camera, not Vision —
-        // out of scope for the single/stitch/batch speed dial (no OCR/record concept exists yet for
-        // a draft), so this is just the one existing "take photo" action, unchanged behavior.
+        // A draft (not-yet-saved) entry's one capture action is the plain system camera, not Vision:
+        // OcrResultReceiver files a Vision capture under the entry id in its task (see
+        // EntryAttachmentsSection), and a draft has no id yet.
         captureActions = listOf(SpeedDialAction(Icons.Filled.PhotoCamera, languageManager.getString("attachment_take_photo"), takePhoto)),
         galleryLabel = languageManager.getString("attachment_choose_gallery"),
         cancelLabel = languageManager.getString("cancel"),
