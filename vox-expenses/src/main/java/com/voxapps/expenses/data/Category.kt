@@ -16,9 +16,12 @@ data class Category(
     val createdAt: Long,
     /**
      * The category a record falls back to when nothing chose one — a scan read without a model, or
-     * any other creation that has no opinion. Exactly one category carries it at a time, enforced by
-     * [com.voxapps.expenses.data.ExpensesRepository] rather than by the schema, and that one cannot
-     * be deleted. Mirrors the calendar's main layer, down to the star and the suffix.
+     * any other creation that has no opinion. At most one category is meant to carry it, which
+     * [com.voxapps.expenses.data.ExpensesRepository] sees to rather than the schema, and
+     * [com.voxapps.expenses.data.ExpensesRepository.deleteCategory] leaves that one alone. A merge of
+     * categories does not check for it: where it merges that one away, none carries the mark until it is
+     * set again, and [com.voxapps.expenses.data.ExpensesRepository.defaultCategory] answers with the one
+     * at the lowest position. Mirrors the calendar's main layer, down to the star and the suffix.
      */
     val isDefault: Boolean = false,
     /**

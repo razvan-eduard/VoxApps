@@ -12,11 +12,13 @@ import com.voxapps.design.toEnumOr
  * (not `:core:datahygiene`) because Room entities aren't shared across app databases in this
  * codebase — each app owns its own table, same as [SpendingLimit].
  *
- * [appliesAutomatically]: whether this rule is used at insert time (silent auto-merge — see
- * [ExpensesRepository.addExpense]) in addition to manual "Check for duplicates now"/scheduled checks,
- * which always use every *enabled* rule regardless of this flag (those are staged for review, so a
- * broader/riskier rule is safe there even when it's too aggressive to trust unattended at save time).
- * On by default, matching every rule's behavior before this flag existed.
+ * [appliesAutomatically]: whether this rule is used at insert time (the silent auto-merge of
+ * [ExpensesRepository.addExpense] among other checks) in addition to manual "Find duplicate
+ * expenses"/scheduled checks, which use every *enabled* rule regardless of this flag, or no rule at
+ * all where the AI alone does the checking. What they find is staged for review while
+ * `ExpensesSettings.batchCleanupManualReview` is on, so a broader/riskier rule is safe there even
+ * when it's too aggressive to trust unattended at save time; with the setting off it is merged at
+ * once. The flag is on by default.
  *
  * [fuzzyMatchEnabled]: per-rule, not global — whether this rule's string fields (title/vendor/bank/
  * location/comments) compare exact (case-insensitive) or fuzzy (containment/similarity, via

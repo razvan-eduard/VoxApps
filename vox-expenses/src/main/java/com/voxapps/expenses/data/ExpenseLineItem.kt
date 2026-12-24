@@ -7,8 +7,8 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
- * One product-list row on an [Expense]. Subtotal ([quantity] * [unitPrice]) is computed in the
- * repository layer, never stored — [Expense.totalAmount] is the one persisted, user-facing total.
+ * One product-list row on an [Expense]. [subtotal] ([quantity] * [unitPrice]) is computed on each
+ * read, never stored — [Expense.totalAmount] is the one persisted, user-facing total.
  * `CASCADE` delete: removing an expense removes its line items with it.
  */
 @Entity(

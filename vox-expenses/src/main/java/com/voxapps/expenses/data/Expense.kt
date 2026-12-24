@@ -18,30 +18,27 @@ enum class TransactionDirection { OUTGOING, INCOMING }
  * receipts/) — kept here as a denormalized pointer for cheap reads (thumbnails, edit screen,
  * export/import, P2P sync), but the file's actual lifetime is owned by a corresponding
  * [com.voxapps.attachments.AttachmentEntity] row (recordType = [ExpensesAttachments.RECORD_TYPE],
- * source = [com.voxapps.attachments.AttachmentSource.SCANNED]) inserted alongside this field
- * everywhere it's set — deletion goes through that row's reference-counted cleanup
- * ([ExpensesRepository.deleteAttachmentsFor]), the same guarded path every other attachment uses,
- * rather than a bespoke column-based check.
- * [isStub] marks a record created because the LLM failed to parse a scanned receipt — the photo
- * (and its sibling raw-OCR-text file) were kept so the user can retry or edit manually, rather than
- * losing the scan. Not detected via [title]/[totalAmount] matching, since [title] is a localized
- * string captured at creation time and would silently stop matching after a language change.
- * [createdAt] is a device-local insertion timestamp, distinct from [dateTime] (the user-editable
- * transaction date) — used by Hub's import "replace, not merge" logic to tell which rows already
- * existed when a backup was taken (safe to replace) from ones created since (must survive). Rows
- * from before this field existed backfill to 0 via the Room migration, deliberately (see
- * ExpensesDatabase's MIGRATION_4_5 doc comment).
+ * source = [com.voxapps.attachments.AttachmentSource.SCANNED]) that [ExpensesRepository.addExpense]
+ * inserts alongside this field — deletion of the record goes through that row's reference-counted
+ * cleanup ([ExpensesRepository.deleteAttachmentsFor]), the same guarded path its other attachments
+ * take, rather than a bespoke column-based check. A sync writes the name alone: neither the file nor
+ * an attachment row comes with it.
+ * [isStub] marks a record that nothing finished reading, so the user can retry or edit it manually: a
+ * scan whose reply could not be used, kept with its photos (and their sibling raw-OCR-text files)
+ * rather than lost, or a spoken expense whose text waits in [comments]. Not detected via
+ * [title]/[totalAmount] matching, since [title] is a localized string captured at creation time and
+ * would silently stop matching after a language change.
+ * [createdAt] is the insertion timestamp of the device that made the record, distinct from [dateTime]
+ * (the user-editable transaction date) — used by the import's "replace, not merge" logic to tell which
+ * rows already existed when a backup was taken (safe to replace) from ones created since (must
+ * survive). A value of 0 is older than every backup, so such a row is always safe to replace.
  * [uid]/[updatedAt] back the peer-to-peer sync merge (see :core:datahygiene's merge helper) — [uid]
  * is a stable cross-device identity generated once at creation (unlike [id], a local Room sequence
  * that means nothing on another phone), and [updatedAt] is bumped on every field-level edit so two
- * devices can resolve a conflicting edit by last-write-wins. Rows from before these fields existed
- * backfill via ExpensesDatabase's MIGRATION_5_6 (a fresh generated [uid] per row, [updatedAt] copied
- * from [createdAt]).
+ * devices can resolve a conflicting edit by last-write-wins.
  * [source]/[manuallyEdited] feed [dataScore] (see ExpenseDataScore.kt) — which of two duplicate
  * candidates has the better data, for picking a merge winner instead of always trusting whichever
- * record arrived first. Rows from before these fields existed backfill to [ExpenseSource.MANUAL]/
- * `false` via ExpensesDatabase's MIGRATION_12_13 — a reasonable "unknown, treat as baseline" default,
- * no worse than the no-scoring behavior every row had before this feature existed.
+ * record arrived first.
  */
 @Entity(
     tableName = "expenses",
@@ -56,8 +53,9 @@ data class Expense(
     val totalAmount: Double,
     // Invoice-only extras (see ReceiptTotalRegexParser): the balance carried from before this
     // document and the invoice's OWN charges. Null on every non-invoice record; [totalAmount] is
-    // the grand total (largest labelled figure — what actually gets paid). The own-charges column
-    // keeps its original name from the field's first iteration; only the Kotlin name is semantic.
+    // the grand total (largest labelled figure — what actually gets paid). The own-charges column is
+    // named totalToPayAmount, though the grand total is what gets paid; only the Kotlin name says
+    // what it holds.
     val previousBalanceAmount: Double? = null,
     @ColumnInfo(name = "totalToPayAmount") val invoiceOwnAmount: Double? = null,
     /**
@@ -112,10 +110,11 @@ data class Expense(
     /**
      * Which paired device this record arrived from, or null for one made here.
      *
-     * Stamped exactly once, when a peer-to-peer sync merge INSERTS the row, and never rewritten —
-     * an update from the peer changes what the record says, not where it came from, and the stamp
-     * itself never travels on the sync wire. [originDeviceName] is the peer's self-declared display
-     * name at stamp time, denormalized so lists and filters need no registry lookup.
+     * Stamped when a peer-to-peer sync merge INSERTS the row, and no later merge rewrites it — an
+     * update from the peer changes what the record says, not where it came from, and the stamp itself
+     * never travels on the sync wire. A restore puts back the one that the backup holds.
+     * [originDeviceName] is the peer's self-declared display name at stamp time, denormalized so lists
+     * and filters need no registry lookup.
      */
     val originDeviceId: String? = null,
     val originDeviceName: String? = null,

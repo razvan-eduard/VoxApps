@@ -116,7 +116,7 @@ class ExpensesRepositoryDeleteReceiptFileTest {
         return jpg
     }
 
-    /** Mirrors what [ExpensesRepository.addExpense] now does whenever a receipt is set — these
+    /** Mirrors what [ExpensesRepository.addExpense] does whenever a receipt is set — these
      *  tests exercise [ExpensesRepository]'s delete-side cleanup in isolation, so the attachment
      *  row is seeded directly rather than routing every test through a full addExpense call. */
     private suspend fun trackReceipt(expenseId: Long, fileName: String) {

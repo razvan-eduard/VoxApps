@@ -95,7 +95,7 @@ class ExpensesSettingsRepositoryImpl(appContext: Context) : ExpensesSettingsRepo
         val AUTO_RESCAN_ON_FIRST_ATTACHMENT = booleanPreferencesKey("auto_rescan_on_first_attachment")
         val AUTO_OPEN_SCANNED_EXPENSE = booleanPreferencesKey("auto_open_scanned_expense")
         val LOCATION_PREFILL_ENABLED = booleanPreferencesKey("location_prefill_enabled")
-        // Home Town / cache TTL / always-use (stored as strings since DataStore has no doublePreferencesKey)
+        // Home Town (latitude and longitude stored as strings) / cache TTL / always-use
         val LOCATION_HOME_TOWN_LAT = stringPreferencesKey("location_home_town_lat")
         val LOCATION_HOME_TOWN_LON = stringPreferencesKey("location_home_town_lon")
         val LOCATION_CACHE_TTL = stringPreferencesKey("location_cache_ttl")
@@ -198,9 +198,9 @@ class ExpensesSettingsRepositoryImpl(appContext: Context) : ExpensesSettingsRepo
             autoAcceptNotificationExpenses = prefs[Keys.AUTO_ACCEPT_NOTIFICATION_EXPENSES] ?: false,
             notificationBalanceReconcileMode = prefs[Keys.NOTIFICATION_BALANCE_RECONCILE_MODE] ?: ExpensesSettings.BALANCE_RECONCILE_OFF,
             debugLoggingEnabled = prefs[Keys.DEBUG_LOGGING_ENABLED] ?: false,
-            // The old two-state setting is read once, where the new one has never been written:
-            // somebody who had the breakdown showing keeps it showing, and somebody who had it off
-            // keeps it off. Only a fresh install lands on the setting that decides per document.
+            // Where VAT_DISPLAY holds no known choice, the two-state key answers: true reads as the
+            // breakdown always shown, false as never. Without that key either, the setting decides
+            // per document.
             vatDisplay = prefs[Keys.VAT_DISPLAY]?.takeIf { it in ExpensesSettings.VAT_CHOICES }
                 ?: when (prefs[Keys.VAT_DISPLAY_ENABLED]) {
                     true -> ExpensesSettings.VAT_ON
@@ -312,8 +312,8 @@ class ExpensesSettingsRepositoryImpl(appContext: Context) : ExpensesSettingsRepo
     }
 
     override suspend fun setScanModelUse(mode: String) {
-        // Either a rung's name or one of the four values that predate the scale — both read back
-        // through ExpensesSettings.scanLevelOf, so a stored setting survives the change.
+        // Either a rung's name or one of SCAN_MODEL_CHOICES — both read back through
+        // ExpensesSettings.scanLevelOf. Anything else is ignored rather than stored.
         val known = mode in ExpensesSettings.SCAN_MODEL_CHOICES ||
             com.voxapps.recordflow.LlmLevel.entries.any { it.name == mode }
         if (!known) return

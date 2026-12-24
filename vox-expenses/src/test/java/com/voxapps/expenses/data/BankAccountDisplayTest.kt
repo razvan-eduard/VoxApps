@@ -23,8 +23,8 @@ class BankAccountDisplayTest {
         assertEquals("RO49AAAA1B31007593840000", ing.subtitle())
     }
 
-    /** The case the whole change exists for: a bank named by a message that carried no number is an
-     *  account, and it has a first line like any other. */
+    /** A bank named by a message that carried no number is an account, and it has a first line like
+     *  any other. */
     @Test
     fun `an account with no number still has a name and a currency`() {
         val ing = account(bankName = "ING")

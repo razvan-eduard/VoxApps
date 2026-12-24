@@ -7,11 +7,12 @@ import com.voxapps.textmatch.FuzzyNameMatcher
 
 /**
  * The candidate fields for [com.voxapps.datahygiene.RemapEngine] rules on a newly captured expense
- * — mirrors [ExpenseRuleFields]' registry shape for the duplicate engine. Every non-numeric field
- * participates on both sides; the deliberate absences are the transaction's facts
+ * — mirrors [ExpenseRuleFields]' registry shape for the duplicate engine. Every descriptive field
+ * participates on both sides. No rule sets the transaction's facts
  * (`totalAmount`/`currencyCode`/`dateTime` — a rule silently rewriting facts is a falsification,
- * not a re-map of descriptive identity) and `direction`, owned by the template memory
- * (see [com.voxapps.expenses.domain.llm.TemplateDirectionMemory]) — two writers for one field
+ * not a re-map of descriptive identity), and only the amount among them can trigger one. `direction`
+ * is on neither side: the template memory owns it
+ * (see [com.voxapps.expenses.domain.llm.TemplateDirectionMemory]), and two writers for one field
  * would make the record depend on evaluation order.
  *
  * The engine runs before category resolution, so rules operate on [Draft] — the parsed values as

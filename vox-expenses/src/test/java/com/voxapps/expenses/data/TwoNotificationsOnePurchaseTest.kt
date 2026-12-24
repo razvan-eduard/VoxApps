@@ -44,9 +44,8 @@ class TwoNotificationsOnePurchaseTest {
     }
 
     /**
-     * The state before the scheme was listed as an issuer, and the point of the whole exercise:
-     * neither message resolved a merchant, so there was nothing for the merge to rescue. The record
-     * being short a vendor was decided when each message was read, not when they were folded
+     * Neither message resolved a merchant, so there is nothing for the merge to rescue. Whether the
+     * record is short a vendor is decided when each message is read, not when they are folded
      * together.
      */
     @Test

@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 /**
  * The remaining global knobs [ExpensesRepository.buildDuplicateChecker] needs to build a duplicate
  * checker for [Expense] — everything else, including per-rule fuzzy matching, lives in the
- * user-editable [DuplicateRuleEntity] table now (see its own doc comment). [timeWindowMillis] applies
+ * user-editable [DuplicateRuleEntity] table (see its own doc comment). [timeWindowMillis] applies
  * uniformly wherever a rule references [ExpenseRuleFields.ID_DATE_TIME] — one shared setting, not
  * per-rule, per [ExpenseRuleFields]'s own doc comment.
  */

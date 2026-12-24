@@ -41,52 +41,51 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 import com.voxapps.design.color.VoxColorPalette
 
-/** [ExpensesRepository.addExpense]'s return value when the insert was skipped because
- *  [ExpenseDuplicateChecker] found an exact match already in the database — distinct from the
+/** [ExpensesRepository.addExpense]'s return value when the insert was skipped because an automatic
+ *  duplicate rule matched a stored row and the candidate had nothing to add to it — distinct from the
  *  generic `-1L` "insert threw" failure sentinel so callers can show a precise "Duplicate entry"
  *  message instead of a generic save-failed one. */
 const val DUPLICATE_ENTRY_RESULT = -2L
 
 /** [ExpensesRepository.addExpense]'s return value when no insert happened because
- *  [ExpenseNearDuplicateDetector] merged the candidate's extra data into an already-committed row
- *  instead — distinct from [DUPLICATE_ENTRY_RESULT] (a rejected, unchanged duplicate) since data here
- *  WAS preserved, just not as a new row. */
+ *  [enrichWithNearDuplicate] merged the candidate's extra data into an already-committed row
+ *  instead — distinct from [DUPLICATE_ENTRY_RESULT] (a rejected duplicate that leaves the row
+ *  unchanged) since the row did take data from the candidate here. */
 const val NEAR_DUPLICATE_MERGED_RESULT = -3L
 
 /**
- * The row was already there — [Expense.uid] is unique, and something tried to write the same record
- * twice.
+ * The database refused the write over one of its constraints. The one to expect is the unique
+ * [Expense.uid]: something tried to write a record that is already stored.
  *
- * Its own answer rather than a failure, because it is not one: the second write was refused exactly
- * as intended and the record the user wanted is present. Reporting it as "couldn't save" told people
- * their payment had been lost while it sat in the list in front of them. A capture can be answered
- * twice — the request queue re-sends a stored row rather than multiplying it, so one notification can
- * come back with two replies — and the duplicate insert is how that is caught.
+ * Its own answer rather than a failure, because for such a record it is not one: the record is
+ * present, and "couldn't save" would tell the user that it is lost. A capture that is answered twice
+ * does not end here. An insert mints a new uid unless a restore passes one, so nothing about the
+ * second answer clashes: the reply receiver has to drop it, and does so for a notification alone.
  */
 const val ALREADY_PRESENT_RESULT = -4L
 
 /**
  * The outcomes that are not failures.
  *
- * Each means the record is already in the list — refused as a duplicate, folded into the one it
- * duplicated, or answered a second time for a capture already filed. Naming the set once is what
- * keeps a caller from testing for the two it happens to remember: the last sentinel added was
- * missed by exactly such a test, and a refused duplicate was reported to the user as a payment that
- * failed to save.
+ * Each is taken for a record that is already in the list — refused as a duplicate, folded into the
+ * one it duplicated, or turned away by a constraint of the database. Naming the set once is what
+ * keeps a caller from testing for the ones it happens to remember: an outcome left out of such a
+ * test is reported to the user as a payment that failed to save, while it sits in the list.
  */
 val RECOGNIZED_NOT_INSERTED = setOf(
     DUPLICATE_ENTRY_RESULT, NEAR_DUPLICATE_MERGED_RESULT, ALREADY_PRESENT_RESULT
 )
-
-/**
- * Single write point over the Room DAOs.
- */
 
 private const val TAG_ACCOUNTS = "BankAccounts"
 
 /** An id no row ever carries (autoincrement starts at 1) — keeps a SQL IN () clause non-empty. */
 private const val NO_ACCOUNT_SENTINEL = -1L
 
+/**
+ * Single write point over the Room DAOs of the expenses, their line items, categories, spending
+ * limits, re-map rules, accounts, budgets and recipients. Attachments are written elsewhere too, and
+ * the duplicate rules are only read here.
+ */
 class ExpensesRepository(
     private val expenseDao: ExpenseDao,
     private val categoryDao: CategoryDao,
@@ -127,9 +126,12 @@ class ExpensesRepository(
     /**
      * The account [text] names, creating it where that is allowed — the one route both inputs take.
      *
-     * Returns null whenever the text names no account, names more than one, or names an unfamiliar
-     * one this source may not add. Null is the ordinary answer, not a failure: most captures never
-     * carry an account's format at all.
+     * Where the text does not give one number, or gives one that several stored accounts share, the
+     * account that [bankName] alone names is taken instead, and made where that is allowed. A bank at
+     * which several accounts in use are stored names none of them, and is treated like one at which
+     * none is stored. Returns null where the account would have to be added and this source may not
+     * add one, and where there is no [bankName] to fall back on. Null is an ordinary answer, not a
+     * failure: a capture need not carry a number or a bank.
      *
      * A known account seen more fully than before is widened rather than duplicated, so a card first
      * met as two digits in a notification becomes the full number once a receipt shows it, and the
@@ -145,9 +147,11 @@ class ExpensesRepository(
         val dao = bankAccountDao ?: return null
         val existing = dao.getAll()
         return when (val outcome = BankAccounts.resolve(text, existing)) {
-            // No number in the text, but a bank named: that is an account of theirs at that bank,
-            // identified as far as the message allows. It becomes a row so the next message naming
-            // the same bank lands on the same account rather than on nothing.
+            // No account settled by a number, but a bank named: that is an account of theirs at that
+            // bank, identified as far as the message allows. It becomes a row so the next message
+            // naming the same bank lands on the same account rather than on nothing. That holds for
+            // the first account of a bank alone: where several are in use, the name settles none of
+            // them, and each such message adds a further row.
             is BankAccounts.Outcome.None -> {
                 val named = bankName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
                 BankAccounts.accountNamed(named, existing)?.let { return it.id }
@@ -475,16 +479,17 @@ class ExpensesRepository(
     lateinit var suggestions: com.voxapps.suggestions.SuggestionStore
 
     /**
-     * Folds another announcement of an already-filed payment into the record it belongs to.
+     * Folds another announcement of an already-filed payment into the record it belongs to. Only a
+     * record that carries [ExpenseSource.NOTIFICATION] is looked at — see [SecondNotice].
      *
      * Returns the id it folded into, or null when this is a payment of its own. Nothing is inserted
-     * on the folding path — that is the point: a second announcement must never build a row and be
-     * turned away, because being turned away is reported as a failure and because whichever message
-     * happened to arrive first would otherwise decide what the record says.
+     * on the folding path — that is the point: the duplicate rules that an install starts with ask
+     * for a matching title or vendor, so they can miss two announcements of which one alone names
+     * the merchant, and the second would stand as a payment of its own.
      *
-     * The merge itself is the one already used for near-duplicates, so the better-populated side
-     * wins field by field regardless of order — the announcement naming the merchant supplies it
-     * whether it came first or second.
+     * The merge itself is the one already used for near-duplicates, so each announcement fills what
+     * the other leaves blank — the one naming the merchant supplies it whether it came first or
+     * second.
      */
     suspend fun foldSecondNotice(candidate: Expense): Long? {
         val nearby = expenseDao.getForDateRange(
@@ -506,8 +511,8 @@ class ExpensesRepository(
      *  fresh on every call rather than cached, since rules can change between checks and this
      *  repository already establishes the pattern of reading its own DAOs directly (never settings).
      *  [automaticOnly] narrows to rules with [DuplicateRuleEntity.appliesAutomatically] set — used for
-     *  the insert-time silent check; manual/scheduled checks pass false to use every *enabled* rule
-     *  regardless, since those are always staged for review (see [DuplicateRuleEntity]'s doc comment).
+     *  the checks around an insert; manual/scheduled checks pass false to use every *enabled* rule
+     *  regardless (see [DuplicateRuleEntity]'s doc comment).
      *  Each rule fuzzy-matches its own string fields independently ([DuplicateRuleEntity.fuzzyMatchEnabled]
      *  is per-rule, not global) — evaluated one rule at a time against the field set matching its own
      *  fuzzy setting, then combined via [NearDuplicateConfig.globalCombinator], rather than the single
@@ -517,9 +522,9 @@ class ExpensesRepository(
         val accountsNow = bankAccountDao?.getAll().orEmpty()
         val exactFields = ExpenseRuleFields(false, config.timeWindowMillis, accountsNow).all
         val fuzzyFields = ExpenseRuleFields(true, config.timeWindowMillis, accountsNow).all
-        // Hoisted out of the lambda below: it runs once per expense *pair* in the O(n²) scans, so
-        // building a checker per rule in there allocated O(n² · rules) of them for objects that are
-        // identical every time.
+        // Hoisted out of the lambda below: it runs once per expense *pair* in the O(n²) scans, and
+        // building a checker per rule in there would allocate O(n² · rules) of them for objects that
+        // are identical every time.
         val ruleCheckers = rules.map { rule ->
             val fields = if (rule.fuzzyMatchEnabled) fuzzyFields else exactFields
             RuleBasedDuplicateChecker(fields, listOf(rule.toDuplicateRule()), RuleCombinator.OR)
@@ -527,8 +532,8 @@ class ExpensesRepository(
         return DuplicateChecker { candidate, existing ->
             // Unconditional, not opt-in per rule: an incoming top-up/refund and an outgoing payment of
             // the same amount are two different real transactions, never a duplicate, regardless of
-            // which fields a user-configured rule happens to check. Confirmed on-device: a rule that
-            // didn't explicitly include "direction" let a 1000 RON top-up and a 1000 RON payment merge.
+            // which fields a user-configured rule happens to check. Without this, a rule that leaves
+            // the direction out would merge the two.
             if (candidate.direction != existing.direction) return@DuplicateChecker false
             if (ruleCheckers.isEmpty()) return@DuplicateChecker false
             val results = ruleCheckers.map { it.isDuplicateOf(candidate, existing) }
@@ -554,25 +559,28 @@ class ExpensesRepository(
 
     /**
      * The edit-pattern learner: called for every genuine manual edit-save (see ExpenseEditScreen's
-     * save path), it records one sighting per changed non-numeric field — "in this record, [field]
-     * was renamed from X to Y" — with every OTHER changed field of the same save carried as a
-     * companion. One record contributes at most one sighting per pattern, however often it is
-     * re-saved (REPLACE on the (pattern, record) key). When [threshold] distinct records exhibit
-     * the exact same (field, X→Y) pair, a DISABLED rule is drafted: trigger = the field with X,
-     * set = the field with Y, plus every companion that was edited to the same value in ALL
-     * sightings (an inconsistent companion is a guess and stays out). The proposal never acts
-     * until the user enables it in the rules list. Unconditional/pure: the caller
-     * (ExpensesStateManager) gates on ExpensesSettings.remapProposalsEnabled.
+     * save path), it records one sighting per save — "a record that arrived with this vendor was
+     * corrected like this" — holding every descriptive field that the save changed to a non-blank
+     * value. The vendor is the one the record had before the save, and a record that had none is not
+     * recorded. One record contributes at most one sighting per vendor, however often it is re-saved
+     * (REPLACE on the (pattern, record) key).
+     *
+     * When [threshold] distinct records share a vendor, a DISABLED rule is drafted: trigger = that
+     * vendor, set = every change that ALL sightings made alike (an inconsistent one is a guess and
+     * stays out). None is drafted where no change is alike, or where [RemapRuleDao.getByMatch] finds
+     * a rule with that trigger. It compares the stored string, so a rule that holds the same trigger
+     * in a flat shape (see [RemapConditionsJson]) is not found, and a second one is drafted beside
+     * it. The sightings of that vendor are cleared in each case. The proposal never acts until the
+     * user enables it in the rules list. Unconditional/pure: the caller (ExpensesStateManager) gates
+     * on ExpensesSettings.remapProposalsEnabled.
      */
     suspend fun recordRemapPatternSightings(old: ExpenseWithDetails, new: Expense, threshold: Int) {
         val cats = categoryDao.getAll()
         fun catName(id: Long?): String? = id?.let { cid -> cats.firstOrNull { it.id == cid }?.name }
 
-        // A PATTERN needs a real value on both sides — filling an empty field or clearing one is
-        // not a rename and identifies nothing. A COMPANION only needs a changed, non-blank result:
-        // setting the category on a previously uncategorized record during the same session is
-        // exactly the habit a proposal should carry, so `before` stays nullable here and the
-        // pattern loop below skips null-before edits without discarding them as companions.
+        // An edit needs a changed, non-blank result: clearing a field says nothing that a rule could
+        // write. What was there first may be blank — setting the category on a record that has none
+        // is exactly the habit a proposal should carry — so `before` is nullable here.
         data class Edit(val before: String?, val after: String, val setFieldId: String, val setValue: String)
         val edits = mutableMapOf<String, Edit>()
         fun note(fieldId: String, before: String?, after: String?) {
@@ -584,7 +592,7 @@ class ExpensesRepository(
         note(ExpenseRemapFields.ID_TITLE, old.expense.title, new.title)
         note(ExpenseRemapFields.ID_VENDOR, old.expense.vendor, new.vendor)
         // The bank of a record is the name of the account it points at, so changing the account is
-        // what "the bank changed" means now.
+        // what "the bank changed" means.
         val accountsForNames = bankAccountDao?.getAll().orEmpty()
         note(
             ExpenseRemapFields.ID_BANK,
@@ -621,10 +629,12 @@ class ExpensesRepository(
         val setsFromEdits = edits
         if (setsFromEdits.isEmpty()) return
 
-        // What the record carried in the fields nobody touched. These are not conditions and not
-        // results — they are the other true things about the capture, and the only honest use for
-        // them is to offer them. A corrected field is excluded: its value is what the correction
-        // produced, so triggering on it would ask a later capture to already be fixed.
+        // What the record carried in the fields that no edit above names. These are not conditions
+        // and not results — they are the other true things about the capture, and the only honest use
+        // for them is to offer them. A corrected field is excluded: its value is what the correction
+        // produced, so triggering on it would ask a later capture to already be fixed. A changed
+        // amount and a cleared field are not noted above, so each is offered with what stood there
+        // before the save.
         val observed = ExpenseRemapFields.matchFields
             .filter { it.id != ExpenseRemapFields.ID_VENDOR && it.id !in edits }
             .mapNotNull { field ->
@@ -679,8 +689,8 @@ class ExpensesRepository(
                         origin = RemapRuleEntity.ORIGIN_PROPOSED,
                         enabled = false,
                         // The front of the list, not the back: the newest drafted rule is the one the person
-                        // is most likely looking for, and the list's order is also the engine's, so a
-                        // manual reorder still outranks this — it rewrites sortOrder outright.
+                        // is most likely looking for. The engine reads this order only between rules of
+                        // equal demand, and a manual reorder rewrites sortOrder outright.
                         sortOrder = (remapRuleDao.getAll().minOfOrNull { it.sortOrder } ?: 0) - 1,
                         updatedAt = now,
                         suggestJson = RemapRuleJson.encode(shared)
@@ -794,10 +804,10 @@ class ExpensesRepository(
         if (ids.isEmpty()) emptyList() else expenseDao.getUidsByIds(ids.toList())
 
     /** Insert-side of a sync merge: preserves [expense]'s uid/updatedAt verbatim — unlike [addExpense],
-     *  which always mints a fresh uid and stamps updatedAt to "now" (correct for a locally *created*
-     *  row, wrong for one being replicated from a peer that already has real sync identity). [items]
-     *  travel with the expense rather than getting their own sync identity — see
-     *  [ExpensesSyncHandler]'s doc comment for why that's the correct model, not a shortcut. */
+     *  which mints a fresh uid and stamps updatedAt to "now" unless a restore passes its own (correct
+     *  for a locally *created* row, wrong for one being replicated from a peer that already has real
+     *  sync identity). [items] travel with the expense rather than getting their own sync identity —
+     *  see [ExpensesSyncHandler]'s doc comment for why that's the correct model, not a shortcut. */
     suspend fun insertSyncedExpense(expense: Expense, items: List<ExpenseLineItem> = emptyList()): Long {
         val id = expenseDao.insert(expense.copy(id = 0))
         if (id > 0 && items.isNotEmpty()) {
@@ -999,8 +1009,9 @@ class ExpensesRepository(
             }
             id
         } catch (e: android.database.sqlite.SQLiteConstraintException) {
-            // A uid clash means this exact record is already stored; anything else that violates a
-            // constraint is a real failure and falls through to the generic arm below.
+            // The violation to expect is a uid clash, which means this exact record is already stored.
+            // Any other one in this block ends here too, that of a line item or an attachment
+            // included; the arm below gets what is no constraint violation.
             Logger.d("ExpensesRepository", "Insert refused — this record is already present")
             ALREADY_PRESENT_RESULT
         } catch (e: Exception) {
@@ -1133,19 +1144,14 @@ class ExpensesRepository(
         all.forEach { deleteAttachmentsFor(it.id) }
     }
 
-    /** Best-effort cleanup of every attachment on a deleted expense — both manually-added ones
-     *  (filesDir/attachments/) and the original receipt scan (filesDir/receipts/, distinguished by
-     *  [AttachmentSource.SCANNED]), now that both are rows in the same table. Checks
-     *  [AttachmentDao.countByFileName] before touching a file — an import's insert-then-delete-old
-     *  reconciliation can re-insert a row under a new id while reusing an old row's fileName, and
-     *  [applyExpenseDeduplication] reassigns a merge-adopted receipt's row onto the keeper — so this
-     *  never deletes a file another row still needs. A file-delete failure never blocks/rolls back
-     *  the DB delete — an orphan file is a far cheaper failure mode than a stuck delete. */
     /**
      * The photographs one rescan was made from, gone.
      *
-     * Called when the last suggestion carrying that scan's tag is dismissed — the scan has nothing
-     * left to offer, and left attached it is indistinguishable from one somebody took on purpose.
+     * For [ExpenseSuggestionTarget.discardSource], when the last suggestion carrying that scan's tag
+     * is dismissed — the scan has nothing left to offer, and left attached it is indistinguishable
+     * from one somebody took on purpose. Saving the record clears its suggestions and keeps the
+     * photographs. The edit screen deletes a group through ExpensesStateManager instead, which looks
+     * for no other row that names the file.
      * A file another row still references is kept, and a failed file delete never blocks the row
      * delete: an orphan file is the cheaper failure.
      */
@@ -1163,6 +1169,14 @@ class ExpensesRepository(
         }
     }
 
+    /** Best-effort cleanup of every attachment on a deleted expense — both manually-added ones
+     *  (filesDir/attachments/) and the original receipt scan (filesDir/receipts/, distinguished by
+     *  [AttachmentSource.SCANNED]), since both are rows in the same table. Checks
+     *  [AttachmentDao.countByFileName] before touching a file — an import's insert-then-delete-old
+     *  reconciliation can re-insert a row under a new id while reusing an old row's fileName, and
+     *  [applyExpenseDeduplication] reassigns a merge-adopted receipt's row onto the keeper — so this
+     *  never deletes a file another row still needs. A file-delete failure never blocks/rolls back
+     *  the DB delete — an orphan file is a far cheaper failure mode than a stuck delete. */
     private suspend fun deleteAttachmentsFor(expenseId: Long) {
         val rows = attachmentDao.deleteAllFor(ExpensesAttachments.RECORD_TYPE, expenseId)
         for (row in rows) {
@@ -1180,8 +1194,8 @@ class ExpensesRepository(
     /** Deletes a scanned receipt's file(s) with no reference-count guard — safe only for a
      *  near-duplicate candidate merged away in [addExpense] without ever becoming its own persisted
      *  row (see that branch's own comment): nothing else can reference a filename that was never
-     *  attached to any row in the first place. Every other deletion path goes through
-     *  [deleteAttachmentsFor]'s guarded, table-backed cleanup instead. */
+     *  attached to any row in the first place. [deleteAttachmentsFor] and [deleteAttachmentGroup]
+     *  look in the table first. */
     private fun deleteReceiptFileRaw(name: String) {
         try {
             AttachmentFileStore.delete(appContext, ExpensesAttachments.RECEIPTS_DIR, name)
@@ -1223,8 +1237,9 @@ class ExpensesRepository(
          *  is what makes the record a transaction. */
         recipientId: Long? = null
     ): Long {
-        // Learned spelling corrections run before anything reads the text fields, so a learned
-        // merchant mapping keyed on the clean vendor spelling still fires on a garbled arrival.
+        // Learned spelling corrections run before the re-map rules read the text fields, so where a
+        // correction is written, a rule keyed on the clean vendor spelling still fires on a garbled
+        // arrival.
         // Exact-tier corrections rewrite silently only in AUTO mode; in SUGGEST mode, and for
         // fuzzy-tier resemblance hits in EITHER mode, the corrected text is offered as a tappable
         // suggestion on the created record instead (see FieldCorrections' two-tier doc).
@@ -1298,8 +1313,9 @@ class ExpensesRepository(
             if (id > 0) resolved = FuzzyNameMatcher.Resolved(id, spoken)
         }
 
-        // A rule that set the bank named an account, not a string on the record: it takes effect
-        // only where exactly one account carries that name, the same rule a message follows.
+        // A bank is the name of an account, not a string on the record. One that differs here from
+        // the bank of the account passed in, as after a rule set it, takes effect only where exactly
+        // one account carries that name, the same rule a message follows.
         val ruledAccountId = effBank
             ?.takeIf { it != BankAccountTree.bankNameFor(bankAccountId, bankAccountDao?.getAll().orEmpty()) }
             ?.let { BankAccounts.accountNamed(it, bankAccountDao?.getAll().orEmpty())?.id }
@@ -1473,8 +1489,9 @@ class ExpensesRepository(
 
     /** Before deleting the non-kept rows, backfills the kept row's blank fields from theirs (see
      *  [enrichWithNearDuplicate]), preferring whichever member actually has the better data per
-     *  [Expense.dataScore] rather than always keeping the kept row's own values untouched — approving
-     *  a review group used to just discard every field the discarded rows had. */
+     *  [Expense.dataScore] rather than always keeping the kept row's own values untouched. The merge
+     *  covers the title, vendor, account, location, comments, category and receipt; anything else
+     *  that only a deleted row had goes with it, its line items among them. */
     suspend fun applyExpenseDeduplication(groups: List<DuplicateGroup>) {
         for (g in groups) {
             val keeper = expenseDao.getWithDetailsById(g.keepId)?.expense ?: continue
@@ -1482,11 +1499,10 @@ class ExpensesRepository(
             val merged = others.fold(keeper) { acc, other -> enrichWithNearDuplicate(acc, other) }
             if (merged != keeper) {
                 expenseDao.update(merged)
-                // A blank receiptImageName can only ever be filled in by enrichWithNearDuplicate,
-                // never overwritten (see its own doc comment) — so if it changed at all, exactly one
-                // losing row donated it. Move that row's attachment record onto the keeper too,
-                // otherwise the cleanup below (deleteAttachmentsFor per loser) would delete the file
-                // this row now solely depends on.
+                // The merge takes the receiptImageName of the side with the better data first, so
+                // where it differs from the keeper's own, a losing row donated it. Move that row's
+                // attachment record onto the keeper too, otherwise the cleanup below
+                // (deleteAttachmentsFor per loser) would delete the file that the keeper names.
                 if (merged.receiptImageName != null && merged.receiptImageName != keeper.receiptImageName) {
                     val donorId = others.firstOrNull { it.receiptImageName == merged.receiptImageName }?.id
                     if (donorId != null) {
@@ -1506,12 +1522,11 @@ class ExpensesRepository(
         idsToDelete.forEach { deleteAttachmentsFor(it) }
     }
 
-    /** Retroactive scan for [ExpensesSettings.MODE_LOCAL]'s manual "Check for duplicates
-     *  now" path — [buildDuplicateChecker] otherwise only ever compares one new candidate
-     *  against a narrow DB window at single-insert time, with no way to catch rows already sitting
-     *  in the table. Greedy grouping: the earliest-created row in a cluster is always [keepId] (same
-     *  "first-arrived record stays authoritative" precedent as [enrichWithNearDuplicate]), and once
-     *  a row is consumed into a group it's never re-grouped into another. */
+    /** Retroactive scan for [ExpensesSettings.MODE_LOCAL]'s manual "Find duplicate expenses" button
+     *  and its schedule — around an insert the rules alone only ever compare one new candidate with a
+     *  narrow DB window, with no way to catch rows already sitting in the table. Greedy grouping: the
+     *  earliest-created row in a cluster is always [DuplicateGroup.keepId], whichever of them has the
+     *  better data, and once a row is consumed into a group it's never re-grouped into another. */
     suspend fun findLocalDuplicateGroups(nearDuplicateConfig: NearDuplicateConfig): List<DuplicateGroup> {
         val detector = buildDuplicateChecker(nearDuplicateConfig)
         val all = expensesSnapshot().sortedBy { it.createdAt }
@@ -1571,8 +1586,9 @@ class ExpensesRepository(
     }
 
     /** [ExpensesSettings.MODE_LOCAL_AND_AI]'s recall pass — same rule engine [buildDuplicateChecker]
-     *  gives [ExpensesSettings.MODE_LOCAL] (any enabled rule matching a pair puts them in the same
-     *  cluster, respecting the user's own field selection and time window), rather than
+     *  gives [ExpensesSettings.MODE_LOCAL] (a cluster is one row and those that the rules match with
+     *  it, respecting the user's own field selection and time window; over the whole list a row joins
+     *  one cluster alone, so two rows that match can end up apart), rather than
      *  [duplicateCandidateClusters]'s fixed amount/currency/direction grouping. The AI still makes the
      *  final keep/duplicate call from each cluster; this only decides which expenses are worth showing
      *  it. [automaticOnly] mirrors [findLocalDuplicateGroupForRow]'s filter — true for the insert-time

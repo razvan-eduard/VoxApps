@@ -44,8 +44,8 @@ data class ExternalService(
     @SerializedName("docsUrl") val legacyDocsUrl: String? = null
 ) : ServiceEntry {
 
-    // --- The shared service vocabulary. Every one of these was already here under a local name;
-    // declaring the interface is what lets a shared picklist ask instead of the screen deriving.
+    // --- The shared service vocabulary: what this entry declares, under the names of the interface.
+    // Declaring the interface is what lets a shared picklist ask instead of the screen deriving.
     override val labelKey: String? get() = null
     override val fallbackLabel: String get() = name.ifBlank { id }
     /** A rate provider is always something answered over the network. */
@@ -117,10 +117,10 @@ object ExternalServiceConfig {
     fun byId(id: String): ExternalService? = all().firstOrNull { it.id == id }
 
     /**
-     * The rate provider, loading the bundled copy first if the app never initialised the registry.
+     * The rate provider, loading the registry first if the app never initialised it — [context] is
+     * what it is loaded with.
      *
-     * The [context] fallback keeps every existing caller working unchanged — this used to read the
-     * asset on each call, so callers hand one over anyway.
+     * Nothing in this app calls it: the rates come from [chosenCurrencyService].
      */
     fun exchangeRateService(context: Context): ExternalService? {
         if (!schema.isLoaded) init(context)

@@ -21,12 +21,12 @@ private const val TAG = "ExchangeRateRepository"
 private val STALE_AFTER_MILLIS = TimeUnit.HOURS.toMillis(24)
 
 /**
- * Converts an expense's [com.voxapps.expenses.data.Expense.totalAmount] from its own currency to the
- * user's home currency, for reporting-time aggregation only — never per-expense. Rates are cached in
- * DataStore with a fetch timestamp and only re-fetched when stale (>24h) *and* a report actually needs
- * a cross-currency conversion, keeping request volume low (well within the free tier). Uses OkHttp,
- * the client already established elsewhere in this monorepo (e.g. vox-commander's
- * DynamicSearchProvider) rather than introducing a second HTTP stack.
+ * Converts an amount, such as an expense's [com.voxapps.expenses.data.Expense.totalAmount], from its
+ * own currency to the user's home currency, for the totals the app shows or checks — the record keeps
+ * its own currency. Rates are cached in DataStore with a fetch timestamp. A conversion fetches them
+ * only when it crosses currencies *and* the cache is stale (>24h) or holds another base, which keeps
+ * the request volume low; the currency settings can force a fetch. Uses OkHttp, as vox-commander's
+ * DynamicSearchProvider does, rather than a second HTTP stack.
  */
 class ExchangeRateRepository(private val context: Context) {
 
@@ -88,8 +88,8 @@ class ExchangeRateRepository(private val context: Context) {
 
         // The call and the answer are both described by the declaration: one provider takes its key
         // in the path and answers under "conversion_rates", another takes it as a query parameter
-        // and answers under "rates". Spelling either into the code is what stopped a user pointing
-        // this at a provider of their own.
+        // and answers under "rates". Spelling either into the code would tie the app to one
+        // provider.
         val url = service.ratesUrl(apiKey, homeCurrency)
             ?: return@withContext RatesResult.Error("${service.id} declares no rates_url")
 

@@ -6,9 +6,10 @@ import com.voxapps.recordflow.FieldOrigin
  * How [Expense.originsJson] is written and read: `field:origin`, comma separated.
  *
  * Flat text rather than a table, because it is read whole or not at all — a record's provenance is
- * shown beside that record's fields and nothing ever queries across records by it. Unknown field
- * names and unknown origins are dropped on read, so a value written by a later version, or by a
- * version that knew a field this one does not, degrades to "nothing claimed" instead of to a crash.
+ * shown beside that record's fields and nothing ever queries across records by it. An entry with an
+ * unknown origin is dropped on read, and an unknown field name is kept as written, so a value written
+ * by a version that knows more than this one leaves the record's other claims standing and does not
+ * crash the read.
  */
 object ExpenseOrigins {
 
@@ -38,7 +39,7 @@ object ExpenseOrigins {
         }.toMap()
     }
 
-    /** The origins of [record], with everything a person has since edited marked as theirs. */
+    /** The origins in [stored], with each of [typedFields] marked as typed by a person. */
     fun withTyped(stored: String?, typedFields: Set<String>): String? =
         encode(decode(stored) + typedFields.associateWith { FieldOrigin.TYPED })
 }

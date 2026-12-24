@@ -197,8 +197,9 @@ class ExpensesStateManager(
 
     /**
      * The narrowed rows, whole — for the screens that hold a list: reports, the calendar layout,
-     * select-all, bulk edit, the day dots. Cold on purpose: collected only while such a screen is
-     * showing, so a ledger write while the app sits in the background materializes nothing.
+     * select-all, bulk edit, the day dots, the dedup preview and the account budgets of the
+     * settings. Cold on purpose: collected only while the unlocked UI is showing, so a ledger write
+     * while the app sits in the background materializes nothing.
      */
     val filteredExpenses: Flow<List<ExpenseWithDetails>> = rowKeyFlow.flatMapLatest { k ->
         expensesRepo.observeFiltered(
@@ -311,15 +312,15 @@ class ExpensesStateManager(
         // above is real CPU work on the scope's Main dispatcher:
         //
         //  - flowOn moves the transform off this thread, which makes _uiState update
-        //    asynchronously. Today a change published into _runtime settles into _uiState within
-        //    the same call, and the synchronous accessors below rely on that; adding flowOn broke
-        //    exactly those expectations in NotesStateManagerTest.
-        //  - WhileSubscribed would leave uiState.value at its initial Loading value whenever no UI
-        //    is attached, and it is read synchronously, with no subscription, by headless callers
-        //    (IPC read/export responders and the widget refresh).
+        //    asynchronously: the call that publishes a change into _runtime returns before _uiState
+        //    has it, and uiStateCategories() below reads _uiState synchronously.
+        //  - WhileSubscribed runs the combine only while something collects uiState. The widget
+        //    refresh in ExpensesContainer does so for the life of the process; with no collector,
+        //    uiStateCategories(), which reads the value without collecting it, would take the
+        //    initial Loading for a ledger without categories.
         //
         // Both are worth revisiting only behind a measurement showing this combine actually costs
-        // frames, together with a plan for those synchronous readers.
+        // frames, together with a plan for that synchronous reader.
             .onEach { _uiState.value = it }.launchIn(scope)
     }
 
@@ -556,7 +557,7 @@ class ExpensesStateManager(
         scope.launch { expensesRepo.recordRemapPatternSightings(old, new, settings.remapLearningSpeed) }
     }
 
-    /** One edit across every selected record. [onDone] takes how many actually changed, for the
+    /** One edit across every selected record. [onDone] takes how many records were written, for the
      *  screen to say so. */
     fun applyBulkEdit(ids: Collection<Long>, edit: com.voxapps.expenses.domain.bulk.BulkEdit, onDone: (Int) -> Unit = {}) {
         scope.launch { onDone(expensesRepo.applyBulkEdit(ids, edit)) }
@@ -628,13 +629,13 @@ class ExpensesStateManager(
         imageName: String? = null,
         isStub: Boolean = false,
         direction: TransactionDirection = TransactionDirection.OUTGOING,
-        // -1L is ExpensesRepository.addExpense's existing sentinel for "not inserted" (a genuine DB
-        // failure OR a detected duplicate) — the UI layer can't tell which without this callback,
-        // since the call itself is otherwise fire-and-forget. Defaults to a no-op for every existing
-        // caller that doesn't care.
+        // Takes the id of the new row, or the negative result by which ExpensesRepository.addExpense
+        // says why there is none (a genuine DB failure, a refused duplicate, a merge into the row it
+        // duplicates) — the UI layer can't tell which without this callback, since the call itself
+        // is otherwise fire-and-forget. Defaults to a no-op for a caller that doesn't care.
         onResult: (Long) -> Unit = {},
         // Only needed to fire the scoped AI duplicate check below (MODE_LOCAL_AND_AI/MODE_AI) — null
-        // for callers that don't have one handy (e.g. debug seeding), which simply skips that check.
+        // for callers that don't have one handy, which simply skips that check.
         context: Context? = null
     ) {
         scope.launch {
@@ -672,11 +673,11 @@ class ExpensesStateManager(
      *  cluster via the configured duplicate rules ([ExpensesRepository.ruleBasedCandidateClusters],
      *  automatic-only); pure [MODE_AI] has no local component and recalls via a fixed amount/currency/
      *  direction match instead ([ExpensesRepository.duplicateCandidateClusters]), never consulting the
-     *  rules at all. Never auto-applies — any result lands in the normal review list via
-     *  [LlmResultReceiver], same as every other AI suggestion. No-ops silently if [context] is null,
-     *  [newExpenseId] isn't a real inserted row (negative sentinel — a rejected/merged duplicate has
-     *  nothing new to check), or the mode has no AI component ([ExpensesSettings.MODE_OFF]/
-     *  [ExpensesSettings.MODE_LOCAL]). */
+     *  rules at all. Any result comes back through [LlmResultReceiver], which stages it in the normal
+     *  review list, or merges at once where [ExpensesSettings.autoAcceptDuplicateMerges] is on. No-ops
+     *  silently if [context] is null, [newExpenseId] isn't a real inserted row (negative sentinel — a
+     *  rejected/merged duplicate has nothing new to check), or the mode has no AI component
+     *  ([ExpensesSettings.MODE_OFF]/[ExpensesSettings.MODE_LOCAL]). */
     private fun maybeRequestScopedDuplicateCheck(
         context: Context?,
         automaticMode: String,
@@ -794,12 +795,14 @@ class ExpensesStateManager(
     }
 
     /** Runs whichever engine(s) [ExpensesSettings.duplicateCheckModeManual] selects — Local
-     *  completes synchronously (no Commander dependency) and stages results immediately; the two
-     *  AI-involving modes send an async request whose reply lands later via [LlmResultReceiver].
-     *  [ExpensesSettings.MODE_LOCAL_AND_AI] narrows what's sent to the AI down to same-amount
-     *  candidate clusters (see [ExpensesRepository.duplicateCandidateClusters]) instead of the
-     *  entire expense list — both cheaper and far less prone to the AI hallucinating a "duplicate"
-     *  that shares nothing in common with the row it's supposedly matching. */
+     *  completes within this launch (no Commander dependency); the two AI-involving modes send an
+     *  async request whose reply lands later via [LlmResultReceiver]. Either way the result is staged
+     *  in the review list while [ExpensesSettings.batchCleanupManualReview] is on, and applied
+     *  without a review while it is off. [ExpensesSettings.MODE_LOCAL_AND_AI] narrows what's sent to
+     *  the AI down to the candidate clusters of the configured duplicate rules (see
+     *  [ExpensesRepository.ruleBasedCandidateClusters]) instead of the entire expense list — both
+     *  cheaper and far less prone to the AI hallucinating a "duplicate" that shares nothing in common
+     *  with the row it's supposedly matching. */
     fun requestDuplicateCheck(context: Context) {
         scope.launch {
             val settings = settingsRepo.getSnapshot()
@@ -840,8 +843,8 @@ class ExpensesStateManager(
     fun approveExpenseDeduplication(originalGroups: List<DuplicateGroup>, effectiveGroups: List<DuplicateGroup>) {
         scope.launch {
             expensesRepo.applyExpenseDeduplication(effectiveGroups)
-            // Only the groups just applied should disappear — clearing everything here used to
-            // silently drop any unchecked/unapplied suggestion too (the actual "no way to merge" bug).
+            // Only the groups just applied should disappear — clearing everything here would silently
+            // drop any unchecked/unapplied suggestion too.
             expenseDeduplicationRepo.removeGroups(originalGroups)
         }
     }
@@ -984,14 +987,11 @@ class ExpensesStateManager(
     fun setRecurringRemindersEnabled(enabled: Boolean) { scope.launch { settingsRepo.setRecurringRemindersEnabled(enabled) } }
 
     /**
-     * Files a reviewed capture.
+     * Files a reviewed capture, and takes with it whatever the person settled while reviewing it.
      *
      * An entry that never carried an amount cannot be filed as it stands, and the screen does not
      * offer to — an expense of nothing is not a record, it is a gap wearing one. The figure the
      * reviewer typed arrives as [amountOverride], and this refuses rather than inventing a zero.
-     */
-    /**
-     * Files a reviewed capture, and takes with it whatever the person settled while reviewing it.
      *
      * [learnBank] and [learnVendor] are words they picked on the entry — the app had no way to know
      * these, which is why they were asked rather than offered. Written on approval and not on the
@@ -1083,8 +1083,7 @@ class ExpensesStateManager(
      * Captures waiting for an answer.
      *
      * A person who dictated an expense and sees nothing assumes they were not heard, and says it
-     * again — which is how one utterance becomes three queued requests. One line saying the app is
-     * still working on it is the whole fix.
+     * again. One line saying the app is still working on it answers that.
      */
     val pendingCaptures = pendingCaptureCount
 
@@ -1163,7 +1162,8 @@ class ExpensesStateManager(
 
     val pendingBudgetReconciles: Flow<List<PendingBudgetReconcile>> = pendingBudgetReconcileRepo.pendingFlow
 
-    /** Believes the suggestion — the exact same write the row's own manual Reconcile button makes. */
+    /** Believes the suggestion — the write the row's own manual Reconcile button makes, dated when
+     *  the notification was posted, so a budget that was reconciled after that keeps its figure. */
     fun applyPendingBudgetReconcile(entry: PendingBudgetReconcile) {
         scope.launch {
             expensesRepo.reconcileAccountBudget(entry.accountId, entry.currencyCode, entry.remaining, entry.statedAt)
@@ -1224,8 +1224,9 @@ class ExpensesStateManager(
         }
     }
 
-    /** Cancels a burst mid-capture (see [com.voxapps.attachments.ui.rememberBurstCaptureLauncher]) —
-     *  deletes every row+file already committed under [groupId] for this expense. */
+    /** Deletes every row+file committed under [groupId] for this expense — the zoom view's
+     *  whole-group delete, a discarded edit's own captures, and a rescan whose line items were
+     *  refused. */
     fun deleteAttachmentGroup(expenseId: Long, groupId: String, context: Context) {
         scope.launch {
             val deleted = attachmentDao.deleteGroup(ExpensesAttachments.RECORD_TYPE, expenseId, groupId)

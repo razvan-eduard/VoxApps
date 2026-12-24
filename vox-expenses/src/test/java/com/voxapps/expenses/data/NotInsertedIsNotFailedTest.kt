@@ -7,10 +7,10 @@ import org.junit.Test
 /**
  * Not every refusal to insert is a failure to save.
  *
- * Three outcomes mean the record is already in the list, and each arrived separately — so the caller
- * that reports failures kept being written as "everything at or below zero except the ones I
- * remember". A refused duplicate was told to the user as a payment that had not saved, while the
- * payment sat in their list; the advice to try again would have been refused for the same reason.
+ * Three outcomes mean the record is already in the list, so a caller that reports failures has to
+ * leave out all of them, by the set and not one by one. Told that the payment has not saved, the user
+ * would look for a loss while the payment sits in their list, and trying again would be refused for
+ * the same reason.
  */
 class NotInsertedIsNotFailedTest {
 
@@ -45,8 +45,9 @@ class NotInsertedIsNotFailedTest {
     }
 
     /**
-     * The set has to hold every sentinel that means "already there". A new one added to the
-     * repository and forgotten here is the exact shape of the bug this file exists for.
+     * The set has to hold every sentinel that means "already there". The list below is written by
+     * hand: a sentinel added to the repository has to be added here too, or its absence from the set
+     * goes unnoticed.
      */
     @Test
     fun `every already-there sentinel is accounted for`() {

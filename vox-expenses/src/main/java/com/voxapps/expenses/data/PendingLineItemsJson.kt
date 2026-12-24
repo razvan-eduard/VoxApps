@@ -4,9 +4,9 @@ import com.voxapps.expenses.domain.llm.ExpenseParseResultParser
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Hand-rolled org.json (de)serialization for the items a rescan proposes — matches this
- *  codebase's existing convention (no Gson/kotlinx.serialization anywhere), same shape
- *  [ExpenseParseResultParser.parse] already reads from Commander's reply. */
+/** Hand-rolled org.json (de)serialization for the line items that are offered on a record instead of
+ *  written to it: by a rescan, by the answer to a scan where the level does not apply it, or by the
+ *  spelling corrections — same shape [ExpenseParseResultParser.parse] reads from Commander's reply. */
 object PendingLineItemsJson {
     fun encode(items: List<ExpenseParseResultParser.ParsedItem>): String? {
         if (items.isEmpty()) return null

@@ -10,7 +10,7 @@ import androidx.room.PrimaryKey
  * limit across all expenses; otherwise it applies only to that category. [amountHomeCurrency] is
  * always in the user's home currency (see `ExpensesSettings.homeCurrency`) — comparisons convert each
  * expense's own currency into it at check time via [com.voxapps.expenses.data.ExchangeRateRepository],
- * the same infrastructure Stage 5 built for reports.
+ * on the cached rates that the reports use too.
  */
 @Entity(
     tableName = "spending_limits",
@@ -23,9 +23,9 @@ data class SpendingLimit(
     val period: String,
     val createdAt: Long = System.currentTimeMillis(),
     /**
-     * Whether only records made on this device count toward the limit — true by default, so a
-     * personal budget keeps meaning what it meant before device sync could add someone else's
-     * spending to the ledger. Unticked, records from every device count: a shared budget.
+     * Whether only records made on this device count toward the limit — true by default, so someone
+     * else's spending that a device sync adds to the ledger does not count against a personal
+     * budget. Unticked, records from every device count: a shared budget.
      */
     val ownDeviceOnly: Boolean = true
 ) {

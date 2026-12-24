@@ -10,7 +10,8 @@ import com.voxapps.datahygiene.recordScore
  * ranking data trustworthiness. Ordering (manual > scan > notification > voice) is a judgment call:
  * scan/notification text both come from a document/bank's own printed text (reasonably reliable),
  * voice goes through speech-to-text + LLM interpretation and is the most error-prone for proper nouns
- * (vendor names) — see this session's few-shot literal-leakage fixes for a concrete example.
+ * (vendor names). A notification that is filed without a review is stamped [VOICE] all the same: the
+ * reply receiver writes it and a spoken expense through one helper, which tells only a scan apart.
  */
 enum class ExpenseSource(override val trustTier: Int) : RecordProvenance {
     MANUAL(400),

@@ -714,8 +714,9 @@ private fun RemapRuleEditSheet(
                             setJson = RemapRuleJson.encode(cleanSet),
                             alertEnabled = alerting,
                             enabled = ruleEnabled,
-                            // Each condition now carries the level it is compared at, so the
-                            // column that held one level per field has nothing left to say.
+                            // Each condition carries the level it is compared at. A level left in
+                            // this column, which holds one per field, would answer for a condition
+                            // on that field that is set to exact.
                             fuzzJson = "{}",
                             updatedAt = System.currentTimeMillis()
                         )

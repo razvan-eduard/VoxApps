@@ -40,15 +40,18 @@ data class BankAccount(
     val kind: String? = null,
 
     /**
-     * The account this card belongs to, where somebody has said so.
+     * The account this card belongs to, where that is settled.
      *
      * One level, and optional at every point: a card with no account is the ordinary case, since a
      * notification only ever carries a tail and nothing in it says which account the card draws on.
      * An account with no cards is equally ordinary.
      *
-     * Never inferred. A document naming an account and a card together is as likely to be a payment
-     * *from* one *to* the other as it is to be a statement listing both, and this whole feature is
-     * built on not guessing — so the link is something a person makes.
+     * A person makes the link. The app makes it only for a card it adds from a capture whose bank has
+     * exactly one account, where there is nothing to decide — see
+     * [com.voxapps.expenses.domain.accounts.BankAccounts.soleAccountOf] — and a restore puts back a
+     * link of the backup where both rows have a number, since it passes over a row without one. It is
+     * never inferred from an account and a card named together: that is as likely to be a payment
+     * *from* one *to* the other as it is to be a statement listing both.
      */
     val parentId: Long? = null,
 
@@ -74,10 +77,12 @@ data class BankAccount(
     val currencyCode: String,
 
     /**
-     * The bank it belongs to, when a message named one.
+     * The bank it belongs to, when a capture or a person named one.
      *
-     * Filled from the vocabulary reading of the same message that carried the digits, never from
-     * the digits themselves — a card number's issuer range is not something this app decodes.
+     * An account made from a capture gets the bank that the record of the capture names. One that a
+     * scan makes on its way to a model gets none, whatever bank the answer then names: it is settled by
+     * the text of the page alone. It is never read from the digits — a card number's issuer range is
+     * not something this app decodes.
      */
     val bankName: String? = null,
 

@@ -7,7 +7,7 @@ import com.voxapps.datahygiene.RecordSanitizer
 /**
  * Cleans [Expense]'s LLM/user-derived nullable string fields. `receiptImageName`/`currencyCode`
  * are deliberately excluded — machine-derived (filesystem name, currency code), not free-text the
- * LLM or a user typed, so not at risk of the "null"/garbage-literal bug this exists to catch.
+ * LLM or a user typed, so not at risk of the "null"/garbage literals this exists to catch.
  */
 object ExpenseSanitizer : RecordSanitizer<Expense> {
     override fun sanitize(record: Expense): Expense = record.copy(

@@ -182,9 +182,8 @@ class ExpensesRepositoryDuplicateCheckTest {
 
     @Test
     fun `an incoming top-up never merges with an outgoing payment of the same amount, even if the matched rule omits direction`() = runTest {
-        // Reproduces a real report: a 1000 RON top-up (incoming) and a 1000 RON payment (outgoing)
-        // merged because the matched rule only checked amount+currency, never direction. Direction is
-        // now an unconditional guard, not something a rule has to opt into checking.
+        // The rule asks for the amount alone, which the two records share. Direction is an
+        // unconditional guard, not something a rule has to opt into checking.
         val incomingTopUp = Expense(
             id = 1, title = "Top-up", totalAmount = 1000.0, currencyCode = "RON", dateTime = 1000L,
             direction = TransactionDirection.INCOMING
