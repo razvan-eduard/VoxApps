@@ -29,16 +29,15 @@ data class ThemeSettingsStrings(
 )
 
 /**
- * The shared "Theme" settings page every app renders identically — moved here verbatim from what
- * used to be a duplicated block inside each app's own General settings tab (mirrors [LogsSettingsTab]'s
- * shared-tab convention: pure values-in/callbacks-out, no direct DataStore access, this module has
- * no `LanguageManager` so every label is caller-supplied). Each group is its own
- * [SettingsSectionCard], as on every other final settings screen. [todayEffect], when non-null, adds
- * the "highlight today" card — only Calendar/Expenses/Notes pass one; the other apps have no "today"
- * card to configure this for. [extraContent], if given, renders below that in the same scrollable
- * column — lets a caller fold app-specific appearance-adjacent settings (e.g. vox-calendar's widget
- * border / animations toggles) into this page instead of duplicating the scroll-column scaffolding
- * to append them elsewhere; the caller emits its own section cards there.
+ * The shared "Theme" settings page (mirrors [LogsSettingsTab]'s shared-tab convention: pure
+ * values-in/callbacks-out, no direct DataStore access, this module has no `LanguageManager` so every
+ * label is caller-supplied). Every app renders it but vox-commander, which folds [ThemeSettingsBody]
+ * into its General settings. Each group is its own [SettingsSectionCard]. [todayEffect], when
+ * non-null, adds the "highlight today" card — only Calendar/Expenses/Notes pass one; the other apps
+ * have no "today" card to configure this for. [extraContent], if given, renders below that in the
+ * same scrollable column — lets a caller fold app-specific appearance-adjacent settings (e.g.
+ * vox-calendar's widget border / animations toggles) into this page instead of duplicating the
+ * scroll-column scaffolding to append them elsewhere; the caller emits its own section cards there.
  */
 @Composable
 fun ThemeSettingsScreen(
@@ -65,8 +64,8 @@ fun ThemeSettingsScreen(
 /**
  * The page's content without the scroll wrapper, for a caller that folds the theme settings into
  * an already-scrolling settings page instead of giving them a page of their own. Same
- * values-in/callbacks-out contract as [ThemeSettingsScreen], which is now just this inside the
- * standard scroll column.
+ * values-in/callbacks-out contract as [ThemeSettingsScreen], which is this inside the standard
+ * scroll column.
  */
 @Composable
 fun ColumnScope.ThemeSettingsBody(

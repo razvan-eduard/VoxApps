@@ -34,7 +34,7 @@ class AppStateTest {
         mockkObject(RemoteModelRegistry)
         every { RemoteModelRegistry.isZipEngine(any()) } returns false
         every { RemoteModelRegistry.isLlmEngine(any()) } returns false
-        // The engine's own declaration is what readiness now asks about — a cloud or OS-supplied
+        // The engine's own declaration is what readiness asks about — a cloud or OS-supplied
         // engine has nothing to have on disk, a local one needs a model or an import.
         every { RemoteModelRegistry.runtimeOf(any()) } returns EngineRuntime.LOCAL_FILE
         every { RemoteModelRegistry.runtimeOf(Strings.Processors.GOOGLE) } returns EngineRuntime.ANDROID_LOCAL
@@ -90,15 +90,15 @@ class AppStateTest {
 
     @Test
     fun `voiceModelReady is true for Whisper Vulkan when the imported model is on disk`() {
-        // A path is not a model. The directory-packaged engine always checked the file was still
-        // there; the single-file one only checked the string was non-empty, so a model deleted from
-        // outside the app kept reporting ready until something tried to load it.
+        // A path is not a model: readiness asks whether the file is still there. A check that the
+        // string is non-empty would let a model deleted from outside the app report ready until
+        // something tried to load it.
         val imported = java.io.File.createTempFile("custom-whisper", ".bin").apply { deleteOnExit() }
         val settings = TestDataFactory.createSettingsWithWhisperVulkan(
             activeVoiceModelId = null,
             downloadedModelIds = emptySet()
         ).copy(
-            // Stored under the engine that backs the selection: Vulkan is whisper on the GPU.
+            // Stored under the selected engine's own key, its single import slot.
             customModelPaths = mapOf("stt_whisper" to imported.absolutePath)
         )
         val state = AppState.fromAppSettings(settings, Credentials(), context, emptyMap())

@@ -17,13 +17,12 @@ import java.util.concurrent.TimeUnit
 /**
  * Native libraries that may live inside the APK or be fetched from this build's own GitHub release.
  *
- * Commander and Vision each had their own copy of this — 240 and 241 lines, the same seven
- * functions, differing only in a tag prefix and a list of file names. They had drifted: Vision
- * gained per-file retries, atomic writes, version-scoped directories and a hard failure when a lib
- * is missing, while Commander kept logging "CRITICAL" and carrying on to crash later somewhere less
- * obvious. Both DLC bugs this month had to be fixed twice. This is Vision's implementation, shared.
+ * One implementation for Commander and Vision, so per-file retries, atomic writes, version-scoped
+ * directories and the hard failure when a lib is missing hold in both, and a fix reaches both. What
+ * differs between the apps is what the constructor takes: a tag prefix, a version, a list of file
+ * names and whether they are bundled.
  *
- * Subclassed as an `object` per app so existing call sites keep working unchanged:
+ * Subclassed as an `object` per app, and the app's code calls that object:
  *
  *     object NativeLibManager : NativeLibs(
  *         tagPrefix = "vision",
@@ -47,9 +46,10 @@ open class NativeLibs(
     /**
      * Whether this build ships these libraries inside the APK.
      *
-     * Comes from `BuildConfig.DLC_MODE`, which the build script sets from the `voxDlc` property, so
-     * the packaging decision and this one are the same decision. Probing the filesystem instead
-     * would turn a packaging bug into a silent download.
+     * Comes from `BuildConfig.DLC_MODE`, which the build script sets for each variant from the
+     * `voxDlc` property and what that variant leaves out, so the packaging decision and this one are
+     * the same decision. Probing the filesystem instead would turn a packaging bug into a silent
+     * download.
      */
     private val bundled: Boolean
 ) {
@@ -84,8 +84,8 @@ open class NativeLibs(
      * the same place as the library would establish nothing — whoever can substitute one can
      * substitute the other — which is why this cannot be fetched alongside the download.
      *
-     * Absent for a `minimal` build (nothing is downloaded) and for any build made before the digests
-     * were recorded; an unknown library is then downloaded as before.
+     * Absent for a `minimal` build (nothing is downloaded). A library without a digest here is
+     * downloaded unverified.
      */
     private fun expectedDigests(context: Context): Map<String, String> = runCatching {
         context.assets.open(DIGEST_ASSET).bufferedReader().useLines { lines ->
@@ -233,11 +233,11 @@ open class NativeLibs(
     }
 
     /**
-     * One lib, retried up to [MAX_ATTEMPTS] times.
+     * One lib, tried up to [MAX_ATTEMPTS] times.
      *
-     * A single failure used to abort the whole multi-file download and leave [Status.ERROR], so one
-     * transient stall meant relaunching the app to make any further progress. Completed files are
-     * skipped by the caller, so a retry only re-fetches what failed.
+     * A lib that fails for good aborts the whole multi-file download and leaves [Status.ERROR], so
+     * without the retries one transient stall would stop it until the user starts it again.
+     * Completed files are skipped by the caller, so a new start only re-fetches what is missing.
      */
     private suspend fun downloadOne(url: String, dir: File, libName: String, expected: String?): Boolean {
         val target = File(dir, libName)
@@ -298,8 +298,8 @@ open class NativeLibs(
                 // nativeLibraryDir depends on how the APK was packaged: with extractNativeLibs=false
                 // — AGP's default, and what vox-vision builds with — the libraries are mapped
                 // straight out of the APK and never unpacked, so `File(nativeLibraryDir, name)`
-                // reports missing for a library that is present and perfectly loadable. Probing that
-                // path is what made a `minimal` Vision build fail on its own bundled libs.
+                // reports missing for a library that is present and perfectly loadable. A probe of
+                // that path would make a `minimal` Vision build fail on its own bundled libs.
                 System.loadLibrary(libName.removePrefix("lib").removeSuffix(".so"))
             } catch (e: UnsatisfiedLinkError) {
                 // Not in the APK: this is a `full` build, so use the copy fetched from the release.

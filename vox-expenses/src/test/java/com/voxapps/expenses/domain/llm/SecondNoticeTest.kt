@@ -13,9 +13,9 @@ import java.util.concurrent.TimeUnit
  * One payment announced by two apps must become one record, and the announcement that says more
  * must win whichever of them arrives first.
  *
- * Before this existed, the second announcement built a record, offered it, and was turned away by
- * the duplicate check at the storage layer — which reported the refusal as a payment that had failed
- * to save, and left the surviving record as whichever message happened to be delivered first.
+ * [SecondNotice] decides which two announcements are one payment, and [enrichWithNearDuplicate]
+ * merges them. A decision that is too strict leaves the payment on file twice, and one that is too
+ * loose folds a second payment into the first.
  */
 class SecondNoticeTest {
 
@@ -61,7 +61,7 @@ class SecondNoticeTest {
         )
     }
 
-    /** Two coffees at the same price minutes apart are two coffees; the figure has to match exactly. */
+    /** Two notices of one payment render the same figure, so it has to match to the cent. */
     @Test
     fun `a different figure is a different payment`() {
         assertFalse(
@@ -108,7 +108,7 @@ class SecondNoticeTest {
 
     /**
      * The whole point: the announcement naming the merchant supplies it in either order, so the
-     * record no longer depends on which app the phone delivered first.
+     * record does not depend on which app the phone delivered first.
      */
     @Test
     fun `the merchant survives whichever announcement arrives first`() {

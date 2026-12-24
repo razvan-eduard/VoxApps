@@ -156,12 +156,9 @@ class CalendarExportImportHandlerTest {
 
     @Test
     fun `import preserves a pre-existing entry created after the backup's exported_at`() = runTest {
-        // Regression test for a real bug: events/todoItems never serialized/read back createdAt and
-        // never read exported_at, so every import unconditionally wiped every pre-existing row
-        // regardless of when it was created — unlike Notes/Expenses' identical import shape, which
-        // always respected this. entry(100) with createdAt=0L is "old" (existed before the backup);
-        // entry(200) with a createdAt after exportedAt was created on-device since the backup and
-        // must survive.
+        // A merge import deletes only the rows created up to the backup's exported_at, the same as in
+        // Notes and Expenses. entry(100) with createdAt=0L is one of them; entry(200) with a createdAt
+        // after exportedAt was created on-device since the backup and must survive.
         coEvery { calendarRepo.layersSnapshot() } returns listOf(
             CalendarLayer(id = 1, name = "Personal", colorArgb = 0, isDefault = true, position = 0, createdAt = 0L)
         )
@@ -339,10 +336,9 @@ class CalendarExportImportHandlerTest {
 
     @Test
     fun `settings export then import round-trips fields the old hand-written allowlist used to drop`() = runTest {
-        // todayEffectColor2/notificationsVolume were both missing from the old hand-maintained
-        // toJson() (only 8 of 25 fields were exported) — this is exactly the class of field the
-        // Gson-reflection switch fixes; a regression back to a manual allowlist would silently
-        // reset these on the next restore without this test failing loudly first.
+        // todayEffectColor2/notificationsVolume stand for the fields a hand-maintained list leaves
+        // out: toJson() covers the whole data class by Gson reflection, and a manual allowlist in its
+        // place would silently reset them on the next restore without this test failing loudly first.
         val original = CalendarSettings(
             isBiometricRequired = false,
             todayEffectColor2 = 0xFF00FF00L,

@@ -100,7 +100,7 @@ data class FooterTemplateEntry(
  * pattern, because it is about layout rather than wording.
  */
 enum class FooterMode {
-    /** Caption and amount on one line: `Total Factura   22.21`. */
+    /** Caption and amount on one line: `Total Factura   12.50`. */
     INLINE,
 
     /**
@@ -139,8 +139,9 @@ object ReceiptTemplates {
 
     private const val TAG = "ReceiptTemplates"
 
-    /** The roles a footer may name. Anything else in a schema is ignored rather than refused, so a
-     *  newer repository can add one without older installs rejecting the whole file. */
+    /** The roles a footer may name. Any other role in a schema gives no total and is not refused,
+     *  so a newer repository can add one without older installs rejecting the whole file. Its
+     *  caption takes a place all the same where captions and figures are paired by position. */
     const val ROLE_GRAND_TOTAL = "grandTotal"
     const val ROLE_INVOICE_TOTAL = "invoiceTotal"
     const val ROLE_PREVIOUS_BALANCE = "previousBalance"
@@ -162,19 +163,18 @@ object ReceiptTemplates {
     }
 
     /**
-     * The row patterns: the fetched ones in file order, then the compiled-in set.
+     * The row patterns: those of the template file in file order, then the compiled-in ones that
+     * the file does not restate.
      *
-     * Order is the whole priority mechanism: the first combination that reconciles wins, so a
-     * pattern demanding a quantity, a unit price and a value must be offered before one that matches
+     * Order is the whole priority mechanism: the first combination that reconciles wins, so a file
+     * has to list a pattern demanding a quantity, a unit price and a value before one that matches
      * any line ending in a number. A published file goes first because it is the more specific
      * answer — written for documents someone has actually seen.
      *
-     * The compiled-in set follows rather than being replaced by it. A schema that lists patterns
-     * used to stand in for the battery entirely, which quietly made every install with a published
-     * file blind to shapes the library itself had learned to read — a pattern added here reached
-     * only installs whose fetch had never succeeded. Appending costs nothing by the battery's own
-     * rule: a template that does not reconcile emits nothing, so the worst an extra one can do is
-     * be tried and lose.
+     * The compiled-in set follows rather than being replaced by it, so that a pattern added there
+     * reaches every install, whatever its file lists. However strict such a pattern is, it is tried
+     * after the loosest one of the file. Appending costs little by the battery's own rule: a
+     * template that does not reconcile emits nothing.
      */
     fun items(context: Context): List<LineItemBattery.Template> =
         itemsAfter(value(context)?.let { compiled(it).items }.orEmpty())
@@ -240,8 +240,7 @@ object ReceiptTemplates {
 
     /**
      * One entry per language. A document is not asked which language it is in — every language's
-     * words are offered, and the arithmetic settles which reading was right, exactly as it settles
-     * everything else here. An invoice may well head one column in English and another in the local
+     * words are offered. An invoice may well print one caption in English and another in the local
      * language, which is a case no single-language reading covers.
      */
     fun captions(context: Context): List<CompiledCaptions> =
@@ -279,7 +278,7 @@ object ReceiptTemplates {
      *
      * Deliberately per-entry rather than all-or-nothing: one malformed pattern in a growing library
      * discards that pattern, not the library. What is refused is a file with no usable row pattern
-     * at all, since serving it would silently disable line items everywhere.
+     * at all, which is taken for a broken one.
      */
     fun isUsable(value: ReceiptTemplateSchema): Boolean =
         value.items.any { it.compile() != null }

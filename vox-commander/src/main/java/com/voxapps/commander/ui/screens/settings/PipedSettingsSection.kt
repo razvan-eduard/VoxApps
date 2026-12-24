@@ -25,10 +25,9 @@ private const val REGION_DEFAULT_KEY = "piped_region_system_default"
 /**
  * Which backend answers "play this", and how to reach it.
  *
- * Everything on this screen used to be written out in Kotlin: the two backends as a pair of
- * literals, the Piped instances as a list of four URLs, the regions as a list of fifty. They are
- * declared now, so an instance that dies is replaced by the schema rather than by a release —
- * which is the usual reason a public instance list goes stale.
+ * The backends, the Piped instances and the regions are declared, in `media_services.json`, so an
+ * instance that dies is replaced by the schema rather than by a release — which is the usual reason
+ * a public instance list goes stale.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,8 +64,8 @@ fun PipedSettingsSection(
              *
              * NewPipe parses YouTube on device, so what breaks is the parsing rather than the network,
              * and no HTTP status can report that — its test runs a real search and looks at the
-             * results. Routed through the same prober so it is bounded and logged like every other
-             * test, and shown in the same card so the screen does not need to know the difference.
+             * results. Routed through the same prober so it is logged like every other test, and
+             * shown in the same card.
              */
             if (selectedBackend?.isBuiltIn == true) {
                 Text(
@@ -79,8 +78,8 @@ fun PipedSettingsSection(
                     // Nothing configurable to depend on, so the retry button is the only way to ask again.
                     keys = listOf(selectedBackend.id),
                     testFn = {
-                        // On-device parsing: it either produced results or it did not. There is no
-                        // host to fail to resolve, so this test has only two answers.
+                        // The search either produced results or it did not. testConnection gives no
+                        // reason, so a phone without a network reads as a failed connection too.
                         val ok = ServiceProbe.run(
                             selectedBackend.id,
                             CloudDeadline.secondsFor(selectedBackend.id, settingsRepo)
@@ -121,7 +120,8 @@ fun PipedSettingsSection(
         Picklist(
             items = instanceOptions,
             // With nothing stored, the first declared instance is what answers — so that is what the
-            // button says. Showing "custom" for an unconfigured default named the one thing it was not.
+            // button says. Showing "custom" for an unconfigured default would name the one thing it
+            // is not.
             selected = when {
                 customChosen -> ""
                 pipedApiUrl in instances -> pipedApiUrl
@@ -158,9 +158,9 @@ fun PipedSettingsSection(
         }
 
         if (customChosen) {
-            // Stored when the field is finished with. Per keystroke it stored a partial URL and, since
-            // the test below is keyed on the URL it would probe, sent a request per character to hosts
-            // spelled half way.
+            // Stored when the field is finished with. Storing per keystroke would put a partial URL
+            // in force and, since the test above is keyed on the URL it probes, send a request per
+            // character to hosts spelled half way.
             CommittedTextField(
                 stored = pipedApiUrl,
                 label = languageManager.getString("piped_custom_url"),

@@ -14,9 +14,9 @@ import com.voxapps.design.color.VoxColorPalette
 data class VoiceNoteResult(val noteId: Long, val categoryId: Long?, val categoryName: String?)
 
 /**
- * Single write point over the Room DAOs (mirrors how vox-commander's AppStateManager delegates
- * persistence to SettingsRepository). NotesStateManager observes [notes] / [categories] and calls
- * the suspend writers.
+ * Single write point for notes and categories over the Room DAOs (mirrors how vox-commander's
+ * AppStateManager delegates persistence to SettingsRepository). NotesStateManager observes
+ * [notesWithCategory] / [categories] and calls the suspend writers.
  */
 class NotesRepository(
     private val noteDao: NoteDao,
@@ -29,7 +29,7 @@ class NotesRepository(
         noteDao.observeNotesWithCategory().distinctUntilChanged()
     val categories: Flow<List<Category>> = categoryDao.observeAll().distinctUntilChanged()
 
-    /** One-shot snapshot for the headless read path (Commander IPC). */
+    /** One-shot snapshot of every note, for the IPC read, export and import, and device sync. */
     suspend fun notesSnapshot(): List<Note> = noteDao.getAll()
 
     /** The stable sync identities behind a screen selection — what a manual "sync with device"
@@ -37,7 +37,7 @@ class NotesRepository(
     suspend fun uidsForIds(ids: Collection<Long>): List<String> =
         if (ids.isEmpty()) emptyList() else noteDao.getUidsByIds(ids.toList())
 
-    /** One-shot day-scoped snapshot (Vox Calendar's day-tap summary via Commander IPC). */
+    /** One-shot day-scoped snapshot (Vox Calendar's day-tap summary, over the command bus). */
     suspend fun notesForDateRange(from: Long, to: Long): List<Note> = noteDao.getForDateRange(from, to)
 
     // --- Peer-to-peer sync (see :core:datahygiene's SyncMerge and NotesSyncHandler) ---
@@ -47,13 +47,15 @@ class NotesRepository(
     suspend fun getIdByUid(uid: String): Long? = noteDao.getIdByUid(uid)
 
     /** Insert-side of a sync merge: preserves [note]'s uid/updatedAt verbatim — unlike [addNote],
-     *  which always mints a fresh uid and stamps updatedAt to "now" (correct for a locally *created*
-     *  row, wrong for one being replicated from a peer that already has real sync identity). */
+     *  which mints a fresh uid and stamps updatedAt to "now" unless it is given them (correct for a
+     *  locally *created* row, wrong for one being replicated from a peer that already has real sync
+     *  identity). */
     suspend fun insertSyncedNote(note: Note) { noteDao.insert(note.copy(id = 0)) }
 
-    /** Update-side of a sync merge: [note] must already carry the *local* row's id (resolved via
-     *  [getIdByUid] before calling this) — every other field, including updatedAt, comes from the
-     *  peer's newer version, since it won the last-write-wins comparison that got us here. */
+    /** Update-side of a sync merge, and of a restore onto a note that is already here: writes [note]
+     *  as it is, updatedAt included, since the peer's version won the last-write-wins comparison, or
+     *  the backup's takes the place of the local one. [note] must already carry the *local* row's id
+     *  (a merge resolves it via [getIdByUid] before calling this). */
     suspend fun updateSyncedNote(note: Note) = noteDao.update(note)
 
     /** Applies an incoming sync tombstone: deletes the local row by uid (a no-op if it's already
@@ -73,7 +75,7 @@ class NotesRepository(
         createdAt: Long,
         textHtml: String? = null,
         isStub: Boolean = false,
-        /** Only Hub import passes these: a backup that carries sync identity and provenance keeps
+        /** Only an import passes these: a backup that carries sync identity and provenance keeps
          *  them through a restore, so a later device sync still recognizes the rows instead of
          *  re-minting them as brand-new. Every other caller creates a fresh identity, which is what
          *  the defaults do. */
@@ -111,9 +113,9 @@ class NotesRepository(
     /**
      * Headless voice-note insert: resolves the spoken category name (or the configured default) to a
      * category, saves, and returns the resolved category info (as [VoiceNoteResult.categoryId]/
-     * [VoiceNoteResult.categoryName], same field names [VoiceCategoryResolver.Resolved] used, so
-     * existing callers reading those two fields don't need to change) plus the new note's id, so a
-     * scan-cleanup caller can attach the scanned image to it. Uncategorized when nothing resolves.
+     * [VoiceNoteResult.categoryName]) plus the new note's id, so a scan-cleanup caller can attach
+     * the scanned image to it. When nothing resolves, [autoCreate] makes a category of the spoken
+     * name; without it, or with no name spoken, the note is uncategorized.
      */
     suspend fun addVoiceNote(
         title: String?,
@@ -126,7 +128,8 @@ class NotesRepository(
         val cats = categoryDao.getAll()
         var resolved = VoiceCategoryResolver.resolve(spokenCategory, cats, defaultCategoryId)
 
-        // Unknown spoken category + opt-in → create it (auto-colored) rather than falling back.
+        // Nothing resolved, not even a default, and the opt-in is on → create the spoken category
+        // (auto-colored).
         val spoken = spokenCategory?.trim()?.takeIf { it.isNotEmpty() }
         if (resolved.categoryId == null && autoCreate && spoken != null) {
             val id = addCategory(spoken, VoxColorPalette.unusedOrRandomColor(cats.map { it.colorArgb }), cats.size, createdAt)
@@ -205,10 +208,11 @@ class NotesRepository(
 
     suspend fun updateCategory(category: Category) = categoryDao.update(category)
 
-    /** Deleting a category leaves its notes intact — they become uncategorized. */
+    /** Deleting a category leaves its notes intact — they move to the fallback category, or become
+     *  uncategorized where there is none. */
     suspend fun deleteCategory(category: Category) {
-        // The fallback is never deleted: there has to be somewhere for a note with no opinion to
-        // land, and silently electing a new one would move every future note without saying so.
+        // The fallback is not deleted here: there has to be somewhere for the notes of a deleted
+        // category to land, and silently electing a new one would move them without saying so.
         if (category.isDefault) return
         // The notes outlive the category — see CategoryFallback for why they land on the fallback
         // rather than on nothing at all.
@@ -223,7 +227,9 @@ class NotesRepository(
         categoryDao.delete(category)
     }
 
-    /** Moves the star, keeping exactly one — the invariant every read of it depends on. */
+    /** Moves the star: the row of [categoryId] gets it and every other row loses it. The table can be
+     *  without one all the same, after a merge that deleted the starred row (see [mergeCategories]),
+     *  and [deleteCategory] copes with that. */
     suspend fun setDefaultCategory(categoryId: Long) {
         categoryDao.getAll().forEach { category ->
             val shouldBe = category.id == categoryId
@@ -235,9 +241,10 @@ class NotesRepository(
      * Applies an LLM-suggested category merge mapping (old name -> canonical name), e.g. from the
      * Auto-Merge Categories feature. For each entry where both names resolve to an existing category
      * and they differ, reassigns all notes from the old category to the canonical one, then deletes
-     * the old category. Case-insensitive name matching, same as [VoiceCategoryResolver]. Entries whose
-     * old or canonical name doesn't match any existing category are silently skipped (the LLM may
-     * suggest names that no longer exist if categories changed between the request and the reply).
+     * the old category. Case-insensitive name matching, without the fuzzy step of
+     * [VoiceCategoryResolver]. Entries whose old or canonical name doesn't match any existing
+     * category are silently skipped (the LLM may suggest names that no longer exist if categories
+     * changed between the request and the reply).
      */
     suspend fun mergeCategories(mapping: Map<String, String>) {
         val cats = categoryDao.getAll()

@@ -13,10 +13,10 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Regression test for the Vosk "Failed to create a model" bug: the archive's single top-level
- * wrapper dir was flattened with File.copyTo, which is non-recursive for directories, leaving
- * subdirectories (am/ conf/ graph/ ivector/) empty. This reproduces that exact layout and
- * asserts the fixed flatten preserves nested files.
+ * Flattening moves the contents of an archive's single top-level wrapper dir up one level, files
+ * nested in its subdirectories included. Done with File.copyTo, which is non-recursive for
+ * directories, it would leave subdirectories such as am/, conf/ and graph/ empty. This builds that
+ * layout and asserts the nested files survive.
  */
 class ModelDownloaderFlattenTest {
 
@@ -35,7 +35,7 @@ class ModelDownloaderFlattenTest {
         val targetDir = Files.createTempDirectory("vosk-model").toFile()
         try {
             // Simulate raw extraction: a single wrapper dir containing a top-level file AND
-            // subdirectories with files inside (the case the old copyTo silently dropped).
+            // subdirectories with files inside, which a non-recursive copy would drop.
             val wrapper = File(targetDir, "vosk-model-small-en-us-0.15").apply { mkdirs() }
             File(wrapper, "README").writeText("model readme")
             File(wrapper, "am").apply { mkdirs() }.let { File(it, "final.mdl").writeText("MDL-BYTES") }

@@ -8,10 +8,9 @@ import org.json.JSONObject
  * literal text `"null"` that a bare [JSONObject.optString] returns for the latter (it stringifies
  * `JSONObject.NULL`).
  *
- * Each of the three satellite export/import handlers carried a private copy of exactly this
- * function. Distinct from `:core:datahygiene`'s `optCleanString`, which additionally runs the value
- * through `FieldCleaner` to reject model-generated garbage — that belongs on LLM output, whereas a
- * backup payload is this app's own earlier export and needs presence handling, not sanitising.
+ * Distinct from `:core:datahygiene`'s `optCleanString`, which additionally runs the value through
+ * `FieldCleaner` to reject model-generated garbage — that belongs on LLM output, whereas a backup
+ * payload is this app's own earlier export and needs presence handling, not sanitising.
  */
 fun JSONObject.optStringOrNull(key: String): String? =
     if (has(key) && !isNull(key)) optString(key) else null
@@ -22,14 +21,16 @@ fun JSONObject.optStringOrNull(key: String): String? =
  *
  * Reference tables can't be replaced wholesale the way records can: records point at them by id,
  * so replacing one would orphan every untouched local record referencing an old id. Matching on
- * a case-insensitively trimmed name instead means a device that already has "Groceries" adopts
- * the imported rows rather than growing a second copy.
+ * the name instead, the imported one trimmed and both lowercased, means a device that already has
+ * "Groceries" adopts the imported rows rather than growing a second copy.
  *
- * @param nameOf the display name to match on, for both existing rows and imported objects.
+ * @param nameOf the display name of an existing row.
+ * @param importedNameOf the display name of an imported object; one with a blank name is skipped.
  * @param create called only for a name with no local match; returns the new row id, or a
  *   non-positive value if it could not be created.
- * @return [MergeResult.idMap], mapping each imported id to its local counterpart (null when the
- *   row was skipped or creation failed), which callers use to rewrite foreign keys on records.
+ * @return [MergeResult.idMap], mapping each imported id to its local counterpart (null when
+ *   creation failed; a skipped object is not in it), which callers use to rewrite foreign keys on
+ *   records.
  */
 suspend fun <T> mergeByName(
     imported: JSONArray,

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Only the Android-required app label lives here — all other UI text lives in
-         assets/translations/*.json, loaded via LanguageManager (see utils/Strings.kt). -->
+    <!-- Only the Android-required app label lives here — translated UI text lives in
+         assets/translations/*.json, loaded via :core:i18n's LanguageManager. -->
     <string name="app_name">Vox Hub</string>
 </resources>

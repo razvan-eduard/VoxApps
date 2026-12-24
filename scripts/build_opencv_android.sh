@@ -2,20 +2,17 @@
 set -Eeuo pipefail
 
 # Builds OpenCV (core, imgproc, imgcodecs, plus their transitive runtime deps — see below) from
-# source for arm64-v8a, producing libopencv_java<N>.so (N = OpenCV's major version — 4 for the 4.x
-# line, 5 for 5.x; this script doesn't hardcode it, see JNI_SO below), consumed directly by
-# vendor/ppocr-sdk (see its build.gradle.kts). Replaces the stale, unmaintained
-# com.quickbirdstudios:opencv:4.5.3 Maven dependency (last published 2021-09-15), whose prebuilt
-# native library fails to dlopen on modern Android (missing Bionic libc symbol
+# source for arm64-v8a, producing libopencv_java<N>.so (N = OpenCV's major version; this script
+# doesn't hardcode it, see JNI_SO below), consumed directly by vendor/ppocr-sdk (see its
+# build.gradle.kts). It is built here because the prebuilt native library of the Maven artifact
+# com.quickbirdstudios:opencv fails to dlopen on modern Android (missing Bionic libc symbol
 # __sfp_handle_exceptions).
 #
-# OpenCV 5.0 split geometric algorithms out of imgproc into a new opencv_geometry module, which
-# itself depends on opencv_flann — both must stay enabled (confirmed via `cmake --debug-output`:
-# disabling flann cascades to geometry disabled -> imgproc disabled -> java disabled entirely) even
-# though nothing here calls flann/geometry APIs directly; they're pure transitive runtime deps now
-# (confirmed via `readelf -d`: imgproc's NEEDED includes libopencv_geometry.so, which needs
-# libopencv_flann.so). OpenCV 5.0 also requires C++17 for imgproc's warp_kernels.simd.hpp (uses
-# `if constexpr`/`std::conditional_t`) — the previous C++11 pin fails to compile it.
+# imgproc needs the opencv_geometry module, which itself depends on opencv_flann — both must stay
+# enabled: disabling flann cascades to geometry disabled -> imgproc disabled -> java disabled
+# entirely. vendor/ppocr-sdk and vox-vision call geometry directly and no flann API, so flann is a
+# pure transitive runtime dep. imgproc also requires C++17: its warp_kernels.simd.hpp uses
+# `if constexpr`/`std::conditional_t`.
 #
 # Invokes CMake directly (not OpenCV's own platforms/android/build_sdk.py wrapper, whose BUILD_LIST
 # restriction interacts badly with the "world" combined-module path it takes for --shared builds).
@@ -32,59 +29,113 @@ BUILD_DIR="$PROJECT_ROOT/vendor/opencv-android-build"
 OUTPUT_DIR="$PROJECT_ROOT/vendor/ppocr-sdk/opencv"
 # The build writes the compiled .so files to two places, and both are load-bearing:
 #
-#   vendor/ppocr-sdk/opencv/          the module's own jniLibs.srcDirs() source, and where its
+#   vendor/ppocr-sdk/opencv/          the module's own jniLibs.directories source, and where its
 #                                     org.opencv.* Java API is generated from — vox-vision consumes
 #                                     that through a normal project() dependency
 #   vox-vision/src/main/jniLibs/      vox-vision's own default source set, and the directory
-#                                     release-vision.yml uploads the `full`-mode DLC assets from
+#                                     collectDlcLibs stages the `full`-mode DLC assets from
 #
 VISION_JNI_DIR="$PROJECT_ROOT/vox-vision/src/main/jniLibs"
 
-ANDROID_HOME="${ANDROID_HOME:-$(vox_android_sdk)}"
-# Stamped with the built commit SHA on success (see bottom of this script) — skipping only on
-# "output exists" (no version check) would silently keep serving a stale build after someone bumps
-# the vendor/opencv submodule pin, since nothing else would force a rebuild.
-BUILT_COMMIT_FILE="$OUTPUT_DIR/.built-commit"
+# What decides the output, a line for each part: the commit of the submodule, or the one the
+# repository records for it where it is not initialised, this script, and the NDK. A build leaves these
+# lines in the output, so output made from anything else is stale. `--stamp` prints them and does
+# nothing more: they are the input of the Gradle task that runs this script.
+if [ -e "$OPENCV_DIR/.git" ]; then
+    CURRENT_COMMIT="$(git -C "$OPENCV_DIR" rev-parse HEAD)"
+else
+    CURRENT_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse --verify --quiet HEAD:vendor/opencv || echo unknown)"
+fi
+STAMP_NDK="${VOX_NDK:-$(vox_ndk_version)}" || STAMP_NDK=""
+if [ -z "$STAMP_NDK" ]; then
+    log_error "ERROR: no ndk version in $PROJECT_ROOT/gradle/libs.versions.toml: a build of OpenCV is stamped with its NDK."
+    exit 1
+fi
+STAMP="opencv $CURRENT_COMMIT
+script $(vox_sha256 "${BASH_SOURCE[0]}")
+ndk $STAMP_NDK"
+if [ "${1:-}" = --stamp ]; then
+    printf '%s\n' "$STAMP"
+    exit 0
+fi
 
+# libonnxruntime.so goes to VISION_JNI_DIR as OpenCV's libraries do (see their copy below), even
+# though it comes from a normal Maven AAR, not jniLibs.directories: collectDlcLibs stages it from
+# there too. It is extracted directly from the AAR already sitting in Gradle's module cache
+# (resolved as part of vendor/ppocr-sdk's own dependency graph) rather than hardcoding a path, since
+# the cache's per-artifact hash directory isn't stable. It is no part of the OpenCV build: every run
+# copies the library of the pinned version, and leaves none where that version's AAR is not found.
+ONNXRUNTIME_VERSION="$(grep '^onnxruntime ' "$PROJECT_ROOT/gradle/libs.versions.toml" | sed 's/.*"\(.*\)".*/\1/')" || {
+    log_error "ERROR: no onnxruntime version in $PROJECT_ROOT/gradle/libs.versions.toml."
+    exit 1
+}
+GRADLE_CACHE="${GRADLE_USER_HOME:-${HOME:-}/.gradle}/caches"
+ONNXRUNTIME_AAR="$(find "$GRADLE_CACHE/modules-2/files-2.1/com.microsoft.onnxruntime/onnxruntime-android/$ONNXRUNTIME_VERSION" \
+    -iname "onnxruntime-android-*.aar" -print -quit 2>/dev/null || true)"
+mkdir -p "$VISION_JNI_DIR/arm64-v8a"
+rm -f "$VISION_JNI_DIR/arm64-v8a/libonnxruntime.so"
+if [ -n "$ONNXRUNTIME_AAR" ]; then
+    unzip -o -j "$ONNXRUNTIME_AAR" "jni/arm64-v8a/libonnxruntime.so" -d "$VISION_JNI_DIR/arm64-v8a" >/dev/null
+else
+    echo "WARNING: no AAR of onnxruntime-android $ONNXRUNTIME_VERSION in $GRADLE_CACHE, so $VISION_JNI_DIR/arm64-v8a has no libonnxruntime.so — run a build that resolves vendor/ppocr-sdk's dependencies first, or set GRADLE_USER_HOME to the Gradle home that has it, then re-run this script." >&2
+fi
+
+# The stamp of the build that made the output, and the files it left, by their paths from the project
+# root. Both are written at the end of a build.
+BUILT_STAMP_FILE="$OUTPUT_DIR/.built-commit"
+BUILT_LIST_FILE="$OUTPUT_DIR/.built-files"
+
+# Whether every file of the last build is there.
 have_output() {
-    ls "$OUTPUT_DIR"/libs/arm64-v8a/libopencv_java*.so >/dev/null 2>&1 \
-        && [ -d "$OUTPUT_DIR/java/org" ] \
-        && ls "$VISION_JNI_DIR"/arm64-v8a/libopencv_java*.so >/dev/null 2>&1
+    local file
+    [ -f "$BUILT_STAMP_FILE" ] || return 1
+    [ -s "$BUILT_LIST_FILE" ] || return 1
+    while IFS= read -r file; do
+        [ -f "$PROJECT_ROOT/$file" ] || return 1
+    done < "$BUILT_LIST_FILE"
 }
 
 if [ ! -e "$OPENCV_DIR/.git" ]; then
     # A build restored from a cache rather than made here: the submodule is a few hundred MB that
     # only a rebuild needs, so a CI job that already has the output should not have to fetch it just
-    # to read a SHA. Freshness cannot be checked without it — whoever restored the output is
-    # responsible for keying the cache on the submodule pin, which is what the CI workflow does.
-    if have_output && [ -f "$BUILT_COMMIT_FILE" ]; then
-        echo "vendor/opencv not initialized, but a build stamped $(cat "$BUILT_COMMIT_FILE") is present — using it."
+    # to read a SHA. The output is used whatever its stamp says, since nothing here can build it again:
+    # whoever restored it is responsible for keying the cache on the submodule pin, which is what the
+    # CI workflow does.
+    if have_output; then
+        echo "vendor/opencv not initialized, but a build of $(head -1 "$BUILT_STAMP_FILE") is present — using it."
         exit 0
     fi
     echo "vendor/opencv submodule not initialized — run: git submodule update --init vendor/opencv"
     exit 1
 fi
 
-CURRENT_COMMIT="$(git -C "$OPENCV_DIR" rev-parse HEAD)"
-
 if have_output; then
-    if [ -f "$BUILT_COMMIT_FILE" ] && [ "$(cat "$BUILT_COMMIT_FILE")" = "$CURRENT_COMMIT" ]; then
+    BUILT_STAMP="$(cat "$BUILT_STAMP_FILE")"
+    if [ "$BUILT_STAMP" = "$STAMP" ]; then
         echo "OpenCV already built at $OUTPUT_DIR for commit $CURRENT_COMMIT — skipping."
         exit 0
-    else
-        echo "OpenCV build output exists but is stale (built for $(cat "$BUILT_COMMIT_FILE" 2>/dev/null || echo "unknown"), submodule now at $CURRENT_COMMIT) — rebuilding."
     fi
+    echo "OpenCV build output exists but is stale (built from ${BUILT_STAMP//$'\n'/, }; now ${STAMP//$'\n'/, }) — rebuilding."
+else
+    echo "No whole OpenCV build at $OUTPUT_DIR and $VISION_JNI_DIR — building."
 fi
 
 # Resolved here rather than at the top, because everything above this line can finish without a
 # compiler and a run that rebuilds nothing must not demand one — a cache hit restores the output and
-# skips out above, and asking for the NDK first turned that into a hard failure.
+# skips out above.
 #
 # Always resolved, never defaulted from the environment: `${ANDROID_NDK_HOME:-...}` looks harmless
-# and is how the pin was silently bypassed, since CI images export that variable pointing at
-# whichever NDK they preinstall. vox_android_ndk honours a deliberate VOX_NDK override itself.
+# and silently bypasses the pin, since CI images export that variable pointing at whichever NDK they
+# preinstall. vox_android_ndk honours a deliberate VOX_NDK override itself.
 ANDROID_NDK_HOME="$(vox_android_ndk)" || exit 1
 export ANDROID_NDK_HOME
+# With BUILD_ANDROID_PROJECTS on, OpenCV's CMake files take the SDK from the environment and stop
+# without one.
+ANDROID_HOME="$(vox_android_sdk)" || {
+    log_error "ERROR: no Android SDK found, and OpenCV's configure step needs one. Set ANDROID_HOME to it."
+    exit 1
+}
+export ANDROID_HOME
 
 echo "NDK: $ANDROID_NDK_HOME"
 PREBUILT_BASE="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt"
@@ -106,6 +157,7 @@ cmake -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="arm64-v8a" \
     -DANDROID_NATIVE_API_LEVEL=29 \
+    -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
     -DCMAKE_AR="$AR_BIN" -DCMAKE_RANLIB="$RANLIB_BIN" \
     -DPython3_EXECUTABLE="$PY3_BIN" \
     -DBUILD_opencv_python3=OFF -DBUILD_opencv_python_bindings_generator=OFF \
@@ -137,9 +189,8 @@ echo "Building the rest..."
 # that sub-project even starts, so a failure there is tolerated and verified against explicitly below.
 ninja || echo "ninja reported a failure (likely OpenCV's bundled Gradle sub-project, not the native build) — verifying required artifacts below regardless."
 
-# Filename encodes the OpenCV major version (libopencv_java4.so for 4.x, libopencv_java5.so for
-# 5.x) — found dynamically rather than hardcoded so a future submodule bump within the same major
-# version doesn't need this script edited again.
+# Filename encodes the OpenCV major version — found dynamically rather than hardcoded, so a
+# submodule bump to another major version doesn't need this lookup edited.
 JNI_SO="$(find "$BUILD_DIR" -path "*/jni/arm64-v8a/libopencv_java*.so" -print -quit)"
 JAVA_SRC_DIR="$BUILD_DIR/modules/java_bindings_generator/gen/java/org"
 if [ -z "$JNI_SO" ] || [ ! -d "$JAVA_SRC_DIR" ]; then
@@ -149,43 +200,35 @@ fi
 JNI_SO_NAME="$(basename "$JNI_SO")"
 echo "Built: $JNI_SO_NAME"
 
+# From here on the output changes, so it is no whole build until the end of this script stamps it.
+rm -f "$BUILT_STAMP_FILE"
 mkdir -p "$OUTPUT_DIR/libs/arm64-v8a"
-rm -f "$OUTPUT_DIR/libs/arm64-v8a/libopencv_java"*.so
+# Every library, not just the JNI one: a module this version no longer builds would stay and ship.
+rm -f "$OUTPUT_DIR/libs/arm64-v8a/libopencv_"*.so
 cp "$JNI_SO" "$OUTPUT_DIR/libs/arm64-v8a/$JNI_SO_NAME"
 # libopencv_java<N>.so is built with BUILD_SHARED_LIBS=ON, so it dynamically links against the
 # per-module shared libraries at runtime instead of having them statically linked in — all of them
-# must ship in jniLibs too, or dlopen fails at first use with "library ... not found". geometry,
-# flann, features, ptcloud, and stereo are OpenCV 5.0+ additions (confirmed via `readelf -d
-# libopencv_java5.so`: NEEDED includes all of these, even with calib3d/features2d disabled above —
-# OpenCV 5's java bindings link them unconditionally; absent in OpenCV 4.x, where this loop's set
-# was sufficient) — `cp -f` with a glob so a build against an older OpenCV commit that doesn't
-# produce them doesn't fail the whole script.
-for mod in core imgproc imgcodecs geometry flann features ptcloud stereo; do
+# must ship in jniLibs too, or dlopen fails at first use with "library ... not found". features and
+# stereo are among them: the java bindings link every enabled module that has a Java API, and the
+# calib3d and features2d flags above disable neither of the two. `|| true`, because an OpenCV
+# revision can lack a module of this list, and a failed cp would end this script.
+for mod in core imgproc imgcodecs geometry flann features stereo; do
     cp -f "$BUILD_DIR/lib/arm64-v8a/libopencv_${mod}.so" "$OUTPUT_DIR/libs/arm64-v8a/" 2>/dev/null || true
 done
 STRIP_BIN="$TOOLCHAIN_DIR/bin/llvm-strip"
 [ -x "$STRIP_BIN" ] && "$STRIP_BIN" --strip-unneeded "$OUTPUT_DIR/libs/arm64-v8a/"*.so
+# The loop above passes over a module library that is not where it looks for it. Each library names
+# those it needs, and every one of them has to be here or on the platform.
+if ! "$PY3_BIN" "$PROJECT_ROOT/scripts/check_native_pairing.py" "$OUTPUT_DIR/libs/arm64-v8a"; then
+    echo "ERROR: the libraries in $OUTPUT_DIR/libs/arm64-v8a lack what the lines above name. Check $BUILD_DIR for it."
+    exit 1
+fi
 
 # Also copy directly into vox-vision's own jniLibs source set — see the VISION_JNI_DIR comment near
-# the top of this script for why this duplication exists (AGP doesn't reliably propagate a local
-# library module's jniLibs.srcDirs() through to a consuming app module here).
+# the top of this script for why this duplication exists.
 mkdir -p "$VISION_JNI_DIR/arm64-v8a"
 rm -f "$VISION_JNI_DIR/arm64-v8a/libopencv_"*.so
 cp "$OUTPUT_DIR/libs/arm64-v8a/"libopencv_*.so "$VISION_JNI_DIR/arm64-v8a/"
-
-# libonnxruntime.so hits the same arm64-v8a AGP packaging bug (see the VISION_JNI_DIR comment) even
-# though it comes from a normal Maven AAR, not jniLibs.srcDirs() — extracted directly from the AAR
-# already sitting in Gradle's module cache (resolved as part of vendor/ppocr-sdk's own dependency
-# graph) rather than hardcoding a path, since the cache's per-artifact hash directory isn't stable.
-ONNXRUNTIME_VERSION="$(grep '^onnxruntime ' "$PROJECT_ROOT/gradle/libs.versions.toml" | sed 's/.*"\(.*\)".*/\1/')"
-ONNXRUNTIME_AAR="$(find "$HOME/.gradle/caches/modules-2/files-2.1/com.microsoft.onnxruntime/onnxruntime-android/$ONNXRUNTIME_VERSION" \
-    -iname "onnxruntime-android-*.aar" -print -quit 2>/dev/null)"
-if [ -n "$ONNXRUNTIME_AAR" ]; then
-    rm -f "$VISION_JNI_DIR/arm64-v8a/libonnxruntime.so"
-    unzip -o -j "$ONNXRUNTIME_AAR" "jni/arm64-v8a/libonnxruntime.so" -d "$VISION_JNI_DIR/arm64-v8a" >/dev/null
-else
-    echo "WARNING: onnxruntime-android AAR not found in Gradle cache for version $ONNXRUNTIME_VERSION — run a build that resolves vendor/ppocr-sdk's dependencies first, then re-run this script." >&2
-fi
 
 rm -rf "$OUTPUT_DIR/java"
 mkdir -p "$OUTPUT_DIR/java"
@@ -203,7 +246,12 @@ if [ -d "$ANDROID_PKG_DIR" ]; then
     done
 fi
 
-echo "$CURRENT_COMMIT" > "$BUILT_COMMIT_FILE"
+(
+    cd "$PROJECT_ROOT"
+    find "${OUTPUT_DIR#"$PROJECT_ROOT/"}" -type f ! -name '.*'
+    find "${VISION_JNI_DIR#"$PROJECT_ROOT/"}/arm64-v8a" -name 'libopencv_*.so'
+) > "$BUILT_LIST_FILE"
+printf '%s\n' "$STAMP" > "$BUILT_STAMP_FILE"
 
 echo "OpenCV build complete (commit $CURRENT_COMMIT):"
 echo "  $OUTPUT_DIR/libs/arm64-v8a/$JNI_SO_NAME"

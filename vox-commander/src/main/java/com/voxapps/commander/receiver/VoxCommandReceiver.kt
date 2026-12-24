@@ -17,10 +17,10 @@ import org.json.JSONObject
 
 /**
  * Commander's own entry point on the Vox command bus (mirrors vox-notes'/vox-expenses'
- * VoxCommandReceiver) — lets Vox Hub discover Commander too and export/import its settings.
- * Commander doesn't consume [VoxIpc.OP_CREATE]/[VoxIpc.OP_READ] (it's the orchestrator that sends
- * those to satellites, not a domain-owning satellite itself), so only ping/export/import are
- * handled.
+ * VoxCommandReceiver) — lets Vox Hub discover Commander too, export/import its settings and relay
+ * media commands. Commander doesn't consume [VoxIpc.OP_CREATE]/[VoxIpc.OP_READ] (it's the
+ * orchestrator that sends those to satellites, not a domain-owning satellite itself), so only
+ * ping/export/import/media control are handled.
  *
  * Guarded by the shared `com.voxapps.vox.permission.COMMAND` custom permission (declared once in
  * `:core:ipc`'s manifest).

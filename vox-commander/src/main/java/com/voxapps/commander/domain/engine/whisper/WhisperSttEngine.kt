@@ -44,7 +44,7 @@ class WhisperSttEngine(
         .baseUrl(BASE_URL)
         .client(
             // Retrofit's default client would apply OkHttp's own timeouts, which nothing here
-            // chose. Same deadline as every other cloud call, read per request. See [CloudDeadline].
+            // chose. The deadline is the one this engine has in [CloudDeadline], read per request.
             OkHttpClient.Builder()
                 .addInterceptor(CloudDeadline.interceptor(ENGINE_KEY, settingsRepo))
                 .build()

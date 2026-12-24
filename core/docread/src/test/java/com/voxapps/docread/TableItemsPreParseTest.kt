@@ -61,8 +61,9 @@ class TableItemsPreParseTest {
      * on a different line from that row's value, and every column ends up with gaps.
      *
      * The value column is nevertheless complete and correct, and the table's own subtotal row says
-     * what it comes to. Here rows one and four kept all three figures, rows two and three were
-     * split, and the six values still add up to the printed 10.00.
+     * what it comes to. Here the first and the last row kept all three figures and the others lost
+     * one or two of theirs, to another line or altogether, and the values still add up to the
+     * printed subtotal.
      */
     private val wrappedTable = """
         First service line | - | 2 | 2.35 | 4.70 | -
@@ -111,9 +112,9 @@ class TableItemsPreParseTest {
      * the first line, quantities and unit prices scattered across lines by wrapped descriptions,
      * two columns of money, and the table's own subtotal row closing it.
      *
-     * Twelve of the seventeen rows carry a value, and only those are items. Both money columns prove
-     * themselves against the subtotal row — 18.36 of value and 3.85 of tax are each printed there —
-     * which is the case the larger-column rule exists to settle.
+     * Twelve of the seventeen rows carry a value, and only those are items. Both money columns
+     * prove themselves against the subtotal row, which prints what each of them comes to, and that
+     * is the case the larger-column rule exists to settle.
      */
     private val photographedTable = """
         2 4 | 0 | 3 | - | - | 0.99

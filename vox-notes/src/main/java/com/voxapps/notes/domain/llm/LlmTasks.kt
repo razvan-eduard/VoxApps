@@ -12,15 +12,17 @@ object LlmTasks {
 
     /** A spoken note sent for the same cleanup a scan gets (title/category/tidied text) — its own
      *  task rather than [NOTE_SCAN_CLEANUP] because the two reply paths part ways on failure: an
-     *  unreadable voice reply commits the raw transcript, a scan one manages its retained photo. */
+     *  unreadable voice reply commits the text that was asked about, a scan one manages its retained
+     *  photo. */
     const val NOTE_PARSE = "NOTE_PARSE"
     const val NOTE_DEDUPLICATION = "NOTE_DEDUPLICATION"
 
     /** Live Vision capture for an "add an attachment" action (single/stitch/batch — see
      *  [com.voxapps.ipc.VoxOcrRequest.captureMode]) — see
      *  [com.voxapps.attachments.ui.rememberVisionCaptureLauncher]. Notes always requests
-     *  produceOCR=false for this (camera quality only, no OCR capability here), so
-     *  [com.voxapps.notes.receiver.OcrResultReceiver] just stages the photo(s) and commits
-     *  AttachmentEntity row(s), nothing more. Task string shape: "$NOTE_ATTACHMENT_CAPTURE:$noteId". */
+     *  produceOCR=false for this (camera quality only, no OCR capability here). Vision heeds that for
+     *  a single shot alone; a stitch or batch reply carries text all the same.
+     *  [com.voxapps.notes.receiver.OcrResultReceiver] reads none of it: it just stages the photo(s)
+     *  and commits AttachmentEntity row(s). Task string shape: "$NOTE_ATTACHMENT_CAPTURE:$noteId". */
     const val NOTE_ATTACHMENT_CAPTURE = "NOTE_ATTACHMENT_CAPTURE"
 }

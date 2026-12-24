@@ -1,9 +1,6 @@
 package com.voxapps.calendarapp.domain.localization
 
-/**
- * Languages Vox Calendar ships a translation file for (see `assets/translations/`) and offers in the
- * language picker.
- */
+/** Language codes. Nothing reads the list, and `assets/translations/` holds more than it names. */
 object SupportedLanguages {
     val ALL = listOf("en", "ro")
 }

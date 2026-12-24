@@ -1,11 +1,11 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
 }
 
 android {
     namespace = "com.voxapps.design"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
@@ -42,5 +42,4 @@ dependencies {
     implementation(libs.androidx.activity.compose)
 
     testImplementation(libs.junit)
-    testImplementation(libs.mockk)
 }

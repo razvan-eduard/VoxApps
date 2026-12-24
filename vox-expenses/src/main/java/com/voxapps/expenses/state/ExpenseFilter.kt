@@ -15,14 +15,16 @@ fun sortKeyOf(sort: SortMode): String = when (sort) {
 }
 
 /**
- * Pure filtering/sorting of expenses by category + date range + bank + vendor + sort direction.
+ * Pure filtering/sorting of expenses by category, date range, bank, vendor, location, amount,
+ * account, currency and sort direction.
  *
- * The main list no longer runs whole through here: everything SQL can express — category, dates,
- * amount, account family, currency, sort — narrows inside
- * [com.voxapps.expenses.data.ExpenseDao.observeFiltered], and only
- * [residual] runs up here, on the already-narrowed rows. [apply] remains the complete in-memory
- * form — the reference the tests pin, and the path for callers holding a list rather than the
- * database — and routes through [residual] so the two cannot drift apart.
+ * The main list narrows in three places: everything SQL can express — category, dates, amount,
+ * account family, currency, sort — inside [com.voxapps.expenses.data.ExpenseDao.observeFiltered] and
+ * [com.voxapps.expenses.data.ExpenseDao.pagedFiltered], then [residualMatches] on the
+ * already-narrowed rows, and beside it, in the state manager, the device and the needs-attention
+ * toggle. [apply] is the complete in-memory form of the first two, the reference the tests pin. It
+ * routes through [residual], so bank, vendor and location are decided by [residualMatches] on both
+ * paths.
  */
 object ExpenseFilter {
     fun apply(
@@ -66,8 +68,8 @@ object ExpenseFilter {
     /**
      * The three narrows SQL cannot express faithfully: [FilterValue] folds case the Unicode way
      * (SQLite's NOCASE and LIKE fold ASCII alone, and the names here carry diacritics), and a
-     * record's bank lives on its account, not on the row. Runs after the query has already done
-     * the heavy narrowing, so it touches the small remainder.
+     * record's bank lives on its account, not on the row. Runs after the rest of the narrowing, so
+     * it touches the small remainder.
      */
     fun residual(
         expenses: List<ExpenseWithDetails>,

@@ -13,13 +13,12 @@ import kotlin.math.sin
  *
  * The picker defaults to [androidx.compose.foundation.shape.CircleShape]; passing [Star] instead
  * lets a caller mark a whole picker as "special" without adding a boolean the shared component would
- * have to interpret — vox-calendar uses it so the Main calendar's color reads as a star everywhere
- * it appears (picker swatches and the sidebar dot alike).
+ * have to interpret — vox-calendar passes it for the Main calendar, whose sidebar dot is a star too.
  */
 object VoxSwatchShapes {
 
     /** Ratio of the inner (valley) radius to the outer (point) radius. 0.42 keeps the arms broad
-     *  enough to still read as a solid color fill at the ~12dp sizes the sidebar uses, where a
+     *  enough to still read as a solid color fill at the small sizes of a list row's marker, where a
      *  spindlier star turns into visual noise. */
     private const val INNER_RADIUS_RATIO = 0.42f
     private const val POINTS = 5

@@ -1,23 +1,28 @@
 name: Instrumented Tests
 
-# The only tests that can catch a native-linking regression run on a device, and until this
-# workflow nothing ran them — the suite guarding against exactly the failure class that reached
-# releases twice was never executed. Weekly rather than per-push: the native surface changes
-# rarely, and CI already compiles these sources on every push, which is what catches ordinary
-# drift.
+# The tests that load Commander's native libraries need a device: its linker resolves each library
+# they load, so one of those that does not link fails there, and passes every unit test. `vox check
+# pairing` in ci.yml looks for such a fault without loading anything, in every library of the APKs
+# built there, also in those that no test here loads. Those APKs hold no libllama.so and no
+# libwhisper.so, since ci.yml builds with -PvoxSkipNativePrep. Weekly rather than per-push: the
+# native surface changes rarely, and CI compiles these sources on every push to main, which is what
+# catches ordinary drift.
 #
 # Ubuntu + KVM rather than a Mac: GitHub's hosted arm64 macOS runners cannot nest a VM (HVF
 # reports HV_UNSUPPORTED), so an arm64 AVD never boots there. An x86_64 Android 11 google_apis
 # image runs arm64-v8a libraries through the system image's ARM binary translation instead —
-# which carries commander's whole native set, and is the only hosted-runner path that executes
-# these libraries at all.
+# which carries the libraries of Commander that these tests load, and is the only hosted-runner path
+# that executes them at all.
 #
-# Commander only. Translation has a fidelity ceiling: vision's OpenCV load crashes the translated
-# process while passing on real arm64, so its connected test runs where real arm64 exists —
+# Commander is the one app whose native libraries are tested here; :core:apppicker runs too, with
+# the UI tests of its card. Translation has a fidelity ceiling: vision's OpenCV load crashes the
+# translated process while passing on real arm64, so its connected test runs where real arm64
+# exists —
 #     ANDROID_SERIAL=<arm64 avd> ./gradlew :vox-vision:connectedDebugAndroidTest
 #
-# NativeCrashReproductionTest is excluded: its *_crashReproduction tests bring the process down on
-# purpose (they exist to prove tombstone patterns reproduce) and are run one at a time by hand.
+# NativeCrashReproductionTest is excluded: some of its tests provoke a native crash where the device
+# or the code allows one, and a crash takes the process of the whole run down. They are run one at a
+# time by hand.
 
 on:
   schedule:
@@ -53,41 +58,41 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Set up JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
-      # -PvoxSkipNativePrep below skips both native engines, and whisper stays skipped (its
-      # runtime is downloaded at test time anyway). The llama build is compiled here on purpose:
-      # LlamaBridgeSmokeTest is what answers whether libllama.so executes under this emulator's
-      # ARM binary translation, and it can only ask that with the library in the APK. The
-      # library is a hybrid CPU+OpenCL build; its GPU inputs are repo-pinned submodules
-      # (Khronos headers + ICD loader link stub), so no host GPU packages are installed here.
-      # The script initializes the llama.cpp submodule itself on a bare checkout.
-      # sdkmanager is not on the bare runner's PATH — the emulator action below manages its own
-      # SDK, so this workflow never needed it before the llama build did. Same setup step the
-      # sync workflows use.
+      # -PvoxSkipNativePrep below skips both native engines, and whisper stays skipped: no test of
+      # this run loads it. The llama build is compiled here on purpose: LlamaBridgeSmokeTest is what
+      # answers whether libllama.so executes under this emulator's ARM binary translation, and it
+      # can only ask that with the library in the APK. The library is a hybrid CPU+OpenCL build; its
+      # GPU inputs come from this repository (the Khronos headers, a pinned submodule, and a dlopen
+      # shim as the import library, built from vox-commander/src/main/cpp/opencl-shim), so no host
+      # GPU packages are installed here. The script initializes the llama.cpp submodule itself on a
+      # bare checkout.
+      #
+      # sdkmanager is not on the bare runner's PATH, and the next step calls it for the llama build.
+      # The emulator action below manages its own SDK. Same setup step the sync workflows use.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       - name: Install NDK and CMake for the llama build
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           # From gradle/libs.versions.toml, so this cannot drift from what the scripts resolve.
-          NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml | sed 's/.*"\(.*\)".*/\1/')
+          NDK_VERSION=$(./scripts/vox native ndk-pin)
           sdkmanager --install "ndk;${NDK_VERSION}" "cmake;3.22.1"
 
       - name: Check out the OpenCL build inputs
         run: |
-          # The OpenCL headers are a pinned submodule (the import library is an in-repo dlopen
-          # shim); kernel
-          # embedding needs only python3, which the runner already has.
+          # The OpenCL headers are a pinned submodule. The import library is an in-repo dlopen shim,
+          # and kernel embedding needs only python3, which the runner already has.
           git submodule update --init vendor/OpenCL-Headers
 
       - name: Build libllama.so

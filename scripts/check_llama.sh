@@ -2,15 +2,18 @@
 set -e
 
 # Builds libllama.so (llama.cpp + JNI wrapper, hybrid CPU+OpenCL, static ggml) and deploys it
-# beside the other jniLibs. Same shape as check_whisper.sh. The GPU inputs are repo-pinned
-# submodules, not host packages: the Khronos headers compile in, and the import library ggml links
-# against is a static dlopen shim built once per build tree — nothing OpenCL lands in the
-# final library's DT_NEEDED, and the device's own vendor libOpenCL.so is resolved at first
-# use (declared via uses-native-library), or reported absent as zero platforms. How much runs on the GPU is decided per model load
+# beside the other jniLibs. Same shape as check_whisper.sh. The GPU inputs come from this
+# repository, not from host packages: the Khronos headers, a submodule, compile in, and the import
+# library ggml links against is the static dlopen shim in vox-commander/src/main/cpp/opencl-shim,
+# built once per build tree — nothing OpenCL lands in the final library's DT_NEEDED, and the
+# device's own vendor libOpenCL.so is resolved at first use (declared via uses-native-library), or
+# reported absent as zero platforms. How much runs on the GPU is decided per model load
 # (n_gpu_layers through the JNI), not here.
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/native_rollback.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/native_rollback.sh"
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LLAMA_DIR="$PROJECT_ROOT/vox-commander/src/main/cpp/llama.cpp"
@@ -33,37 +36,18 @@ for arg in "$@"; do
     esac
 done
 
-perform_rollback() {
-    log_error "🚨 BUILD FAILED! Initiating automatic rollback..."
-
-    if [ -n "$PREVIOUS_GIT_REV" ]; then
-        log_warn "🔄 Rolling back llama.cpp source to revision: $PREVIOUS_GIT_REV"
-        cd "$LLAMA_DIR" || exit 1
-        git checkout "$PREVIOUS_GIT_REV" --quiet
-    fi
-
-    # Only this engine's binary: the directory also holds whisper's libraries, which are not ours
-    # to restore.
-    if [ -f "$BACKUP_DIR/libllama.so" ]; then
-        log_warn "📦 Restoring previous stable libllama.so to jniLibs..."
-        mkdir -p "$PROJECT_JNI_DIR"
-        cp "$BACKUP_DIR/libllama.so" "$PROJECT_JNI_DIR/"
-    fi
-
-    log_info "✅ Rollback complete. Application remains functional at previous stable state."
-    exit 1
-}
-
 # --- 1. PRE-CHECK & SOURCE SNAPSHOT ---
 if [ ! -f "$LLAMA_DIR/CMakeLists.txt" ]; then
     log_blue "🔄 Missing llama.cpp sources. Initializing submodule..."
-    # -C "$PROJECT_ROOT": the pathspec is relative to the repo root and Gradle runs this script
-    # from the module directory (same trap check_whisper.sh documents).
-    git -C "$PROJECT_ROOT" submodule update --init --recursive "vox-commander/src/main/cpp/llama.cpp"
+    # -C "$PROJECT_ROOT": the pathspec is relative to the repo root, and a direct run of this script
+    # starts in the caller's folder.
+    git -C "$PROJECT_ROOT" submodule update --init "vox-commander/src/main/cpp/llama.cpp"
 fi
 
 cd "$LLAMA_DIR" || exit 1
-PREVIOUS_GIT_REV=$(git rev-parse HEAD)
+# From this call on, an exit with a non-zero status puts back the revision and the library this
+# run changed, whether an `exit 1`, a command failing under `set -e` or a signal makes it.
+vox_native_snapshot_source "llama.cpp" "$LLAMA_DIR"
 
 git fetch --tags > /dev/null 2>&1
 # llama.cpp releases are b-number tags, not semver.
@@ -93,34 +77,53 @@ if [ "$LATEST_STABLE_TAG" != "$CURRENT_HEAD_TAG" ] && [ "$LATEST_STABLE_TAG" != 
 fi
 
 # --- 2. BINARY SNAPSHOT ---
-if [ -f "$PROJECT_JNI_DIR/libllama.so" ]; then
-    log_blue "📸 Creating safety backup of current libllama.so..."
-    mkdir -p "$BACKUP_DIR"
-    cp "$PROJECT_JNI_DIR/libllama.so" "$BACKUP_DIR/"
-fi
+# Only this engine's library: the directory also holds whisper's libraries, which this build
+# neither deploys nor restores.
+log_blue "📸 Creating safety backup of current libllama.so..."
+vox_native_snapshot_libs "$PROJECT_JNI_DIR" "$BACKUP_DIR" "libllama.so"
 
 # --- 3. BUILD EXECUTION ---
 NDK_PATH=$(vox_android_ndk) || {
-    # vox_android_ndk has already said which version is wanted and how to get it; repeating
-    # "install an NDK" here would contradict it, since any NDK is exactly what will not do.
-    log_error "❌ The pinned Android NDK is not available."
-    log_error "   The line above says which version and how to install it."
+    # vox_android_ndk has already said why it gives no NDK: the pinned version and how to install
+    # it, an override that names no folder, or no SDK to look in. This line marks where the build
+    # stops.
+    log_error "❌ No Android NDK this build may use: the lines above say why."
     exit 1
 }
+
+# The deploy step strips the library with this tool, which a Windows NDK names llvm-strip.exe. It
+# is looked for here, before a build tree is cleaned or anything is compiled, so an NDK without it
+# stops the build at once. `find -L`: this folder, or one below it, can be a symlink, as in an SDK
+# tree assembled from them, and a find that follows none matches nothing there.
+STRIP_TOOL=$(find -L "$NDK_PATH/toolchains/llvm/prebuilt" \
+    \( -name "llvm-strip" -o -name "llvm-strip.exe" \) | head -1)
+if [ -z "$STRIP_TOOL" ]; then
+    log_error "❌ No llvm-strip under $NDK_PATH/toolchains/llvm/prebuilt."
+    log_error "   The deploy needs it, so the build stops before it compiles."
+    exit 1
+fi
+
+# From here on the run writes both trees from the sources that are checked out, so a rollback that
+# checks the sources out removes both. A stop above this line leaves them as an earlier build
+# configured them.
+vox_native_build_trees "$WRAPPER_DIR/$BUILD_DIR" "$OPENCL_STAGE_DIR"
 
 if [ "$UPGRADE_TRIGGERED" = true ] || [ "$FORCE_REBUILD" = true ]; then
     log_warn "🔥 Cleaning build directory..."
     # :? — refuse to run at all rather than delete from / if either is somehow empty.
     rm -rf "${WRAPPER_DIR:?}/${BUILD_DIR:?}"
+    # The OpenCL stub's tree goes with the build tree, so the stub below is built again.
+    rm -rf "${OPENCL_STAGE_DIR:?}"
 fi
 
 mkdir -p "$WRAPPER_DIR/$BUILD_DIR"
 cd "$WRAPPER_DIR/$BUILD_DIR" || exit 1
 
 # --- 3a. OPENCL IMPORT STUB (once per build tree) ---
-# find_package(OpenCL) inside ggml wants a library file to exist at configure time, so the ICD
-# loader is cross-compiled first into its own tree. It is an import library only: never deployed,
-# never hashed, never shipped — the device's vendor driver is what actually answers at runtime.
+# ggml's OpenCL backend links against this library, so it is cross-compiled first, into its own
+# tree. It is a static archive: its code goes into libllama.so, and the archive itself is not
+# deployed. Its source is an input of the build pin (scripts/lib/build_pin.sh). The device's vendor
+# driver is what actually answers at runtime.
 OPENCL_STUB_LIB="$OPENCL_STAGE_DIR/libOpenCL.a"
 if [ ! -f "$OPENCL_STUB_LIB" ]; then
     log_info "⚙️ Building the OpenCL dlopen shim (static import library, arm64)..."
@@ -146,13 +149,16 @@ if [ ! -f "CMakeCache.txt" ]; then
       -DCMAKE_BUILD_TYPE=Release \
       -DOpenCL_INCLUDE_DIR="$OPENCL_HEADERS_DIR" \
       -DOpenCL_LIBRARY="$OPENCL_STUB_LIB"; then
-        perform_rollback
+        # cmake writes its cache for a configure that fails too. Without the cache the next run
+        # configures again.
+        rm -f CMakeCache.txt
+        exit 1
     fi
 fi
 
 log_info "🚀 Compiling..."
 if ! cmake --build . --config Release -j 8; then
-    perform_rollback
+    exit 1
 fi
 
 # --- 4. VERIFICATION & DEPLOYMENT ---
@@ -165,28 +171,13 @@ if [ -f "$LIB_LLAMA" ] && nm -D "$LIB_LLAMA" | grep -q "Java_com_voxapps_llamacp
     log_info "✅ Integrity check passed. Deploying..."
     mkdir -p "$PROJECT_JNI_DIR"
     cp "$LIB_LLAMA" "$PROJECT_JNI_DIR/"
-    # Stripped at deploy time: this library ships as a release asset, so it never passes through
-    # AGP's strip task — unstripped it is ~60 MB of debug symbols around ~8 MB of code. The dynamic
-    # (Java_*) symbols survive; the unstripped original stays in the build directory for
+    # Stripped at deploy time: publish_llama_libs.sh uploads this file as it is, so the release
+    # asset never passes through AGP's strip task, and unstripped it is mostly debug symbols. The
+    # dynamic (Java_*) symbols survive; the unstripped original stays in the build directory for
     # symbolication.
-    STRIP_TOOL=$(find "$NDK_PATH/toolchains/llvm/prebuilt" -name "llvm-strip" | head -1)
-    if [ -n "$STRIP_TOOL" ]; then
-        "$STRIP_TOOL" --strip-unneeded "$PROJECT_JNI_DIR/libllama.so"
-    fi
+    "$STRIP_TOOL" --strip-unneeded "$PROJECT_JNI_DIR/libllama.so"
     log_info "🎉 build successful and deployed ($(du -h "$PROJECT_JNI_DIR/libllama.so" | cut -f1) stripped)."
-
-    # --- 5. PUBLISH TO GITHUB RELEASES (DLC) ---
-    # Only publish when a rebuild actually happened (upgrade or force-rebuild)
-    if [ "$UPGRADE_TRIGGERED" = true ] || [ "$FORCE_REBUILD" = true ]; then
-        log_blue "📦 Publishing updated libs to GitHub releases (DLC)..."
-        if "$PROJECT_ROOT/scripts/publish_llama_libs.sh"; then
-            log_info "✅ Libs published to GitHub releases."
-        else
-            log_warn "⚠️ Failed to publish libs to GitHub releases. DLC download may be outdated."
-            log_warn "   You can publish manually: ./scripts/vox release publish-llama-libs"
-        fi
-    fi
 else
     log_error "❌ Integrity check FAILED!"
-    perform_rollback
+    exit 1
 fi

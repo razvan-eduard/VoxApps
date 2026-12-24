@@ -24,37 +24,32 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * Instrumented tests that reproduce the three native crash patterns found in tombstones.
+ * Instrumented tests for three patterns of native crash.
  *
- * **WARNING:** Some tests in this class intentionally trigger native crashes (SIGSEGV/SIGILL).
- * These tests are designed to FAIL (crash the process) to confirm the bug exists.
- * They are annotated with @Test and named with `_crashReproduction` suffix.
+ * **WARNING:** Some tests in this class provoke a native crash (SIGSEGV/SIGILL) where the device or
+ * the code allows one. It takes the process of the whole test run down, and the test fails by
+ * process death. They are annotated with @Test, and their names end in `_crashReproduction` or
+ * `_sigillCrashReproduction`.
  *
  * Run these tests individually:
  *   ./gradlew connectedAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.voxapps.commander.NativeCrashReproductionTest#testName
  *
- * Tombstone patterns reproduced:
+ * The patterns:
  *
- * 1. **On-device LLM SIGSEGV** (tombstone_08-11, 16-21):
- *    - Signal 11 (SIGSEGV), null pointer dereference at 0x0
- *    - Originally reproduced against MediaPipe GenAI's libllm_inference_engine_jni.so →
- *      LlmTaskRunner.nativePredictSync; the engine has since been migrated to llama.cpp
- *      (libllama.so via LlamaBridge, documented not thread-safe). This test exists to prove the
- *      Mutex in LocalLlmInterpreter is load-bearing regardless of which engine backs it.
- *    - Thread: DefaultDispatch (Dispatchers.IO coroutine)
- *    - Root cause (as originally diagnosed): concurrent access to a shared session/conversation
- *      object from multiple coroutines
+ * 1. **On-device LLM SIGSEGV:**
+ *    - Concurrent access to one model/context handle of llama.cpp (libllama.so via LlamaBridge,
+ *      documented not thread-safe) from multiple coroutines
+ *    - The Mutex in LocalLlmInterpreter keeps the calls apart, and the test exists to catch a
+ *      regression in it
  *
- * 2. **Whisper.cpp SIGILL** (tombstone_12-15):
- *    - Signal 4 (SIGILL), illegal instruction
- *    - In libwhisper.so → ggml_cpu_init → ggml_backend_cpu_reg
- *    - Thread: DefaultDispatch
- *    - Root cause: ggml backend registry using unsupported CPU instruction on Honor N39
+ * 2. **Whisper.cpp SIGILL:**
+ *    - An instruction in libwhisper.so that the CPU of the device does not support, run while ggml
+ *      registers its CPU backend (ggml_backend_cpu_reg → ggml_cpu_init)
  *
- * 3. **Vulkan probe SIGSEGV** (tombstone_00-07):
- *    - Signal 11 (SIGSEGV) in com.voxapps.commander:gpuprobe process
- *    - In Vulkan inference during whisper_init_with_params
- *    - Root cause: GPU driver incompatibility, already handled by GpuProbeService isolation
+ * 3. **GPU probe crash:**
+ *    - A GPU driver that crashes during inference
+ *    - GpuProbeService runs in the process com.voxapps.commander:gpuprobe, so the main process
+ *      survives it
  */
 @RunWith(AndroidJUnit4::class)
 class NativeCrashReproductionTest {
@@ -71,19 +66,19 @@ class NativeCrashReproductionTest {
     // ================================================================
 
     /**
-     * Reproduces tombstone pattern #3: SIGSEGV originally found in MediaPipe's
-     * LlmTaskRunner.nativePredictSync, now re-run against llama.cpp's context via LlamaBridge.
+     * Pattern 1, against llama.cpp's context via LlamaBridge.
      *
-     * Multiple concurrent coroutines calling processCommand() on Dispatchers.IO race on the
-     * shared model/context handle inside LocalLlmInterpreter. The bridge is documented not
+     * Multiple concurrent coroutines call processCommand(), which runs on Dispatchers.IO and needs
+     * the shared model/context handle inside LocalLlmInterpreter. The bridge is documented not
      * thread-safe — the Mutex in LocalLlmInterpreter is the only thing standing between this
      * and a crash, which is exactly what this test exists to catch a regression in.
      *
-     * **Expected result:** Process crash (SIGSEGV) — test will fail with process death.
-     * If the test PASSES without crash, the concurrency issue has been fixed (or the Mutex is
-     * doing its job).
+     * **Expected result:** The test PASSES: the Mutex runs the calls one after the other. Without
+     * it they use the handle at the same time, which can crash the process (SIGSEGV) — the test
+     * then fails with process death.
      *
-     * Prerequisites: A downloaded LLM model (e.g., qwen2.5-0.5b-q8) must exist.
+     * Prerequisites: A model of the llama.cpp engine must be downloaded and selected. With no model
+     * selected or none on disk the test returns early and passes.
      */
     @Test
     fun `llm_concurrentPredictSync_crashReproduction`() = runBlocking {
@@ -107,13 +102,13 @@ class NativeCrashReproductionTest {
 
         android.util.Log.i("NativeCrashTest", "Starting concurrent LLM calls with model: $modelId")
 
-        // Launch 3 concurrent processCommand calls — this races on engine/baseConversation
-        // On device with real native libs, this would trigger a crash if the Mutex weren't there
+        // Launch 3 concurrent processCommand calls — without the Mutex they would load the model
+        // and decode on one handle at the same time, which can crash the process
         val results = (1..3).map { i ->
             async { interpreter.processCommand("play song number $i") }
         }.awaitAll()
 
-        // If we reach here without crash, the concurrency issue is fixed
+        // Reached only when none of the calls crashed the process
         android.util.Log.i("NativeCrashTest", "Concurrent LLM calls completed without crash: $results")
     }
 
@@ -122,25 +117,22 @@ class NativeCrashReproductionTest {
     // ================================================================
 
     /**
-     * Reproduces tombstone pattern #2: SIGILL in libwhisper.so → ggml_cpu_init.
+     * Pattern 2: SIGILL in libwhisper.so → ggml_cpu_init.
      *
-     * Whisper.cpp's ggml backend registry tries to detect CPU features and
-     * may execute an instruction not supported by the device's SoC
-     * (Honor N39 / Snapdragon 7 Gen 1).
+     * Whisper.cpp's ggml backend registry sets up its CPU backend the first time the process asks
+     * it for anything, here to create the context. That may execute an instruction not supported by
+     * the device's SoC, if ggml is compiled for CPU features that the SoC lacks.
      *
-     * **Expected result:** Process crash (SIGILL) — test will fail with process death.
-     * If the test PASSES without crash, the SIGILL issue has been fixed
-     * (e.g., ggml compiled with correct CPU flags).
+     * **Expected result:** The test PASSES: the context is created. An unsupported instruction
+     * crashes the process (SIGILL), and the test fails with process death.
      *
-     * Prerequisites: Whisper native libraries must be loaded (system or downloaded).
+     * Prerequisites: Whisper native libraries must be loaded (system or downloaded), and the model
+     * base.bin must be downloaded. Without that file the test returns early and passes.
      */
     @Test
     fun `whisper_ggmlCpuInit_sigillCrashReproduction`() {
         android.util.Log.i("NativeCrashTest", "Starting Whisper ggml_cpu_init — may SIGILL on this device")
 
-        // This calls whisper_init_from_file_with_params which goes through:
-        // ggml_backend_dev_count → ggml_backend_registry → ggml_backend_cpu_reg → ggml_cpu_init
-        // If ggml_cpu_init uses an unsupported instruction, SIGILL occurs here
         val modelDir = context.getExternalFilesDir(null)
         val modelFile = File(modelDir, "base.bin")
 
@@ -149,10 +141,12 @@ class NativeCrashReproductionTest {
             return
         }
 
-        // This is the call that triggers SIGILL in ggml_cpu_init
+        // This calls whisper_init_from_file_with_params, which goes through:
+        // ggml_backend_dev_count → ggml_backend_registry → ggml_backend_cpu_reg → ggml_cpu_init
+        // If ggml_cpu_init uses an unsupported instruction, SIGILL occurs here
         val whisperContext = WhisperContext.createContextFromFile(modelFile.absolutePath, useGpu = false)
 
-        // If we reach here without crash, the SIGILL issue is fixed
+        // Reached only when ggml_cpu_init ran without a SIGILL
         android.util.Log.i("NativeCrashTest", "Whisper initContext completed without SIGILL")
         assertNotNull("Whisper context should be created", whisperContext)
         whisperContext.release()
@@ -185,7 +179,7 @@ class NativeCrashReproductionTest {
     }
 
     // ================================================================
-    // Pattern 3: Vulkan probe SIGSEGV — already isolated
+    // Pattern 3: GPU probe crash — isolated in a process of its own
     // ================================================================
 
     /**

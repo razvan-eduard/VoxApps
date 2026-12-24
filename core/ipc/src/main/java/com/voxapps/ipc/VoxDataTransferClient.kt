@@ -46,10 +46,11 @@ object VoxDataTransferClient {
     /**
      * Peer-to-peer sync, export side: asks a satellite for one PAGE of everything that's changed
      * since [since] (0/null for a first-ever sync with this peer), restricted by the app's own sync
-     * level and [scopeNames] (container names — null means everything, empty means nothing), forced
-     * to include [forcedUids] (the manual push queue), sliced to [pageSize] records starting after
-     * [cursor] (null for the first page; the reply's `SyncDeltaKeys.NEXT_CURSOR` names the next one,
-     * absent on the last page). See [VoxIpc.OP_SYNC_EXPORT].
+     * level (Calendar has none) and [scopeNames] (container names — null means every entry, an empty
+     * list none, and at the level ALL the list is ignored), forced to include [forcedUids] (the manual
+     * push queue), sliced to [pageSize] records starting after [cursor] (null for the first page; the
+     * reply's `SyncDeltaKeys.NEXT_CURSOR` names the next one, absent on the last page). See
+     * [VoxIpc.OP_SYNC_EXPORT].
      */
     suspend fun requestSyncExport(
         context: Context,
@@ -72,8 +73,9 @@ object VoxDataTransferClient {
     /**
      * Peer-to-peer sync, merge side: hands a satellite a delta page ([deltaJson], the same shape
      * [requestSyncExport] returns) to apply via insert-if-new / last-write-wins-by-updatedAt /
-     * delete-on-tombstone — never [requestImport]'s wipe-and-replace. Inserted rows are stamped
-     * with [sourceDeviceId]/[sourceDeviceName] as their provenance. See [VoxIpc.OP_SYNC_MERGE].
+     * delete-on-tombstone — a row that the page does not name stays, while [requestImport] can delete
+     * it. Inserted rows are stamped with [sourceDeviceId]/[sourceDeviceName] as their provenance. See
+     * [VoxIpc.OP_SYNC_MERGE].
      */
     suspend fun requestSyncMerge(
         context: Context,
@@ -101,9 +103,9 @@ object VoxDataTransferClient {
     ): VoxResult? = send(context, VoxIpc.HUB_PACKAGE, VoxCommand(op = VoxIpc.OP_LIST_SYNC_PEERS), timeoutMs)
 
     /**
-     * Queues [uids] of [sourcePackage]'s records for a one-time push to [peerId] — Hub forces them
-     * into the next export with that peer and attempts a session immediately, best-effort. See
-     * [VoxIpc.OP_ENQUEUE_PUSH].
+     * Queues [uids] of [sourcePackage]'s records for a one-time push to [peerId] — Hub attempts a
+     * session with that peer immediately, best-effort, and a session forces the uids that its caller
+     * found queued into its export. [VoxIpc.OP_ENQUEUE_PUSH] says when the queue is cleared.
      */
     suspend fun enqueueSyncPush(
         context: Context,
@@ -181,11 +183,11 @@ object VoxDataTransferClient {
             setPackage(packageName)
             putExtra(VoxIpc.EXTRA_PAYLOAD, command.toJson())
             // A stopped app — force-stopped, or installed and never opened — receives no broadcast
-            // at all without this, no matter that setPackage targets it, and the caller sees a
-            // timeout indistinguishable from a slow reply. See [VoxAppsDiscovery.ping]'s comment
-            // for the measurement behind it. It matters in both directions here: Hub reaching a
-            // satellite for a scheduled sync, and a satellite reaching Hub for a manual push —
-            // Hub being the app a person opens least.
+            // at all without this, no matter that setPackage targets it. The result is null then,
+            // as it is after a timeout, so the caller cannot tell it from a slow reply. See
+            // [VoxAppsDiscovery.ping]'s comment for what the flag does not cover. It matters in
+            // both directions here: Hub reaching a satellite for a scheduled sync, and a satellite
+            // reaching Hub for a manual push — Hub can be stopped like any other app.
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
         return withTimeoutOrNull(timeoutMs) {

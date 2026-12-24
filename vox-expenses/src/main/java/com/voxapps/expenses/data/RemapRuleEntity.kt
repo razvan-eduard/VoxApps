@@ -17,19 +17,22 @@ import kotlinx.coroutines.flow.Flow
 import org.json.JSONObject
 
 /**
- * A re-map rule (see [com.voxapps.datahygiene.RemapEngine]): WHEN the match fields equal the stored
- * values THEN the set fields are written onto a newly captured expense. [matchJson]/[setJson] are
- * flat org.json objects of fieldId → value ([ExpenseRemapFields] ids), encoded with sorted keys so
- * equal maps always produce equal strings — that string equality is how a proposal checks whether
- * a rule for its pattern already exists. Persisted here (not `:core:datahygiene`) because Room
+ * A re-map rule (see [com.voxapps.datahygiene.RemapEngine]): WHEN every condition of one group of the
+ * trigger holds THEN the set fields are written onto a newly captured expense. [matchJson] is the
+ * trigger, a list of groups of conditions (see [RemapConditionsJson]); [setJson] is a flat org.json
+ * object of fieldId → value ([ExpenseRemapFields] ids). Both are encoded in a sorted order so equal
+ * content always produces equal strings — the equality of [matchJson] is how a proposal checks
+ * whether a rule for its trigger already exists. Persisted here (not `:core:datahygiene`) because Room
  * entities aren't shared across app databases in this codebase — each app owns its own table, same
  * as [DuplicateRuleEntity].
  *
- * [origin] records who wrote the row: [ORIGIN_USER] rows were authored in the rule editor;
- * [ORIGIN_PROPOSED] rows were drafted by [ExpensesRepository.recordRemapPatternSightings] from a
- * repeated edit pattern and are created DISABLED — a proposal never acts until a human reviews and
- * enables it, which is the entire authority model: the machine drafts, only the user activates.
- * A rule applies exactly when [enabled], regardless of origin.
+ * [origin] records who wrote the row: [ORIGIN_USER] is a rule authored in the rule editor, or one
+ * that a migration or a restore converted from a learned row; [ORIGIN_PROPOSED] is one the app wrote.
+ * [ExpensesRepository.recordRemapPatternSightings] drafts it DISABLED from a repeated edit pattern,
+ * and it never acts until a human reviews and enables it; [ExpensesRepository.addAcceptedRename]
+ * writes it ENABLED, since the user has just accepted that rename. That is the entire authority
+ * model: the machine drafts, only the user activates. A rule applies exactly when [enabled],
+ * regardless of origin.
  */
 @Entity(tableName = "remap_rules")
 data class RemapRuleEntity(
@@ -41,12 +44,14 @@ data class RemapRuleEntity(
     val enabled: Boolean = true,
     val sortOrder: Int = 0,
     val updatedAt: Long,
-    /** fieldId → fuzziness level (1..3) for match entries that compare fuzzily; absent = exact.
-     *  Only ever written by the rule editor — proposals always start exact. */
+    /** fieldId → fuzziness level (1..3) for every condition on that field that carries none of its
+     *  own; absent = exact. The rule editor stores the level in the condition and empties this map,
+     *  so it holds levels only for a rule stored without them. Proposals always start exact. */
     val fuzzJson: String = "{}",
     /**
      * fieldId → value the records behind a proposal all carried, offered in the editor as one tap
-     * that narrows the trigger. Written only by [ExpensesRepository.recordRemapPatternSightings].
+     * that narrows the trigger. Filled by [ExpensesRepository.recordRemapPatternSightings]; a restore
+     * carries it over.
      *
      * A drafted rule triggers on the merchant alone, because that is the one thing a later capture
      * is certain to arrive with. Everything else those records had in common is a real narrowing
@@ -66,9 +71,8 @@ data class RemapRuleEntity(
     val alertEnabled: Boolean = false
 ) {
     fun toRemapRule(): RemapRule {
-        // Fuzz stayed a separate column when a rule could only ask about a field once, so it is
-        // keyed by field. A condition carries its own level now; the stored map still answers for
-        // every condition on that field, which is what it always meant.
+        // The column holds one level per field, while a condition can carry a level of its own. The
+        // stored map answers for every condition on that field that carries none.
         val levels = RemapRuleJson.decode(fuzzJson).mapNotNull { (k, v) ->
             v.toIntOrNull()?.takeIf { it > 0 }?.let { k to it }
         }.toMap()
@@ -89,24 +93,26 @@ data class RemapRuleEntity(
 }
 
 /**
- * One record's contribution to an edit pattern: the user saved [recordId] with [fieldId] changed
- * from [beforeText] to [afterText], alongside [companionsJson] (the OTHER set-field edits of that
- * same save, fieldId → set value). One row per (pattern, record) — re-saving the same record
- * replaces its row rather than counting again, so a single record can never accumulate a pattern
- * by itself. When distinct records reach the user's threshold,
- * [ExpensesRepository.recordRemapPatternSightings] drafts the disabled rule and deletes the
- * pattern's rows — the rule, enabled or not, is the durable form from then on.
+ * One record's contribution to an edit pattern: the user saved [recordId] with the changes in
+ * [companionsJson] (set-field id → set value). The pattern is about the vendor that the record had
+ * before the save: [fieldId] is the vendor field, and [beforeText] and [afterText] both hold that
+ * vendor. One row per (pattern, record) — re-saving the same record replaces its row rather than
+ * counting again, so a single record can never accumulate a pattern by itself. When distinct records
+ * reach the user's threshold, [ExpensesRepository.recordRemapPatternSightings] deletes the pattern's
+ * rows. Where they agree on a change and [RemapRuleDao.getByMatch] finds no rule with that vendor
+ * alone as its trigger, it first drafts the disabled rule, which is the durable form from then on.
  */
 @Entity(tableName = "remap_pattern_sightings", primaryKeys = ["patternKey", "recordId"])
 data class RemapPatternSighting(
-    /** fieldId + before + after, normalized — the exact pair IS the pattern's identity. */
+    /** The id of the vendor field + the vendor, normalized — the exact pair IS the pattern's
+     *  identity. */
     val patternKey: String,
     val recordId: Long,
     val fieldId: String,
     val beforeText: String,
     val afterText: String,
-    /** The set-field id/value this pattern writes when it becomes a rule — differs from
-     *  [fieldId]/[afterText] only for category, whose trigger is a name but whose set is an id. */
+    /** One of the changes in [companionsJson]: the first in the order in which the save compares the
+     *  fields, not in that of the map. The rule is drafted from the map and not from this pair. */
     val setFieldId: String,
     val setValue: String,
     val companionsJson: String,
@@ -132,16 +138,16 @@ interface RemapPatternSightingDao {
     suspend fun deleteAll()
 }
 
-/** Hand-rolled org.json (de)serialization for the two rule maps — matches this codebase's existing
- *  convention (no Gson/kotlinx.serialization for stored data). Keys are sorted so the encoding is
- *  canonical: equal maps encode identically, making [RemapRuleDao.getByMatch] a plain string match. */
 /**
- * A rule's conditions, stored as a list so one field can be asked about more than once.
+ * A rule's conditions, stored as a list of groups so one field can be asked about more than once: OR
+ * between the groups, AND inside one.
  *
- * Two shapes are read: a JSON array of `{field,value,fuzz}`, and the flat `{field: value}` object
- * rules were written as before conditions could repeat. The old shape is an AND of one condition per
- * key, which is exactly what it always meant — so it keeps working without being rewritten, and a
- * rule nobody has edited is never touched by a migration that could get it wrong.
+ * Written as a JSON array of groups, each an array of `{field,value,fuzz,op}`, in a canonical order
+ * that makes [RemapRuleDao.getByMatch] a plain string match. Two more shapes are read: a flat array
+ * of such conditions, and a flat `{field: value}` object. Each of them is one group — so a rule stored
+ * in one works without being rewritten, and no migration that could get it wrong has to touch it. Its
+ * string is not the written one, though, so [RemapRuleDao.getByMatch] does not find it by an equal
+ * trigger.
  */
 object RemapConditionsJson {
 
@@ -169,8 +175,8 @@ object RemapConditionsJson {
     /**
      * The groups a stored trigger describes: OR between them, AND inside one.
      *
-     * [levels] supplies the fuzziness a condition is compared at, which lives in its own column for
-     * rules written before a field could be asked about twice.
+     * [levels] supplies the fuzziness, by field, of a condition that carries none of its own — see
+     * [RemapRuleEntity.fuzzJson].
      */
     fun decode(json: String?, levels: Map<String, Int> = emptyMap()): List<List<RemapCondition>> {
         if (json.isNullOrBlank()) return emptyList()
@@ -206,9 +212,8 @@ object RemapConditionsJson {
                         )
                     }).filter { it.isNotEmpty() }
                 }
-                // The original shape, written before conditions could repeat: field → value, all
-                // required. That is one group, which is exactly what it always meant — so a rule
-                // nobody has edited keeps working without a migration that could get it wrong.
+                // A flat object, field → value, all required. That is one group — so a rule stored
+                // like this works without a migration that could get it wrong.
                 else -> {
                     val o = JSONObject(json)
                     listOf(o.keys().asSequence().map { conditionOf(it, o.getString(it), null) }.toList())
@@ -221,6 +226,8 @@ object RemapConditionsJson {
     }
 }
 
+/** Hand-rolled org.json (de)serialization for the flat maps of fieldId → value that a rule and a
+ *  sighting hold. Keys are sorted so the encoding is canonical: equal maps encode identically. */
 object RemapRuleJson {
     fun encode(map: Map<String, String>): String {
         val o = JSONObject()

@@ -53,7 +53,7 @@ object InvoiceTotalsReconciler {
      *
      * A label lost to OCR does not have to cost the field: on a document where the other two are
      * present the third is arithmetic, not a guess. Returns null when fewer than two are known, or
-     * when the one asked for is already there.
+     * when all three are.
      */
     fun deriveMissing(grandTotal: Double?, invoiceTotal: Double?, previousBalance: Double?): Derived? = when {
         grandTotal == null && invoiceTotal != null && previousBalance != null ->
@@ -120,8 +120,9 @@ object InvoiceTotalsReconciler {
      * nothing here may turn the change into someone's unpaid history.
      */
     fun repair(totals: Totals, printed: List<Double>, itemsSum: Double?): Totals {
-        // Only a document that names a carried balance can have one, and only a contradiction is
-        // worth correcting — a reading that already adds up is a reading to leave alone.
+        // Only a document that names a carried balance can have one, and a reading that already
+        // adds up is a reading to leave alone. One that lacks a total is re-paired like one that
+        // contradicts itself.
         if (totals.previousBalance == null || itemsSum == null || itemsSum <= 0.0) return totals
         if (reconcile(totals.grandTotal, totals.invoiceTotal, totals.previousBalance) == Verdict.RECONCILED) {
             return totals
@@ -175,9 +176,10 @@ object InvoiceTotalsReconciler {
      * Line items sum to the net, never to the tax on it. An unlabelled figure cannot say which it
      * is, but the page's own arithmetic can: where the document prints a pair that adds to a third
      * figure, and the smaller of the pair is no more than [MAX_TAX_RATE] of the larger, the smaller
-     * one is the tax and the larger is the net it was computed from. Nothing else on an invoice
-     * stands in that relation — a balance carried forward pairs with the invoice total the same way
-     * arithmetically, but it is not a fraction of it, so the rate bound keeps it.
+     * one is the tax and the larger is the net it was computed from. A balance carried forward
+     * pairs with the invoice total the same way arithmetically. The rate bound keeps it where it is
+     * the larger part, or a greater share of the invoice total than a tax can be; a smaller balance
+     * is removed as if it were tax.
      *
      * This matters because the alternative check is not "is this number plausible" but "do these
      * rows sum to it exactly", and a table read one column across satisfies that perfectly: rows

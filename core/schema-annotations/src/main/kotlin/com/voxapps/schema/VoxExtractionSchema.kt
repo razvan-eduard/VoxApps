@@ -3,11 +3,12 @@ package com.voxapps.schema
 /**
  * Marks a data class as the output shape a satellite's extraction parser expects (e.g. Expenses'
  * `ExpenseParseResultParser.Parsed`) — a KSP processor (`:core:schema-processor`) generates a
- * structural field schema (names, types, nullability) from it at compile time, instead of that field
- * list being hand-typed prose in a prompt builder that can silently drift out of sync with the actual
- * parser. Only the mechanical field shape is generated; domain reasoning (e.g. the distributive/
- * cumulative disambiguation rules) stays hand-authored prose alongside it — see the collapsed
- * voice-command plan's section 4.
+ * structural field schema (names, types, nullability) from it at compile time. The prompt itself
+ * stays hand-authored, its field list as well as its domain reasoning (e.g. the distributive/
+ * cumulative disambiguation rules): no code reads the generated field list, which is there to compare
+ * the prompt and the parser by. Expenses and Calendar read the generated version alone, and send it
+ * as `VoxSatelliteSchema.fieldSchemaVersion`. Notes marks its `Note` entity, which is not the shape
+ * its model answers in, and nothing reads what is generated from it.
  *
  * [version] mirrors `models.json`'s `schema_version` convention: bump it whenever this class's field
  * shape changes. The processor stamps the bumped value into the generated schema so a stale cache is

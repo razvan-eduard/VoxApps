@@ -1,19 +1,19 @@
 package com.voxapps.textmatch.extract
 
 /**
- * The country a document belongs to, read from its own web addresses — and what that makes of its
- * phone numbers.
+ * The country a document belongs to, read from its own web or email address — and what that makes
+ * of its phone numbers.
  *
- * A label prints `www.biovita.ro` beside `Tel: 0748 777 222`: the number is national, and the
- * domain says which nation. The ccTLD → dialing-prefix mapping is a published fact about the
+ * A label prints a `.ro` address beside a phone number without a prefix: the number is national, and
+ * the domain says which nation. The ccTLD → dialing-prefix mapping is a published fact about the
  * world, fixed here as a table the same way ISO 4217 is in [CurrencyCodes] — nothing is guessed
  * and nothing is asked of a model, because nothing needs to be. A generic TLD (`.com`, `.org`)
  * names no country and answers nothing.
  *
- * Completing a number matters because the apps a number is handed to — WhatsApp above all — accept
- * only the full international form. The national trunk zero is dropped on the way (the general
- * rule), except for the countries whose plan keeps it: Italy dials +39 06…, and stripping its zero
- * would build a number that rings nowhere.
+ * Completing a number matters because some of the apps it is handed to — WhatsApp above all —
+ * accept only the full international form. The national trunk zero is dropped on the way (the
+ * general rule), except for the countries marked here as keeping it: Italy dials +39 06…, and
+ * stripping its zero would build a number that rings nowhere.
  */
 object CountryDialing {
 
@@ -38,7 +38,7 @@ object CountryDialing {
         return tld.lowercase().takeIf { it.length in 2..3 && it.all { c -> c.isLetter() } }
     }
 
-    /** The dialing facts [tld] names, or null for a TLD that names no country. */
+    /** The dialing facts [tld] names, or null for a TLD that the table does not hold. */
     fun dialOf(tld: String?): Dial? = TLD_DIALING[tld?.trim()?.lowercase()?.removePrefix(".")]
 
     /**
@@ -55,9 +55,10 @@ object CountryDialing {
     }
 
     /**
-     * Every country-code TLD and its dialing prefix. A closed, published mapping — the two lists
-     * (ccTLDs, E.164 country codes) are both standards, and joining them is transcription, not
-     * judgement. Trunk-zero keepers are marked where the numbering plan says so.
+     * Country-code TLDs and their dialing prefixes, not all of them: one that is missing here
+     * completes no number. The mapping is published — the two lists (ccTLDs, E.164 country codes)
+     * are both standards, and joining them is transcription, not judgement. The trunk zero stays
+     * only where an entry is marked: an unmarked country loses it, whatever its plan says.
      */
     private val TLD_DIALING: Map<String, Dial> = mapOf(
         // Europe

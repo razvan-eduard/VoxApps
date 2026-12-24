@@ -222,9 +222,9 @@ fun SplashLoadingScreen(
                 )
             }
 
-            // Native lib error — currently unreachable in practice since ESSENTIAL_LIBS is empty
-            // (see NativeLibManager), but kept ready with a retry affordance rather than a dead-end
-            // hang, in case a future AGP fix lets essential libs be DLC'd again.
+            // Native lib error (see NativeLibs): a library in the APK does not load, or one that is
+            // not in it cannot be downloaded or, once downloaded, loaded. This screen advances only
+            // when the libraries are ready, so without the retry the error would be a dead end.
             AnimatedVisibility(
                 visible = nativeStatus == NativeLibs.Status.ERROR,
                 enter = fadeIn()

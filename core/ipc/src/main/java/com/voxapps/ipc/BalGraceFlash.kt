@@ -9,23 +9,27 @@ import kotlinx.coroutines.delay
  * hands focus back to the caller.
  *
  * An app the user force-stopped (or never launched since install) is flagged stopped, and a stopped
- * app receives no broadcasts — so an export/import/schema request to it silently returns nothing.
- * Launching its activity clears the flag. The timings below are the load-bearing part:
+ * app receives only the broadcasts sent with [Intent.FLAG_INCLUDE_STOPPED_PACKAGES]. An
+ * export/import/schema request has that flag, so this is the fallback for a target that stays
+ * silent all the same. Launching its activity clears the stopped flag. The timings below are the
+ * load-bearing part:
  *
  * - Each target needs **its own** `startActivity` call. Batching them into one `startActivities`
- *   avoids BAL blocking but never lets the non-final entries actually resume — confirmed via
- *   `dumpsys`, their stopped flag stayed true even though a process had spawned. Only reaching
- *   RESUMED (visible), not merely started, clears it.
- * - [LAUNCH_SETTLE_MS] has to be long enough for a real activity transition, but a delay much past
- *   ~1s pushes the caller's next `startActivity` outside its post-tap background-activity-launch
- *   grace window — confirmed via logcat, "Background activity launch blocked!" appeared at 700ms.
- *   350ms threads that needle for every call in the chain.
+ *   avoids BAL blocking but never lets the non-final entries actually resume — a process spawns for
+ *   them, and their stopped flag stays true. Only reaching RESUMED (visible), not merely started,
+ *   clears it.
+ * - [LAUNCH_SETTLE_MS] has to be long enough for a real activity transition, and short enough to
+ *   keep the caller's next `startActivity` inside its background-activity-launch grace: the time
+ *   until the launched target has covered it, while Android still counts the caller as visible.
+ *   Past that Android can block the launch, and then logs "Background activity launch blocked!".
+ *   The delays add up along the chain: with several targets a later launch, or the return to the
+ *   caller, can still fall outside it, so the caller has to check which targets answer afterwards.
  * - [REFOCUS_SETTLE_MS] then lets the caller's own activity come back to the foreground before the
  *   IPC requests go out.
  *
- * Lives in `:core:ipc` because this is the precondition for the broadcasts this module defines, and
- * the sequence was previously copy-pasted at three call sites across two apps (Hub's export and
- * import retries, Commander's schema refresh) with the tuning rationale written out only once.
+ * Lives in `:core:ipc` because the requests it is the fallback for are this module's, and so that
+ * its callers (Hub's export and import retries, Commander's schema refresh) share one sequence with
+ * one tuning.
  */
 object BalGraceFlash {
     const val LAUNCH_SETTLE_MS = 350L
@@ -34,17 +38,13 @@ object BalGraceFlash {
     /**
      * Launches each of [packages] in turn, then returns focus to [context]'s own app.
      *
-     * Packages with no launcher intent are skipped — there is nothing to flash, and a satellite
-     * without a launchable activity was never in the stopped state to begin with.
+     * Packages with no launcher intent are skipped — there is nothing to flash.
      */
     suspend fun flashThenRefocus(context: Context, packages: Collection<String>) {
-        // startActivity goes through the caller's own [context], deliberately not
-        // context.applicationContext. An Activity context supplies a sourceRecord to the framework's
-        // activity starter and takes an earlier allow-path in the background-activity-launch check;
-        // from an application context the decision falls back to process-state heuristics. Since the
-        // timings above were tuned against observed "Background activity launch blocked!" messages,
-        // the identity of the caller is not a free variable to change. Callers that only have an
-        // application context (Commander's registry) pass that and are unaffected.
+        // Whether a launch is one from the background goes by the app that makes it: its visible
+        // windows, the state of its process, its permissions. The context that startActivity is
+        // called on has no part in that, so the timings above hold alike for Hub, which passes its
+        // Activity, and for Commander's registry, which passes an application context.
         for (pkg in packages) {
             context.packageManager.getLaunchIntentForPackage(pkg)?.let { intent ->
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

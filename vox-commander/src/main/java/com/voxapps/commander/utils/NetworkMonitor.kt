@@ -81,9 +81,9 @@ object NetworkMonitor {
 
         try {
             // The *default* network — the one the system would actually use — rather than a filtered
-            // request. A request that selects for NET_CAPABILITY_INTERNET only ever reports networks
-            // that have it, so the capabilities callback above could report nothing but "online",
-            // and losing internet on a connected Wi-Fi network was invisible.
+            // request. A request reports every network that matches it, and the capabilities
+            // callback above takes over the state of whichever network it is called for, so one
+            // that carries none of the traffic would decide whether the app counts as online.
             connectivityManager?.registerDefaultNetworkCallback(callback ?: return)
         } catch (e: Exception) {
             Logger.log("Failed to register network callback: ${e.message}", TAG)
@@ -94,7 +94,7 @@ object NetworkMonitor {
 
     /**
      * Synchronous connectivity check.
-     * Returns true if there's an active network with internet capability.
+     * Returns true if there's an active network that reaches the internet.
      */
     private fun checkConnectivity(): Boolean {
         val cm = connectivityManager ?: return true // assume online if CM not available
@@ -109,8 +109,8 @@ object NetworkMonitor {
      * NET_CAPABILITY_INTERNET alone is a claim about the transport, not about the connection: it
      * stays set on a Wi-Fi network whose upstream has died, and on a captive portal that intercepts
      * everything. VALIDATED is the answer to the question a user means by "am I online" — Android
-     * has probed this network and traffic got through. Asking only the first is why pulling the
-     * internet from a still-connected Wi-Fi left the app believing it was online.
+     * has probed this network and traffic got through. Asking only the first would count a
+     * still-connected Wi-Fi without internet as online.
      */
     private fun NetworkCapabilities.reachesInternet(): Boolean =
         hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&

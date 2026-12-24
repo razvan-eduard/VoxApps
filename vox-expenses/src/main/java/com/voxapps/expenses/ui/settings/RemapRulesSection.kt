@@ -405,7 +405,7 @@ private fun RemapRuleEditSheet(
 ) {
     var name by remember { mutableStateOf(initial.name) }
     // Alternatives, each a set of conditions that must all hold — see VoxTriggerEditor. A trigger
-    // written before a field could repeat decodes as one alternative, which is what it always meant.
+    // stored without groups, as a flat list or as one value a field, decodes as one alternative.
     var groups by remember {
         mutableStateOf(
             RemapConditionsJson.decode(
@@ -714,8 +714,9 @@ private fun RemapRuleEditSheet(
                             setJson = RemapRuleJson.encode(cleanSet),
                             alertEnabled = alerting,
                             enabled = ruleEnabled,
-                            // Each condition now carries the level it is compared at, so the
-                            // column that held one level per field has nothing left to say.
+                            // Each condition carries the level it is compared at. A level left in
+                            // this column, which holds one per field, would answer for a condition
+                            // on that field that is set to exact.
                             fuzzJson = "{}",
                             updatedAt = System.currentTimeMillis()
                         )

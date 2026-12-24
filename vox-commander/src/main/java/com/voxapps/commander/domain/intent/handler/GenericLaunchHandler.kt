@@ -11,9 +11,11 @@ import com.voxapps.logging.Logger
 
 /**
  * Catch-all handler (registered LAST in IntentRouter). Runs only for intents no specific handler
- * (Search/Audio/Navigation/System/Messaging) claimed — i.e. the "custom" domain from FastMap rules
- * AND any custom-category domain from DefaultApps. Fires the rule's intentAction with the query as
- * an extra, or just launches the resolved default app when no action is specified.
+ * (Satellite/Search/Audio/Navigation/System/Messaging) claimed — i.e. the "custom" domain from
+ * FastMap rules AND any custom-category domain from DefaultApps. The rule's intentAction picks what
+ * is tried: the play, view and search actions have steps of their own below, and any other action
+ * is fired with the query as an extra, unless a Piped search for it has opened a video first. With
+ * no action the target app is just launched, or handed the query if it declares VOX_ACTION.
  */
 class GenericLaunchHandler : IntentHandler {
 
@@ -30,9 +32,9 @@ class GenericLaunchHandler : IntentHandler {
         val action = intent.intentAction
 
         if (action.isNullOrBlank()) {
-            // If the target app declares the Vox contract (e.g. Vox Notes), hand it the command via
-            // a fire-and-forget NATIVE intent so it receives the query — otherwise just launch it.
-            // Loose, opt-in coupling: constants are local (no shared library).
+            // If the target app declares a filter for VOX_ACTION, hand it the command via a
+            // fire-and-forget NATIVE intent so it receives the query — otherwise just launch it.
+            // Loose, opt-in coupling: the app needs the strings below and no shared library.
             if (!query.isNullOrBlank() && fireVoxCommand(context, pkg, intent, query)) return true
             return launchApp(context, pkg)
         }
@@ -58,11 +60,12 @@ class GenericLaunchHandler : IntentHandler {
     }
 
     /**
-     * Approach:
-     * 1. For Spotify: try SpotifyRemoteManager (App Remote SDK) — direct play from search
+     * Approach, by the numbers of the steps below:
+     * 0. A Piped search, whose first video opens in the app as a youtu.be URL
+     * 1. The app's declarative API integration, if it has one that is authorized
      * 2. Fallback: intent with EXTRA_MEDIA_FOCUS + EXTRA_MEDIA_ARTIST
-     * 3. Fallback: plain intent
-     * 4. Last resort: just launch the app
+     * 3. Fallback: plain intent, with the query as its one extra
+     * 4. Last resort: just launch the app, as also happens when there is no query
      */
     private fun playFromSearch(context: Context, pkg: String, query: String?, mediaType: String? = null): Boolean {
         if (query.isNullOrBlank()) {
@@ -89,7 +92,7 @@ class GenericLaunchHandler : IntentHandler {
             return true
         }
 
-        // 3. Fallback: plain intent without extras
+        // 3. Fallback: plain intent, with the query as its one extra
         Logger.log("Focused intent failed, trying plain intent for $pkg", TAG)
         val plainIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             setPackage(pkg)
@@ -235,8 +238,9 @@ class GenericLaunchHandler : IntentHandler {
     companion object {
         private const val TAG = "GenericLaunchHandler"
 
-        // Vox intent contract — declared LOCALLY (no shared library); satellites define the same
-        // strings on their side. Any app that declares this filter can receive Vox commands.
+        // Vox intent contract. Any app that declares this filter can receive Vox commands: it
+        // defines the same strings on its side and needs no shared library. The satellites that
+        // VoxSatelliteRegistry finds take their commands from SatelliteHandler.
         private const val VOX_ACTION = "com.voxapps.action.HANDLE"
         private const val VOX_CATEGORY = com.voxapps.ipc.VoxIpc.CATEGORY_VOX
         private const val VOX_EXTRA_QUERY = "com.voxapps.extra.QUERY"

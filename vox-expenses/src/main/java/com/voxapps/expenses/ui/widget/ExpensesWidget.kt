@@ -82,8 +82,8 @@ import com.voxapps.widget.DaySeparatorLabel
  * Home-screen widget: a snapshot of recent expenses plus quick "Add"/"Scan" actions — lives
  * entirely inside vox-expenses (not centralized in Commander, mirrors vox-calendar's
  * CalendarWidget). The list is read directly from [com.voxapps.expenses.data.ExpensesRepository]
- * rather than [ExpensesUiState.Unlocked.expenses] on purpose: that field is already filtered by
- * whatever category/date/bank/vendor filter happens to be active in the foreground UI, which would
+ * rather than [com.voxapps.expenses.state.ExpensesStateManager.filteredExpenses] on purpose: that
+ * flow is already filtered by whatever filter happens to be active in the foreground UI, which would
  * make the widget's "recent expenses" snapshot silently depend on unrelated in-app UI state — the
  * widget only borrows [ExpensesUiState] to decide Locked vs Unlocked (the same biometric-lock check
  * [com.voxapps.expenses.ui.ExpensesRoot] uses), not its filtered expense list.
@@ -98,12 +98,11 @@ class ExpensesWidget : GlanceAppWidget() {
         }
         val openAppIntent = Intent(context, ExpensesActivity::class.java)
 
-        // Every dynamic value is collected INSIDE the composition, never read into a val out here:
+        // Every dynamic value is read INSIDE the composition, never into a val out here:
         // provideGlance runs once per Glance session, while an updateAll() on a live session only
-        // RECOMPOSES the content lambda — data captured out here would be redrawn verbatim forever,
-        // which is exactly how the widget used to freeze one insert behind until the session was
-        // rebuilt by a process death or launcher restart. As composition state, each flow emission
-        // recomposes with fresh data and Glance republishes the RemoteViews.
+        // RECOMPOSES the content lambda — data captured out here would be redrawn verbatim for as long
+        // as that session lives. As composition state, each flow emission recomposes with fresh data
+        // and Glance republishes the RemoteViews.
         provideContent {
             val uiState by container.expensesStateManager.uiState.collectAsState()
             val allExpenses by container.expensesRepository.expensesWithDetails
@@ -117,11 +116,9 @@ class ExpensesWidget : GlanceAppWidget() {
             val settingsSnapshot by container.settingsRepository.settingsFlow
                 .collectAsState(initial = container.settingsRepository.getSnapshot())
             val locale = Locale.forLanguageTag(settingsSnapshot.language)
-            // Was hoisted above provideContent{} until this widget's own day-total work found it —
-            // the exact anti-pattern the comment above warns about: a session left running across a
-            // Vision/Commander install or uninstall would have shown a stale scan row forever,
-            // rather than catching up on the widget's next unrelated recomposition like everything
-            // else here does.
+            // In here for the reason given above. No flow says that Vision or Commander was installed
+            // or uninstalled, so the scan row catches up on the widget's next recomposition for
+            // another cause; read outside provideContent{}, it would stay stale for the whole session.
             val scanEnabled = VoxAppsDiscovery.isAppInstalled(context, VoxIpc.VISION_PACKAGE) &&
                 VoxAppsDiscovery.isCommanderInstalled(context)
             val pendingCaptures by container.pendingLlmRequestCount.collectAsState(initial = 0)
@@ -151,10 +148,11 @@ class ExpensesWidget : GlanceAppWidget() {
             }
             val recentExpenses = if (uiState is ExpensesUiState.Unlocked) allExpenses else emptyList()
             // What each day's own heading shows spent — outgoing only, the same "Today: X" sense the
-            // persistent notification and the widget's own budget line already use, converted to
-            // home currency the same way BudgetHeadline is so a mixed-currency day still sums to one
-            // figure. Scoped to the same 20 rows RecentExpensesList actually groups and shows — see
-            // its own identical take(20)/groupBy, which this has to mirror to total the same days.
+            // persistent notification uses, converted to home currency so a mixed-currency day still
+            // sums to one figure. An amount without a rate is added as it stands, where BudgetHeadline
+            // leaves out a budget it cannot convert. Scoped to the same 20 rows RecentExpensesList
+            // actually groups and shows — see its own identical take(20)/groupBy, which this has to
+            // mirror to total the same days.
             val dayTotals by produceState<Map<LocalDate, Double>>(
                 emptyMap(), recentExpenses, settingsSnapshot, rateGeneration
             ) {
@@ -187,8 +185,8 @@ class ExpensesWidget : GlanceAppWidget() {
                     borderThicknessDp = settingsSnapshot.widgetBorderThicknessDp,
                     borderColor = Color(settingsSnapshot.widgetBorderColorArgb.toInt()),
                     // todayEffectShowInWidget is a widget-only opt-out, independent of the in-app
-                    // effect — collapsing it to NONE here reuses the existing effect==NONE gate
-                    // below with no signature changes (mirrors CalendarWidget.kt).
+                    // effect — collapsing it to NONE here reuses the effect==NONE gate below (mirrors
+                    // CalendarWidget.kt).
                     todayEffect = if (settingsSnapshot.todayEffectShowInWidget) {
                         settingsSnapshot.todayEffect.toEnumOr(TodayEffect.NONE)
                     } else {
@@ -332,7 +330,7 @@ private fun RecentExpensesList(
         .toList()
         .toMutableList()
 
-    // Ensure Today is always present as the first entry
+    // Ensure Today is always present: a day without rows goes in as the first entry
     if (grouped.none { it.first == today }) grouped.add(0, today to emptyList())
 
     // Widgets (Glance/RemoteViews) can't run the animated pulse the in-app effect uses; this maps

@@ -38,10 +38,10 @@ import com.voxapps.design.picklist.ServicePicklist
 import com.voxapps.design.settings.SettingsSectionCard
 
 /**
- * Home currency + exchange-rate API key (a real secret, stored separately via
- * [ExchangeRateApiKeyStore] — never in the plain DataStore-backed [ExpensesSettings]) and a manual
- * "Fetch rates now" check so Stage 5's conversion infrastructure can be verified without needing the
- * full Reports screen (Stage 7).
+ * Home currency, the currency a new account starts in, and the exchange-rate provider with its API
+ * key (a real secret, stored separately via [ExchangeRateApiKeyStore] — never in the plain
+ * DataStore-backed [ExpensesSettings]). A manual "Fetch rates now" check shows whether the provider
+ * answers with rates for the home currency.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,15 +59,16 @@ fun CurrencySettingsTab(
     var fetching by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
 
-    // The declared currency services, and whichever the user picked. Adding a provider is a schema
-    // edit; this screen only chooses between what is declared — the same arrangement the search
-    // providers use, through the same picklist.
-    // What the records already name, so the account default is chosen from currencies in use.
+    // What the settings and the accounts already name, so the account default is chosen from
+    // currencies in use.
     val accounts by stateManager.bankAccountsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val knownCurrencies = remember(accounts, settings) {
         settings.knownCurrencies(accounts.map { it.currencyCode }).sorted()
     }
 
+    // The declared currency services, and whichever the user picked. Adding a provider is a schema
+    // edit; this screen only chooses between what is declared — the same arrangement the search
+    // providers use, through the same picklist.
     val services = remember { ExternalServiceConfig.currencyServices(context) }
     val service = remember(services, settings.exchangeRateServiceId) {
         ExternalServiceConfig.chosenCurrencyService(context, settings.exchangeRateServiceId)
@@ -91,13 +92,6 @@ fun CurrencySettingsTab(
             )
         }
 
-        // Drawn whatever the count. With one declared provider the button is still the answer to
-        // "where do my rates come from?", and a screen that hides the control until a second entry
-        // arrives is indistinguishable from one where the feature never shipped.
-        //
-        // What appears beneath it — the key field, the reachability test — is decided from what the
-        // provider declares, by the same component the engine and search screens use. Frankfurter
-        // needs no key and shows none; ExchangeRate-API shows both.
         // Beside the app's own currency rather than beside the cards it applies to: both answer
         // "which currency", and a person looking for one of them looks here.
         SettingsSectionCard(languageManager.getString("default_account_currency")) {
@@ -106,9 +100,9 @@ fun CurrencySettingsTab(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            // Offered from what is already in use, plus whatever is typed: a list of every currency
-            // in the world is a list nobody scrolls, and the one a person needs is nearly always one
-            // their own records already name.
+            // Offered from what is already in use: a list of every currency in the world is a list
+            // nobody scrolls, and the one a person needs is nearly always one their own accounts
+            // already name.
             // Three answers in one list: follow the capture, name a currency, or follow the app.
             Picklist(
                 items = listOf(ExpensesSettings.ACCOUNT_CURRENCY_FROM_CAPTURE) + knownCurrencies,
@@ -124,6 +118,13 @@ fun CurrencySettingsTab(
             )
         }
 
+        // Drawn whatever the count. With one declared provider the button is still the answer to
+        // "where do my rates come from?", and a screen that hides the control until a second entry
+        // arrives is indistinguishable from one without the feature.
+        //
+        // What appears beneath it — the key field, the reachability test — is decided from what the
+        // provider declares, by the same component the engine and search screens use. Frankfurter
+        // needs no key and shows none; ExchangeRate-API shows both.
         SettingsSectionCard(languageManager.getString("exchange_rate_provider_label")) {
             ServicePicklist(
                 items = services,

@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The read-command decision, extracted from the BroadcastReceiver so it's unit-testable without
+ * The read-command decision, kept out of the BroadcastReceiver so it's unit-testable without
  * Android (mirrors vox-notes' NotesReadResponder). When biometric is required and the session has
  * expired it returns a locked message and **never touches the DB**; otherwise it snapshots expenses.
  *
@@ -18,8 +18,8 @@ import org.json.JSONObject
  * plain-text format, since the caller needs to render tappable, color-tinted rows (matching the
  * home-screen widget's look) rather than just display text — "id" lets it deep-link straight into
  * this expense's editor (see [com.voxapps.ipc.VoxIpc.EXTRA_EXPENSE_ID]), "colorArgb" (omitted when
- * uncategorized) is the expense's category color. Any caller that never sets [dateFrom]/[dateTo]
- * keeps getting the original human-readable text unchanged.
+ * uncategorized) is the expense's category color. A caller that never sets [dateFrom]/[dateTo] gets
+ * the plain-text format.
  */
 class ExpensesReadResponder(
     private val settingsRepo: ExpensesSettingsRepository,
@@ -30,8 +30,6 @@ class ExpensesReadResponder(
     suspend fun respond(dateFrom: Long? = null, dateTo: Long? = null): VoxResult {
         val settings = settingsRepo.getSnapshot()
         
-        // Fix: If biometric is NOT required, the record is NEVER locked.
-        // Previously, an expired session could block access even if the user turned off biometrics.
         val locked = settings.isBiometricRequired &&
             !sessionManager.isSessionValid(settings.sessionTimeoutMinutes)
             

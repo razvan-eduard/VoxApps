@@ -6,9 +6,10 @@ import com.voxapps.design.filter.VoxRange
  * Which narrowings are in force, named, in a fixed order.
  *
  * The order is the point: a person reads this button many times a day, and a summary that reorders
- * itself as filters come and go makes them re-read it every time. Category first because it is the
- * broadest, then the three names, then the dates, then the sort — which comes last because it
- * changes what the list *shows first*, not what it contains.
+ * itself as filters come and go makes them re-read it every time. The needs-attention label and the
+ * device come first, then the category because it is the broadest of the filters, the three names,
+ * the amount, the account or the currency, the dates, and then the sort — which comes last because
+ * it changes what the list *shows first*, not what it contains.
  */
 object ExpenseFilterSummary {
 

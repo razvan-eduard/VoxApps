@@ -11,14 +11,13 @@ import kotlinx.coroutines.sync.withLock
 /**
  * The mechanics every engine needs and none should write for itself.
  *
- * Template Method, the same shape [com.voxapps.commander.receiver.VoxExportImportHandler] already
- * uses: the orchestration here is `final`, and an engine supplies only the two steps that genuinely
- * differ — [onLoad] and [onUnload].
+ * Template Method, the same shape [com.voxapps.backup.VoxExportImportHandler] uses: the
+ * orchestration here is `final`, and an engine has to supply only the two steps that genuinely
+ * differ — [onLoad] and [onUnload]. The other hooks have a default.
  *
- * The load mutex in particular is deliberately *not* an abstract member. Leaving it to each engine
- * is what produced the current situation, where `WhisperCppSttEngine` has a `loadMutex` and
- * `VoskSttEngine.ensureModelLoaded` has no synchronisation at all: two callers can enter its
- * check-then-act and load the same model twice. Because [load] is final, an engine cannot bypass it.
+ * The load mutex in particular is deliberately *not* an abstract member: an engine that left it out
+ * would let two callers into the same check-then-act, and both would load the model. Because
+ * [load] is final, an engine cannot bypass it.
  */
 abstract class BaseVoxEngine : VoxEngine {
 
@@ -31,7 +30,7 @@ abstract class BaseVoxEngine : VoxEngine {
     private var inUse = 0
     private val useLock = Any()
     // A release that arrived while an inference was inside [withModel] — honored by the last
-    // call out, so native state is never freed under a running inference.
+    // call out, so that it does not free native state under that inference.
     private var releasePending = false
 
     final override suspend fun load(spec: ModelSpec): Boolean = loadMutex.withLock {
@@ -81,7 +80,7 @@ abstract class BaseVoxEngine : VoxEngine {
 
     final override fun unload() {
         // The whole check-and-teardown holds the lock: releasing it between the inUse check and
-        // doUnload() would let an inference begin exactly where the old gap was.
+        // doUnload() would let an inference begin in the gap and lose its model.
         synchronized(useLock) {
             if (inUse > 0) {
                 // Tearing down native state under a running inference fails in the native layer
@@ -133,10 +132,10 @@ abstract class BaseVoxEngine : VoxEngine {
     }
 
     /**
-     * Runs [block] with the model pinned, so a concurrent [unload] defers instead of pulling it out
-     * from underneath. Every engine needs this and each currently invents it: `VoskSttEngine` has an
-     * `isTranscribing` flag, `WhisperCppSttEngine` has one with a delicate read order documented in
-     * a comment, and `OpenWakeWordEngine`'s equivalent is not even `@Volatile`.
+     * Runs [block] with the model pinned: a concurrent [unload] is skipped and a concurrent
+     * [release] is put off to the last call out, so neither pulls the model out from underneath.
+     * It is here for any engine to use: a busy flag of its own would have to get the order of its
+     * reads against the teardown right by itself.
      */
     protected suspend fun <R> withModel(block: suspend () -> R): R {
         synchronized(useLock) { inUse++ }

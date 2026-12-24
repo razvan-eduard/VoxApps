@@ -3,7 +3,7 @@ package com.voxapps.calendarapp.data
 /**
  * Comma-joined string <-> `List<Int>` for [CalendarLayer.reminderOffsetsMinutes] and
  * [CalendarEntry.individualReminderOffsetsMinutes] — a small, fixed preset set (see
- * `EntryEditScreen.REMINDER_PRESETS`), not worth a normalized child table.
+ * `REMINDER_PRESETS` in ReminderOffsetsPicker.kt), not worth a normalized child table.
  */
 object ReminderOffsetsCodec {
     fun encode(offsets: List<Int>): String = offsets.distinct().sorted().joinToString(",")

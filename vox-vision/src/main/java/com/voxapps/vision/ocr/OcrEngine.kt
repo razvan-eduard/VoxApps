@@ -49,10 +49,10 @@ class OcrEngine private constructor(private val paddleOcr: PaddleOCR) {
         // every downstream reader.
         val plain = (if (tableMode) TableReconstructor.plainRowsText(cells) else null)
             ?: RowClusterer.toTextFromCells(cells)
-        // Table mode is strictly ADDITIVE: the plain reading-order text always ships (so a
-        // reconstruction misfire on an unseen format can never degrade what the consumer had
-        // before table mode existed), and the column-aware reconstruction rides behind a marker
-        // for consumers that can validate it deterministically (see expenses' items sum-gate).
+        // Table mode is strictly ADDITIVE: the plain reading-order text always ships, so a
+        // reconstruction misfire on an unseen format cannot degrade it, and the column-aware
+        // reconstruction rides behind a marker for consumers that can validate it deterministically
+        // (see the sum gate of :core:docread's TableItemsPreParse).
         if (tableMode) {
             TableReconstructor.toText(cells)?.let { table ->
                 return@withLock plain + "\n" + TABLE_SECTION_MARKER + "\n" + table
@@ -107,14 +107,14 @@ class OcrEngine private constructor(private val paddleOcr: PaddleOCR) {
         const val TABLE_SECTION_MARKER = com.voxapps.docread.TableItemsPreParse.TABLE_SECTION_MARKER
 
         suspend fun create(context: Context, downloader: VisionModelDownloader): OcrEngine {
-            // No OpenCVUtils.init()/System.loadLibrary() call here deliberately: vox-vision's release
-            // build excludes these libs from the APK (see build.gradle.kts's packaging.jniLibs.excludes)
-            // and downloads them as DLC instead — NativeLibManager.loadAll() already System.load()s
-            // libopencv_java5.so (and its full dependency chain) by absolute path before the splash
-            // screen ever navigates here (gated on NativeLibManager.Status.READY). A second
-            // System.loadLibrary("opencv_java5") call would search the APK's own (deliberately empty)
-            // native lib dir and always throw UnsatisfiedLinkError, even though the library is already
-            // loaded and its JNI bindings already registered.
+            // No OpenCVUtils.init()/System.loadLibrary() call here deliberately:
+            // NativeLibManager.loadAll() already loads libopencv_java5.so (and its full dependency
+            // chain) before the splash screen ever navigates here (gated on
+            // NativeLibManager.Status.READY). A `full` release build of vox-vision excludes these libs
+            // from the APK (see build.gradle.kts's packaging.jniLibs.excludes) and downloads them as
+            // DLC instead. A second System.loadLibrary("opencv_java5") call would there search the
+            // APK's own native lib dir, which does not hold it, and always throw UnsatisfiedLinkError,
+            // even though the library is already loaded and its JNI bindings already registered.
             val paddleOcr = PaddleOCR.create(
                 context = context,
                 config = PaddleOCRConfig(recScoreThresh = 0.0f, recBatchSize = 1),

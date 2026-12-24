@@ -60,9 +60,8 @@ fun ServiceSettingsTab(
     onCancelDownload: () -> Unit,
     downloadProgress: Float?,
     downloadingItem: Any? = null,
-    /** Hand the selected wake-word engine a model of the user's own, for the engines that declare
-     *  they accept one. Was declared and never called, so openWakeWord's custom import — which the
-     *  schema advertises and MainActivity is wired for — had no way in. */
+    /** Starts the import of a model of the user's own. The button for it shows only when this is
+     *  given and the selected wake-word engine declares that it accepts one. */
     onImportCustomModel: (() -> Unit)? = null,
     refreshTrigger: Int = 0
 ) {
@@ -73,8 +72,8 @@ fun ServiceSettingsTab(
     var showDeleteProfileDialog by remember { mutableStateOf(false) }
 
     // --- DOWNLOAD GUARD STATE (mirrors VoiceEnginesSubTab/IntentEnginesSubTab's own copy of this
-    // pattern — wake-word and Piper voice downloads went straight through with no metered check
-    // at all before this, unlike every other model picker in the app) ---
+    // pattern — wake-word and Piper voice downloads get the metered check that every other model
+    // picker in the app has) ---
     var showMeteredWarning by remember { mutableStateOf(false) }
     var showWifiOnlyBlocked by remember { mutableStateOf(false) }
     var pendingDownloadSize by remember { mutableStateOf("") }
@@ -109,7 +108,8 @@ fun ServiceSettingsTab(
     val hasBuiltinModels = RemoteModelRegistry.hasCapability(currentEngineKey, "builtin_models")
     val supportsWakeWordText = RemoteModelRegistry.hasCapability(currentEngineKey, "wake_word_text")
 
-    // Vosk language metadata (only used for language picker when Vosk is selected)
+    // Vosk language metadata: its model list below is filtered by language, unless the schema calls
+    // Vosk multilingual.
     val isVoskMultilingual = RemoteModelRegistry.isMultilingual("wake_vosk")
     val availableVoskLanguages = RemoteModelRegistry.getLanguages("wake_vosk")
 
@@ -205,8 +205,8 @@ fun ServiceSettingsTab(
             RemoteModelRegistry.serviceEntries("wake_word")
         }
 
-        // Porcupine declares that it needs a key; until this screen used the shared component there
-        // was nowhere on it to enter one, and nothing to say whether the engine could be reached.
+        // Porcupine declares that it needs a key, and the shared component draws the field for it
+        // under the selection. It declares no endpoint, so no reachability test appears there.
         ServicePicklist(
             items = wakeEngines,
             selected = wakeEngines.firstOrNull { it.id == currentEngineKey },
@@ -305,8 +305,8 @@ fun ServiceSettingsTab(
         val context = LocalContext.current
         val calibrator = remember { WakeWordCalibrator(context) { } }
         // The calibrator owns its own coroutine scope and holds the mic open while running, but is
-        // remembered per-composition — without this, leaving the screen mid-calibration left the
-        // recording loop alive with the microphone still active.
+        // remembered per-composition — without this, leaving the screen mid-calibration would leave
+        // the recording loop alive with the microphone still active.
         DisposableEffect(calibrator) {
             onDispose { calibrator.release() }
         }
@@ -353,13 +353,13 @@ fun ServiceSettingsTab(
         var showProfileNameDialog by remember { mutableStateOf(false) }
         var pendingProfile by remember { mutableStateOf<WakeWordProfile?>(null) }
 
-        // Auto-save profile on completion
+        // A complete profile goes to the name dialog below, which saves it however it is closed.
         LaunchedEffect(calibrationState) {
             // `when (val state = ...)` over the sealed type: calibrationState is a delegated
             // property, which Kotlin never smart-casts (its value could differ between reads), so
-            // the Complete branch previously had to restate the type with an unchecked cast to
-            // reach .profile. Binding it to a local once makes the cast unnecessary and gives the
-            // compiler a shot at flagging an unhandled subtype.
+            // without the local the Complete branch would need a cast to reach .profile. With the
+            // sealed type as its subject the `when` has to be exhaustive, so a subtype that no
+            // branch handles does not compile.
             when (val state = calibrationState) {
                 is WakeWordCalibrator.CalibrationState.Complete -> {
                     VoiceManager.setCalibrationListening(false)
@@ -596,8 +596,8 @@ fun ServiceSettingsTab(
             val declared = if (supportsModelDownload && !isVoskMultilingual)
                 engineModels.filter { it.langCode == uiState.modelFilterLang }
             else engineModels
-            // The user's own model, listed with the rest — chosen here and deleted here, which is
-            // also the only place this screen has ever had to remove one.
+            // The user's own models, listed with the rest — chosen here and deleted here, which is
+            // also the only place on this screen to remove one.
             val imported = com.voxapps.commander.domain.engine.EngineSpecs.importedRows(
                 settingsRepo,
                 currentEngineKey,
@@ -812,9 +812,8 @@ fun ServiceSettingsTab(
             }
             val currentTtsEngineKey = uiState.ttsEngineType
 
-            // The platform engine used to be listed here by hand, ahead of whatever the registry
-            // knew about, and labelled by a second special case just above. It is a declared engine
-            // now and arrives with the others.
+            // The platform engine is a declared engine too, in virtual_models.json, and arrives
+            // with the others.
             ServicePicklist(
                 items = ttsEngines,
                 selected = ttsEngines.firstOrNull { it.id == currentTtsEngineKey },

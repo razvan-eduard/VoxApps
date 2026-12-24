@@ -14,12 +14,11 @@ private const val EXTRA_REMINDER_ID = "com.voxapps.calendarapp.EXTRA_REMINDER_ID
 private const val EXTRA_ENTRY_ID = "com.voxapps.calendarapp.EXTRA_ENTRY_ID"
 
 /**
- * Schedules/cancels the exact alarm backing a single [CalendarReminder]. First use of AlarmManager
- * in this monorepo — mirrors no existing pattern (vox-expenses' SpendingLimitScheduler is a daily
- * WorkManager periodic check, not exact-time). For a recurring entry, [schedule] targets the next
- * upcoming occurrence rather than the series' original start; [ReminderReceiver] re-arms against the
- * following occurrence each time the alarm fires, since AlarmManager has no monthly/interval-repeat
- * primitive of its own.
+ * Schedules/cancels the alarm backing a single [CalendarReminder]. One alarm is one occurrence: for a
+ * recurring entry, [schedule] searches for an occurrence from `fromMillis` on rather than taking the
+ * series' original start, and [ReminderReceiver] calls it again each time the alarm fires.
+ * AlarmManager's own repeating alarms are inexact and take a fixed interval, so they fit neither a
+ * precise reminder nor a monthly one.
  */
 object ReminderScheduler {
 
@@ -28,15 +27,15 @@ object ReminderScheduler {
      *  ReminderSchedulerTest). [fromMillis] is the point in time to search forward from for a
      *  recurring entry's next occurrence (ignored for non-recurring entries, which only ever have
      *  the one `startMillis`). Returns `null` once recurrence is exhausted
-     *  ([CalendarEntry.recurrenceUntilMillis] passed) or a non-recurring entry's occurrence has
-     *  nothing left to search from. */
+     *  ([CalendarEntry.recurrenceUntilMillis] passed) or a non-recurring entry has no date. */
     internal fun triggerAtMillis(entry: CalendarEntry, reminder: CalendarReminder, fromMillis: Long): Long? {
         val occurrenceStart = if (entry.recurrenceFrequency == RecurrenceFrequency.NONE) {
-            // Non-null: a reminder is only ever scheduled against a dated entry.
+            // An undated to-do item can carry reminders, its own or its calendar's, but there is no
+            // moment to count them from.
             entry.startMillis ?: return null
         } else {
-            // Search from just after the reminder offset so we land on an occurrence whose reminder
-            // (not just whose event start) is still in the future.
+            // The reminder has to lie ahead, not just the event start, so the search begins the
+            // reminder offset later.
             RecurrenceExpander.nextOccurrenceOnOrAfter(entry, fromMillis + reminder.offsetMinutesBefore * 60_000L)
                 ?.startMillis ?: return null
         }
@@ -44,9 +43,9 @@ object ReminderScheduler {
     }
 
     /** [fromMillis] defaults to now; callers re-arming a recurring reminder right after it fired pass
-     *  a value a little past now so the occurrence search (inclusive of [fromMillis]) moves on to the
-     *  FOLLOWING occurrence instead of re-matching the one that just fired — see
-     *  [ReminderReceiver.fireReminder]. */
+     *  a value a little past now, since the occurrence search is inclusive of [fromMillis] and could
+     *  match the start that just fired — see [ReminderReceiver.fireReminder]. A trigger that is not
+     *  in the future sets no alarm. */
     fun schedule(context: Context, reminder: CalendarReminder, entry: CalendarEntry, fromMillis: Long = System.currentTimeMillis()) {
         val triggerAt = triggerAtMillis(entry, reminder, fromMillis) ?: return
         if (triggerAt <= System.currentTimeMillis()) return

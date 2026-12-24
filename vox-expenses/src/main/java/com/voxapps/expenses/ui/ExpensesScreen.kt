@@ -141,10 +141,10 @@ fun ExpensesScreen(
     // Null while the ask to Hub is in flight — the sheet reads that as "loading", an empty list as
     // "nothing paired".
     var syncDevices by remember { mutableStateOf<List<VoxSyncDevice>?>(null) }
-    // Scan needs Vision installed to even launch, and Commander installed for the OCR-cleanup step
-    // that runs after — stays visible but dimmed, with an explanatory toast on tap naming whichever
-    // one is actually missing, rather than silently failing (or crashing, for the Vision case) if
-    // either isn't installed.
+    // Scan needs Vision installed to even launch, and gatedScan below asks for Commander too, which
+    // the cleanup of the read text goes to. The buttons stay visible without them, with an
+    // explanatory toast on tap naming whichever one is actually missing, rather than silently
+    // failing (or crashing, for the Vision case) if either isn't installed.
     val visionInstalled = remember { VoxAppsDiscovery.isAppInstalled(context, VoxIpc.VISION_PACKAGE) }
     val commanderInstalled = remember { VoxAppsDiscovery.isCommanderInstalled(context) }
 
@@ -153,8 +153,8 @@ fun ExpensesScreen(
         recurring.filter { it.confirmed }.map { it.vendorKey }.toSet()
     }
     // A filtered list is a question about what happened; a prediction is not an answer to it. Rather
-    // than guess which filters a payment that hasn't happened would satisfy, predictions appear only
-    // in the unfiltered list — where "what is coming" is a sensible thing to be told.
+    // than guess whether a payment that hasn't happened would satisfy it, a list narrowed by date,
+    // bank, vendor, location or category shows no predictions. The other filters are not looked at.
     val filtered = state.dateFrom != null || state.dateTo != null ||
         state.selectedBank != null || state.selectedVendor != null ||
         state.selectedLocation != null || state.selectedCategoryId != null
@@ -164,10 +164,10 @@ fun ExpensesScreen(
             confirmed = recurring,
             nowMillis = System.currentTimeMillis()
         ) { payment ->
-            // The arrangement records its own last arrival, so this only ever fires when the ledger
-            // knows about a payment the arrangement missed — a restored backup, or a bookkeeping
-            // failure that was logged rather than thrown. Predicting a bill already paid is the one
-            // mistake worth a second check.
+            // The arrangement records its own last arrival, so this fires when the ledger knows
+            // about a payment the arrangement missed — a restored backup, or a bookkeeping failure
+            // that was logged rather than thrown. Predicting a bill already paid is the one mistake
+            // worth a second check.
             snapshot.any {
                 it.expense.dateTime > payment.lastSeenAt &&
                     RecurringPayment.vendorKeyOf(it.expense.vendor) == payment.vendorKey
@@ -175,10 +175,9 @@ fun ExpensesScreen(
         }
     }
 
-    // Scan: single/stitch/batch (see VoxOcrRequest.captureMode) — one launch, one reply, handled
-    // entirely by OcrResultReceiver.handlePendingScanCreate. No Compose-side state needed here at all
-    // (previously a correlationId-keyed bus reassembled shots landing one at a time; that trickle
-    // doesn't exist anymore now that capture itself isn't per-shot).
+    // Scan: single/stitch/batch (see VoxOcrRequest.captureMode) — one launch, one reply at most,
+    // handled entirely by OcrResultReceiver.handlePendingScanCreate. No Compose-side state needed
+    // here at all: Vision holds the shots of a session itself and sends them together.
     val scanSingle = rememberVisionCaptureLauncher(
         baseTask = "${LlmTasks.EXPENSE_SCAN_CLEANUP}:pending-create", hint = null, produceOCR = true,
         captureMode = VoxOcrRequest.CAPTURE_MODE_SINGLE, tableMode = true
@@ -193,7 +192,8 @@ fun ExpensesScreen(
     )
     // A picked file's read grant lives only as long as this composition's activity result — staging
     // (plus a PDF's page rendering) happens right here in the callback, off the main thread, and the
-    // rest of the flow is one headless Vision request identical in shape to the camera paths above.
+    // rest of the flow is one headless Vision request for all the pages, whose reply goes to
+    // OcrResultReceiver as those of the camera paths above do.
     val scanScope = rememberCoroutineScope()
     val scanFromFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scanScope.launch(Dispatchers.IO) {
@@ -356,9 +356,10 @@ fun ExpensesScreen(
             }
         }
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // Above the list, because it is about something that will land in it.
-            // Everything waiting for the person, counted in one line. Each of these already
-            // existed somewhere; what was missing was one place that says so.
+            // One line above the list, the sum of four counts: the records of that list with something
+            // missing or not adding up, the captures to review, the drafted rules, and the requests to
+            // Commander that still wait for an answer. Each leaves out what the person has marked as
+            // seen.
             val pendingRows by stateManager.pendingCaptureList
                 .collectAsStateWithLifecycle(initialValue = emptyList())
             val stagedCaptures by stateManager.pendingNotificationExpenses
@@ -493,8 +494,7 @@ fun ExpensesScreen(
                         )
                     }
                     // The window, not the list: rows compose as the pager loads them, and the key
-                    // keeps scroll position across a page refresh exactly as it did across a list
-                    // emission.
+                    // keeps scroll position across a page refresh.
                     items(count = paged.itemCount, key = paged.itemKey { it.expense.id }) { index ->
                         val ewd = paged[index] ?: return@items
                         ExpenseCard(

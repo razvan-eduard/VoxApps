@@ -51,7 +51,7 @@ class WhisperContext private constructor(@Volatile private var ptr: Long) {
             }
         }
         // Shut down the executor so its worker thread doesn't leak once the native
-        // context is gone (the context is recreated on the next transcription).
+        // context is gone (the next model load creates a new instance of this class).
         executor.shutdown()
     }
 
@@ -109,8 +109,8 @@ class WhisperLib {
 
                 // Load order matters: dependencies must be loaded before dependents. libwhisper.so
                 // links ggml statically and names libomp.so as its only non-platform DT_NEEDED, so
-                // this is the whole set. An older install may still hold libggml*.so files here from
-                // a previous list; they are left alone rather than loaded, since nothing binds them.
+                // this is the whole set. Any other library in libDir is left alone rather than
+                // loaded, since nothing binds to it.
                 val libs = WhisperEngineManager.WHISPER_LIBS
                 for (lib in libs) {
                     val path = java.io.File(libDir, lib)
@@ -122,9 +122,8 @@ class WhisperLib {
                     // Read-only before loading. Android warns on every load of a writable file
                     // ("This will throw on a future Android version") — executable code a process
                     // can still rewrite is the pattern being closed off, and these libraries are
-                    // downloaded, so they land writable. Verified on API 36: this clears the
-                    // warning, and the libraries still load. Same treatment as the DLC libs in
-                    // core:nativelibs.
+                    // downloaded, so they land writable. This clears the warning, and the libraries
+                    // still load. Same treatment as the DLC libs in core:nativelibs.
                     path.setReadOnly()
                     System.load(path.absolutePath)
                 }
@@ -139,12 +138,9 @@ class WhisperLib {
 
         fun isReady(): Boolean = isLoaded
 
-        // The device-capability and self-test probes (isVulkanSupported /
-        // isVulkanWorkloadSupported) are gone: the real GPU compatibility answer comes from
-        // running an actual inference in an isolated process (GpuProbeService), which is
-        // stronger evidence than a synthetic matmul and cannot half-pass. The native symbols
-        // they bound to still exist in libwhisper.so — unreferenced until the next submodule
-        // bump can remove them under a moving tag.
+        // No GPU test of its own in this bridge: the GPU compatibility answer comes from running
+        // an actual inference through the methods below in an isolated process (GpuProbeService),
+        // so a native crash in the driver ends that process and not the app.
 
         // JNI Methods - Signature matching libwhisper.so (contains JNI Patch)
         external fun initContext(modelPath: String, useGpu: Boolean): Long

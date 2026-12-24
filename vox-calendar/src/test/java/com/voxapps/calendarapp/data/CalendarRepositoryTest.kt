@@ -99,9 +99,9 @@ class CalendarRepositoryTest {
         coVerify(exactly = 0) { toDoListDao.reassignLayer(any(), any()) }
     }
 
-    // startMillis is now just a value, not a workaround: the repository fires alarms through the
-    // injected CalendarPlatformEffects (see setup()), so nothing here reaches AlarmManager and a
-    // future entry would work equally well.
+    // startMillis is just a value here: the repository fires alarms through the injected
+    // CalendarPlatformEffects (see setup()), so nothing reaches AlarmManager and a future entry
+    // would work equally well.
     private fun pastEntry(id: Long, layerId: Long, individualOffsets: String?) = CalendarEntry(
         id = id, uid = "uid-$id", type = CalendarEntryType.EVENT, title = "Entry $id",
         startMillis = 1000L, allDay = false, layerId = layerId, createdAt = now, updatedAt = now,
@@ -124,16 +124,15 @@ class CalendarRepositoryTest {
 
         assertEquals("30", inserted.captured.individualReminderOffsetsMinutes)
         coVerify(exactly = 1) { reminderDao.insert(match { it.entryId == 100L && it.offsetMinutesBefore == 30 }) }
-        // The alarm itself, not just its DB row — previously unassertable, because the only way to
-        // keep ReminderScheduler away from a real AlarmManager was to let it bail out before doing
-        // anything worth asserting on.
+        // The alarm request itself, not just its DB row: it goes to the injected effects, so it can
+        // be asserted on without a real AlarmManager.
         verify(exactly = 1) { effects.scheduleReminder(match { it.id == 500L && it.offsetMinutesBefore == 30 }, any()) }
     }
 
     @Test
     fun `setLayerReminderOffsets ON overrides an entry's individual offsets without erasing them`() = runTest {
         coEvery { layerDao.update(any()) } returns Unit
-        // A real Room DAO's observeAll() would reflect the just-applied update on the very next read;
+        // A real Room DAO's getById() would reflect the just-applied update on the very next read;
         // this mock has to be told that explicitly since it doesn't track state between stubbed calls.
         every { layerDao.observeAll() } returns flowOf(listOf(mainLayer, otherLayer.copy(reminderOffsetsMinutes = "60,1440")))
         coEvery { layerDao.getAll() } returns listOf(mainLayer, otherLayer.copy(reminderOffsetsMinutes = "60,1440"))
@@ -156,7 +155,7 @@ class CalendarRepositoryTest {
     @Test
     fun `setLayerReminderOffsets OFF restores each entry's own individual offsets`() = runTest {
         coEvery { layerDao.update(any()) } returns Unit
-        // Simulates the calendar previously having reminders ON (60,1440) and this call turning it OFF.
+        // The calendar as it reads once this call has turned its reminders OFF: no override left.
         every { layerDao.observeAll() } returns flowOf(listOf(mainLayer, otherLayer.copy(reminderOffsetsMinutes = "")))
         coEvery { layerDao.getAll() } returns listOf(mainLayer, otherLayer.copy(reminderOffsetsMinutes = ""))
         coEvery { layerDao.getById(any()) } answers { (listOf(mainLayer, otherLayer.copy(reminderOffsetsMinutes = ""))).firstOrNull { it.id == firstArg<Long>() } }

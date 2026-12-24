@@ -317,7 +317,7 @@ fun SettingsContent(
                             modifier = Modifier.fillMaxWidth().clickable { page = SettingsPage.DIAGNOSTICS }
                         )
                     }
-                    // Advanced uses a LazyColumn of its own, no scroll wrapper.
+                    // Advanced scrolls by itself, no scroll wrapper.
                     SettingsPage.ADVANCED -> Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                         AdvancedSettingsTab(
 
@@ -348,8 +348,8 @@ fun SettingsContent(
                             refreshTrigger = uiState.refreshTrigger
                         )
                     }
-                    // The log viewer grows without bound, so it gets a page rather than a card at
-                    // the bottom of Advanced.
+                    // The log viewer is a long list, so it gets a page rather than a card at the
+                    // bottom of Advanced.
                     SettingsPage.LOGS -> {
                         val settings by settingsRepo.settingsFlow.collectAsStateWithLifecycle(initialValue = settingsRepo.getSettingsSnapshot())
                         LogsSettingsTab(
@@ -374,8 +374,7 @@ fun SettingsContent(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    // Three unrelated areas that used to be stacked on one page; a submenu instead,
-                    // so each opens as its own final screen.
+                    // Three unrelated areas in a submenu, so each opens as its own final screen.
                     SettingsPage.INTEGRATIONS -> Column(
                         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                     ) {

@@ -7,9 +7,9 @@ import org.json.JSONObject
  * Builder for [VoxIpc.OP_GET_FIELD_SCHEMA] responses — shared so the satellites (calendar/expenses/
  * notes) don't each hand-roll the same field-descriptor shape. Field `type` values: "text", "number",
  * "datetime", "bool", "enum" (fixed [options]), "category" (live [options] from the satellite's own
- * DB), "list" (nested repeatable group via [itemFields]), "readonly". Universal record fields (uid,
- * createdAt, updatedAt) are deliberately not part of this schema — they round-trip unconditionally on
- * every record, same as [VoxIpc.OP_SYNC_MERGE] already assumes.
+ * DB), "list" (nested repeatable group via [itemFields]), "tags" (a list of tag names), "readonly".
+ * Universal record fields (uid, createdAt, updatedAt) are deliberately not part of this schema — they
+ * round-trip unconditionally on every record, same as [VoxIpc.OP_SYNC_MERGE] already assumes.
  */
 object VoxFormSchema {
     fun field(

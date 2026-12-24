@@ -25,8 +25,9 @@ object InlineMedia {
     private const val VOICE_SCHEME = "voice://"
 
     /** What a media item contributes to the plain [text][com.voxapps.notes.data.Note.text]. These
-     *  are load-bearing, not cosmetic: three code paths delete/drop a note whose plain text is
-     *  empty, so a photo-only journal entry must still produce non-empty text. */
+     *  are load-bearing, not cosmetic: the code that saves, edits or restores a note drops or deletes
+     *  one without a title whose plain text is empty, so a photo-only journal entry must still
+     *  produce non-empty text. */
     const val PHOTO_PLACEHOLDER = "📷"
     const val VOICE_PLACEHOLDER_PREFIX = "🎤"
 

@@ -37,11 +37,10 @@ class IntentDecisionMap(
         val snapshot = settingsRepo.getSettingsSnapshot()
         val stages = stagesFor(snapshot)
 
-        // firstNotNullOfOrNull over an explicit stage list, rather than three inline
-        // `if (result != null) return` stanzas: the levels differ only in which engine they ask and
-        // what they log, so the cascade is data. It also removes the "is the fallback the same as
-        // the primary?" special case — a duplicate stage simply never gets built (see stagesFor),
-        // instead of being detected and skipped after the fact.
+        // firstNotNullOfOrNull over an explicit stage list: the levels differ only in the engine
+        // and the model they ask and in what they log, so the cascade is data. A fallback that is
+        // the same work as the primary is never built as a stage (see stagesFor), so nothing here
+        // looks for it.
         val match = stages.firstNotNullOfOrNull { stage ->
             Logger.log("🔍 Trying ${stage.label}...", TAG)
             val result = try {
@@ -53,10 +52,8 @@ class IntentDecisionMap(
                 throw e
             } catch (e: Exception) {
                 // A failing level is a miss, not a failed command — the next level still gets a go.
-                // Note this is wider than the code it replaces, which guarded only L2: a throw from
-                // the L1 trigger map or the L3 fallback used to propagate to the caller. Uniform is
-                // the intended behaviour — one engine blowing up shouldn't cost the user the other
-                // two — but it is a behaviour change, not a pure refactor.
+                // That holds for every level alike: one engine blowing up shouldn't cost the user
+                // the other two.
                 Logger.log("${stage.label} failed: ${e.message}", TAG)
                 null
             }
@@ -77,15 +74,13 @@ class IntentDecisionMap(
      * to nothing, or a cloud engine while cloud intelligence is off (see [AiEngineResolver]) — so
      * the loop above never has to ask why.
      *
-     * The fallback is dropped only when it is the *same work* as the primary: same engine instance
-     * and same selection. Engine identity alone used to decide that, which was right while the
-     * interpreter loaded whatever model was active — a second on-device key could then only re-run
-     * the inference that had just failed, on the model already in memory. Now that a level carries
-     * its own selection, an on-device fallback on a *different* model is a real fallback (the
-     * primary's model failing to load is exactly when you want the smaller one), so only an
-     * identical selection is skipped. The engine key stays part of that comparison because it is
-     * part of where the model file is looked up, so two keys naming one model id are two lookups,
-     * not one — a mismatched pair from an imported backup fails fast rather than re-inferring.
+     * A fallback that can run is dropped only when it is the *same work* as the primary: same
+     * engine instance and same selection. Engine identity alone cannot decide that, because a level
+     * carries its own selection: an on-device fallback on a *different* model is a real fallback
+     * (the primary's model failing to load is exactly when you want the smaller one), so only an
+     * identical selection is skipped. The engine key is part of that comparison because it is part
+     * of where the model file is looked up, so two keys naming one model id are two lookups, not
+     * one — a mismatched pair from an imported backup fails fast rather than re-inferring.
      */
     private fun stagesFor(snapshot: AppSettings): List<Stage> {
         val cloudOk = snapshot.cloudIntelligenceEnabled
@@ -110,11 +105,9 @@ class IntentDecisionMap(
      * Delegates to whichever engine the current `aiProcessor` selects — the same engine L2 would
      * use, without the L1/L3 cascade, since a raw prompt has no regex or fallback stage to run.
      *
-     * This used to hard-return null on the grounds that raw prompts belong to
-     * [LlmHookEngineSelector]. Nothing calls it today, so that returned nothing rather than breaking
-     * anything — but as an [AssistantEngine] this type refused an operation every one of its leaves
-     * implements, so any future caller holding the interface would have silently got no answer from
-     * this one implementation. Delegating costs nothing and makes the type honest.
+     * Satellite prompts take another way, [LlmHookEngineSelector]. But this type is an
+     * [AssistantEngine] too, and a caller that holds it as one would silently get no answer from a
+     * null here, although the selected engine can give one.
      */
     override suspend fun rawPrompt(promptText: String, imageUri: String?): String? {
         val snapshot = settingsRepo.getSettingsSnapshot()

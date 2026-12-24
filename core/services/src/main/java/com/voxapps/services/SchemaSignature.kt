@@ -13,28 +13,31 @@ import android.util.Base64
 /**
  * Whether a schema is the one the maintainer published, rather than merely the one the server sent.
  *
- * Every launch fetches the schemas and adopts what it gets. They decide engine endpoints and the NLU
- * prompt, so whoever can serve that path can change where every install sends speech — at the next
- * launch, with no app update and nothing for the user to accept. The SHA-256 already in
- * [RemoteSchema] compares a download against the *previous download*, which answers "did this
- * change?", not "is this genuine?".
+ * At launch, while repository updates are on, Commander and Expenses fetch their schemas and adopt
+ * unattended what passes this check. The schemas decide engine endpoints and the NLU prompt, so
+ * without it whoever can serve that path could change where an install sends speech — with no app
+ * update and nothing for the user to accept. The SHA-256 in [RemoteSchema] compares a download
+ * against the *previous download*, which answers "did this change?", not "is this genuine?".
  *
  * The repository publishes `remote-schemas/manifest.json` — every schema path and its SHA-256 — and
  * `manifest.json.sig`, an ECDSA signature over that manifest. This holds the public half, so a
- * changed schema is only adopted when its hash appears in a manifest signed by the key whose private
- * half never leaves the maintainer.
+ * changed schema of the default repository is only adopted when its hash appears in a manifest
+ * signed by the key whose private half never leaves the maintainer.
  *
  * Signing one manifest rather than each file means adding or removing a file is as detectable as
  * editing one.
  *
- * **Forks are still allowed.** Following your own repository is a feature, and a fork cannot sign
- * with this key. So the rule depends on which repository is in use: the default one must verify, and
- * anything else is accepted unverified — the user typed that URL — and reported as such, rather than
- * silently trusted. See [verdictFor].
+ * **Forks are allowed.** Following your own repository is a feature, and a fork cannot sign with
+ * this key. So the rule depends on which repository is in use: the default one must verify, and
+ * anything else is accepted without a signature too — the user chose that URL — as
+ * [Verdict.UNVERIFIED_FORK]. See [verdictFor].
  */
 object SchemaSignature {
 
-    /** SPKI, base64. The private half signs in CI (`SCHEMA_SIGNING_KEY`) and lives nowhere else. */
+    /**
+     * SPKI, base64. The private half never leaves the maintainer.
+     * Signing is local: the key is not a CI secret, and CI only verifies.
+     */
     private const val PUBLIC_KEY_B64 =
         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvyVjjmZu2RbRohHdaSJf2S7eIqSOMLd7mJXa/mmPK0tAXVdBESUAe+mGHmVP9aT18yCizw2ID7hdRc3TKBl/Qg=="
 
@@ -53,28 +56,32 @@ object SchemaSignature {
         /** Its hash appears in a manifest signed by the embedded key. */
         SIGNED,
 
-        /** A non-default repository with no usable signature. Allowed, and shown as unverified. */
+        /** A non-default repository with no usable signature. Allowed, and adopted as
+         *  [RemoteSchema.Source.UNVERIFIED]. */
         UNVERIFIED_FORK,
 
         /** The default repository served something the signature does not cover. Refuse it. */
         FAILED
     }
 
-    /** Hashes from the last fetched manifest, keyed by `<folder>/<file>`. Empty until fetched. */
+    /** Hashes from the last fetched manifest, keyed by `<folder>/<file>`. Empty until one
+     *  verifies. */
     @Volatile private var hashes: Map<String, String> = emptyMap()
 
     @Volatile private var manifestVerified = false
 
+    private const val SERIAL_PREF = "schema_manifest_serial"
+
     /**
-     * Highest manifest serial ever accepted, so the repository cannot be walked backwards.
+     * Highest manifest serial ever accepted, or the one shipped in the APK where that is higher, so
+     * the repository cannot be walked backwards.
      *
      * A valid signature does not make a manifest current. Someone able to serve these files but not
      * to sign them could replay an *old, genuinely signed* manifest with its old schemas — every
      * signature checking out while the app downgrades to a schema naming an endpoint since
-     * abandoned. Refusing a serial no greater than the last accepted one closes that.
+     * abandoned. Refusing a serial lower than this one closes that. An equal one passes, since a
+     * refresh fetches the unchanged manifest again.
      */
-    private const val SERIAL_PREF = "schema_manifest_serial"
-
     @Volatile private var lastSerial: Long = 0L
 
     /**
@@ -135,8 +142,9 @@ object SchemaSignature {
     /**
      * True when [baseUrl] is the repository this build's embedded key can vouch for.
      *
-     * Every name the repository has had counts: the URL is persisted per install, so one that saved
-     * the pre-rename name is following the same place and must not be demoted to "someone's fork".
+     * Each address in [SchemaRepo.KNOWN_BASE_URLS] counts: the URL is persisted per install, so an
+     * install that saved the second one is following the same place and must not be demoted to
+     * "someone's fork".
      */
     fun isDefaultRepo(baseUrl: String): Boolean {
         val configured = baseUrl.substringBeforeLast('@').trimEnd('/')
@@ -207,7 +215,8 @@ object SchemaSignature {
         false
     }
 
-    /** Deliberately not Gson: this parses input whose whole point is that it is not yet trusted. */
+    /** Deliberately not Gson: each entry is taken by its shape alone, a `.json` path and the 64 hex
+     *  digits of its SHA-256, and whatever else the manifest holds is passed over. */
     private fun parseHashes(manifest: String): Map<String, String> =
         Regex("\"([^\"]+\\.json)\"\\s*:\\s*\"([0-9a-f]{64})\"")
             .findAll(manifest)

@@ -10,12 +10,12 @@ import java.security.MessageDigest
  * How this build identifies itself to a service that registers Android apps.
  *
  * A developer console asks for the package name and the signing certificate's SHA-1 before it will
- * accept a redirect back into the app, so the setup dialog has to show both. They were written out
- * as literals, which made them wrong for anyone who is not running the release the literals were
- * copied from — a debug build shows a fingerprint it was never signed with, and the console then
- * rejects a redirect that looks correct.
+ * accept a redirect back into the app, so the setup dialog has to show both.
  *
- * Read from the running package instead, so what is on screen is what the app will actually present.
+ * Read from the running package, so what is on screen is what the app will actually present.
+ * Written out as literals they would hold for one signing key alone: a build signed with another
+ * would show a fingerprint that is not its own, and the console then rejects a redirect that looks
+ * correct.
  */
 object AppSigningIdentity {
 

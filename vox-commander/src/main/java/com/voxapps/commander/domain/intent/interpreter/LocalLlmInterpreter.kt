@@ -22,14 +22,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Generous — first-ever load of a multi-GB on-device model can genuinely take a while — this is a
- *  safety net against a stuck/corrupt model wedging every request forever, not a normal-path budget.
- *  See [LocalLlmInterpreter.mutex]'s doc comment for why a serialized call can still need one. */
+ *  safety net against a completion that hangs and wedges every later request, not a normal-path
+ *  budget. See [LocalLlmInterpreter.mutex]'s doc comment for why a serialized call can still need
+ *  one, and for what it cannot end. */
 private const val LOCAL_LLM_TIMEOUT_MS = 90_000L
 
-/** Raw-prompt calls come from background WorkManager jobs (satellite LLM hooks), where nobody is
- *  watching a spinner — the constraint is WorkManager's own ~10-minute budget, not interactive
- *  latency. The interactive 90s would cut off a cold call that pays model load plus a long task
- *  prompt's full prefill; this covers the queue wait and the run together. */
+/** Raw-prompt calls run in the background, in a WorkManager job (the satellite LLM hook) or after a
+ *  voice command has returned (SatelliteHandler's extraction pass), where nobody is watching a
+ *  spinner — the constraint is WorkManager's own budget for a job, not interactive latency.
+ *  [LOCAL_LLM_TIMEOUT_MS] would cut off a cold call that pays model load plus a long task prompt's
+ *  full prefill; this covers the queue wait and the run together. */
 private const val RAW_PROMPT_TIMEOUT_MS = 300_000L
 
 /** Weights are not the whole GPU cost — the KV cache and compute buffers are allocated there too,
@@ -40,8 +42,8 @@ private const val GPU_MEMORY_HEADROOM = 1.4
  *  every model in the lineup is served with at least a 4096-token context. */
 private const val LLM_CONTEXT_TOKENS = 4096
 
-/** Output budget per intent parse: a full NLU object decodes in ~60 tokens; the rest is headroom
- *  so an unusually long logical_subject cannot truncate mid-JSON. */
+/** Output budget per intent parse: a full NLU object decodes in well under half of it; the rest is
+ *  headroom for an unusually long logical_subject. A reply that needs more ends mid-JSON. */
 private const val NLU_MAX_TOKENS = 192
 
 /** Output budget for a raw-prompt (satellite hook) completion: a hook reply is a structured
@@ -85,25 +87,21 @@ private val NLU_GRAMMAR_PRIMITIVES = listOf(
 ).joinToString("\n")
 
 /**
- * Constrains generation to the NLU response shape via grammar-constrained sampling — the same
- * fixes LiteRT's constrained decoding bought (no truncation past the token budget mid-object, no
- * hallucinated second object), enforced at the sampler so tokens outside the shape cannot be
- * emitted at all.
+ * Constrains generation to the NLU response shape via grammar-constrained sampling: tokens outside
+ * the shape cannot be emitted at all, so the model adds no prose, no key of its own and no second
+ * object. A reply that uses up [NLU_MAX_TOKENS] ends mid-object all the same.
  *
  * The `action`/`domain` pair is emitted **action first, with the domain enum constrained to the
- * taxonomy's domains for the chosen action** (actions_by_domain, reversed). Measured on-device
- * (Qwen3-0.6B Q8_0, 28 labeled commands): a flat schema where the model commits to `domain` before
- * `action`, with nothing coupling them, parsed 43% of commands to the right domain+action — the
- * model repeatedly chose the right action under a wrong domain (`flashlight_on` under `maps`).
- * Action-first coupling lifted that to 64% with the same model and prompt, because the action
- * choice is the accurate one and the domain then follows from the taxonomy instead of from the
- * model's weaker prior. Key order in JSON carries no meaning to [NluIntentParser] (Gson object).
+ * taxonomy's domains for the chosen action** (actions_by_domain, reversed). A model that commits to
+ * `domain` before `action`, with nothing coupling them, can choose the right action under a wrong
+ * domain (`flashlight_on` under `maps`). The action choice is the accurate one, so it comes first,
+ * and the domain then follows from the taxonomy instead of from the model's weaker prior. Key order
+ * in JSON carries no meaning to [NluIntentParser] (Gson object).
  *
  * `launch` alone keeps a free domain choice — the taxonomy gives custom/unknown domains `launch`,
- * so it is the one action every domain can carry. Deliberately NOT added to every domain's branch:
- * a universal escape hatch lets the model dodge the discrimination this coupling exists to force
- * (measured: a domain-first coupling with `launch` everywhere answered `maps`+`launch` for
- * "turn on the flashlight").
+ * so it is the one action every domain can carry. With the domain first it would have to stand in
+ * every domain's branch, a universal escape hatch that lets the model dodge the discrimination this
+ * coupling exists to force.
  */
 internal fun buildNluGrammar(domains: List<String>): String {
     fun lit(s: String) = "\"\\\"" + s + "\\\"\""
@@ -148,7 +146,8 @@ class LocalLlmInterpreter(
     private val bridge: LlamaBridge = LlamaBridgeImpl,
     private val libManager: LlamaEngineManager = LlamaEngineManager(context),
     /** The other on-device LLM engines — asked to release their models before this one loads, so
-     *  two gigabyte-class models are never resident at once. A peer serving a request declines. */
+     *  that two gigabyte-class models are not resident at once. A peer serving a request declines,
+     *  and this one then loads its model beside the peer's. */
     private val peers: () -> List<LocalLlmEngine> = { emptyList() }
 ) : LocalLlmEngine {
 
@@ -164,8 +163,8 @@ class LocalLlmInterpreter(
      *  call reloads on the user's real setting. */
     @Volatile private var benchmarkGpuOverride: Boolean? = null
 
-    /** Why the GPU was not used despite being asked for, or null when it was — surfaced as the
-     *  warning the settings screen shows beside the toggle. */
+    /** Why the GPU was not used despite being asked for, or null when it was. [setupLlm] writes it
+     *  to the log as well. */
     @Volatile var lastGpuSkipReason: String? = null
         private set
     private var cachedGrammar: String? = null
@@ -180,17 +179,21 @@ class LocalLlmInterpreter(
 
     override val backendId: String = BACKEND_ID
 
-    /** Serializes every call that touches [handle] — this class is a single process-wide singleton
+    /** Serializes every load and every completion — this class is a single process-wide singleton
      *  (see AppContainer), and [setupLlm]'s `if (handle != 0L) return` is a check-then-act with no
-     *  synchronization of its own. Without this, a burst of concurrent callers (confirmed
-     *  on-device: Expenses' "Force-check notifications now" forwarding several matched
-     *  notifications at once) each see no loaded model and each start a native, memory-heavy model
-     *  load concurrently — N full copies of the model loading into RAM at once, which crashed the
-     *  process outright in the observed repro, and meant every one of those N requests vanished
-     *  with zero reply, since nothing ever reached `LlmHookWorker`'s `catch` block to send one.
-     *  The [bridge] is documented not thread-safe for the same reason: this Mutex is its sole
-     *  serializer ([LlamaBridge.cancel] excepted, by design). */
+     *  synchronization of its own. Without this, concurrent callers would each see no loaded model
+     *  and each start a native, memory-heavy model load — N full copies of the model loading into
+     *  RAM at once, which can take the whole process down. A completion that hangs would hold it
+     *  against every later call, so each call runs under a timeout, which cancels the completion
+     *  (see [completeCancellable]). Two things that hang do hold it: a load, which nothing cancels,
+     *  and a decode on the GPU, where the cancel is seen only once the decode has returned. The
+     *  [bridge] is documented not thread-safe, and this Mutex is its sole serializer. Two calls
+     *  come from outside it: [LlamaBridge.cancel], and the [LlamaBridge.freeModel] of
+     *  [releaseForMemoryPressure]. */
     private val mutex = Mutex()
+
+    /** The id of the latest [LlamaBridge.complete], counted up under [mutex]. */
+    private var lastCall = 0L
 
     /**
      * The user's *active* intent selection — what a caller means when it does not say which model
@@ -206,10 +209,9 @@ class LocalLlmInterpreter(
      * Loads [selection]'s model, replacing whatever is loaded.
      *
      * Takes the selection as a parameter rather than reading `activeIntentModelId`/`aiProcessor`
-     * itself. That read is why a configured intent fallback produced nothing: this class is one
-     * process-wide instance, so the fallback stage reached the same interpreter and it loaded the
-     * *primary's* model — re-running, on the model that had just failed, the inference that had
-     * just failed.
+     * itself. This class is one process-wide instance, so an intent fallback on this engine reaches
+     * the same interpreter as the primary, and a read here would load the *primary's* model —
+     * re-running, on the model that has just failed, the inference that has just failed.
      */
     private suspend fun setupLlm(selection: EngineSelection) {
         val modelId = selection.modelId ?: return
@@ -265,11 +267,11 @@ class LocalLlmInterpreter(
             return
         }
 
-        // Capacity is a different question from compatibility. The probe already answered "does
-        // GPU inference work here" with a fixture; this asks "does *this* model have room", and a
-        // model that does not fit is a warning, not an attempt — offloading one that overruns the
-        // driver's budget faults the GPU, and the driver's own fault reporting is where a device
-        // was observed taking the process down with it.
+        // Capacity is a different question from compatibility. The probe asks "does GPU inference
+        // work here", with a fixture; this asks "does *this* model have room". A model that does
+        // not fit gets a line in the log and runs on the CPU, and is not tried on the GPU:
+        // offloading one that overruns the driver's budget faults the GPU, and a driver can take
+        // the whole process down while it reports that fault.
         val gpuFits = !wantGpu || modelFitsOnGpu(modelFile.length())
         val useGpu = wantGpu && gpuFits
         if (wantGpu && !gpuFits) {
@@ -281,14 +283,15 @@ class LocalLlmInterpreter(
 
         // Only the engine about to hold a model in RAM asks the others to let theirs go, and only
         // on the path that actually loads one — a warm engine returned above without disturbing
-        // anyone. A peer serving a request refuses, so nothing is pulled mid-call.
+        // anyone. A peer serving a request refuses, and keeps its model.
         peers().forEach { if (it !== this) it.releaseForMemoryPressure() }
 
         Logger.log("Loading LLM model: ${modelFile.absolutePath} (gpu=$useGpu)", TAG)
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         // The cookie covers the *load*, not only inference: allocating a multi-gigabyte model is
         // where a GPU actually runs out, and a load that takes the process down leaves no other
-        // evidence behind. Cleared as soon as the load returns; inference arms it again.
+        // evidence behind. Cleared as soon as the load returns; processCommand and rawPrompt arm it
+        // again.
         val guardLoad = useGpu && !gpuSettings.llamaGpuRuntimeVerified
         if (guardLoad) settingsRepo.setGpuRuntimeAttemptSync(SettingsRepository.GPU_LLAMA, true)
         handle = try {
@@ -309,9 +312,10 @@ class LocalLlmInterpreter(
         }
     }
 
-    /** The NLU grammar for the current taxonomy, rebuilt only when the domain set changes (custom
-     *  domains arrive with satellite installs). Fails closed: a grammar that cannot be built is an
-     *  error return from [doProcessCommand], never a silent fall-through to unconstrained output. */
+    /** The NLU grammar for [domains], rebuilt only when that list changes (a satellite brings its
+     *  domain, the user adds a custom one): a change of a domain's actions alone leaves the cached
+     *  one in place. Fails closed: a grammar that cannot be built is an error return from
+     *  [doProcessCommand], never a silent fall-through to unconstrained output. */
     private fun grammarFor(domains: List<String>): String? {
         val key = domains.joinToString(",")
         if (cachedGrammarKey == key && cachedGrammar != null) return cachedGrammar
@@ -329,16 +333,14 @@ class LocalLlmInterpreter(
     /**
      * Warms the engine up front — runtime load, model mmap, and one dummy decode that leaves the
      * system prompt's KV prefix resident — so the user's first real command doesn't pay the full
-     * prefill (~25s of prompt evaluation for the ~1900-token NLU prompt on a mid-range phone with
-     * a sub-1B model; minutes on a 3B). The bridge reuses the longest common prompt prefix across
-     * calls, so the prefix this leaves behind is exactly what the first command's prompt then
-     * starts from.
+     * prefill. The bridge reuses the longest common prompt prefix across calls, so the prefix this
+     * leaves behind is exactly what the first command's prompt then starts from.
      *
-     * The background budget, not the interactive one: nobody is waiting on preload, and its
-     * completing is precisely what makes the 90s interactive budget honest for a large model —
-     * a command then pays only its own input tail. Cutting preload off at 90s left a big model's
-     * prefill forever half-done and wiped: every command restarted it from token zero inside a
-     * window it could never fit.
+     * The background budget ([RAW_PROMPT_TIMEOUT_MS]), not the interactive one: nobody is waiting
+     * on preload, and its completing is precisely what makes [LOCAL_LLM_TIMEOUT_MS] honest for a
+     * large model — a command that finds the prefix resident pays only its own input tail. A
+     * prefill that is cut off leaves no prefix behind, so one that needs more than the interactive
+     * budget would never complete under it: every command would restart it from token zero.
      */
     override suspend fun preload(modelFilterLang: String?): Boolean =
         withContext(Dispatchers.IO) {
@@ -401,14 +403,15 @@ class LocalLlmInterpreter(
 
             val settings = settingsRepo.getSettingsSnapshot()
             // The system prompt is deliberately NOT scoped to the utterance. PromptProvider's
-            // per-utterance domain/app scoping saves prompt tokens, which was the right trade when
-            // every call re-prefilled the whole prompt (the LiteRT engine had no rewind). Under
+            // per-utterance domain/app scoping saves prompt tokens, the right trade for an engine
+            // that prefills the whole prompt on every call, as LiteRtLlmInterpreter does. Under
             // the bridge's longest-common-prefix KV reuse the trade inverts: a prompt that varies
             // with the spoken text diverges early and repays most of the prefill per command,
-            // while a stable prompt is prefilled once (preload) and every command pays only its
-            // own "Input:" tail. The prompt still changes — and the cache rebuilds itself from
-            // the divergence point — when its real inputs change: installed apps, custom domains,
-            // search providers, the language hint, or the schema-served template.
+            // while a stable prompt is prefilled once (preload), and a command that finds it
+            // resident pays only its own "Input:" tail. The prompt still changes — and the cache
+            // rebuilds itself from the divergence point — when its real inputs change: installed
+            // apps, custom domains, search providers, the language hint, or the schema-served
+            // template.
             val systemPrompt = PromptProvider.getNluSystemPrompt(
                 "", settings, modelFilterLang, settingsRepo, emptyList(), selection.engineKey
             )
@@ -430,9 +433,9 @@ class LocalLlmInterpreter(
                 null
             }
             // No per-call teardown: the bridge trims the context back to the shared prompt prefix
-            // on the next call (longest-common-prefix reuse), which is what replaced LiteRT-LM's
-            // close-and-rebuild workaround — that engine exposed no way to rewind a conversation,
-            // so every call rebuilt one and repaid the system prompt's prefill.
+            // on the next call (longest-common-prefix reuse), so a command need not repay the
+            // system prompt's prefill. LiteRtLlmInterpreter, whose engine exposes no way to rewind
+            // a conversation, closes and rebuilds one per command and repays it each time.
         } finally {
             isProcessing = false
         }
@@ -441,8 +444,12 @@ class LocalLlmInterpreter(
     /**
      * [LlamaBridge.complete] with cancellation wired through: the native call blocks this (IO)
      * thread, and cancelling the coroutine — the caller's scope dying, or [withTimeoutOrNull]'s
-     * 90s backstop — flips the native abort flag so the call returns within ~a token instead of
-     * holding the [mutex] for the rest of the decode.
+     * backstop — cancels the native call so it returns as soon as it observes that (see
+     * [LlamaBridge.cancel]) instead of holding the [mutex] for the rest of the generation.
+     *
+     * The cancel names its call. The handler runs on whichever thread cancels: at once, ahead of
+     * the native call, when the coroutine is already cancelled here, and possibly after the native
+     * call has returned and the next one has begun.
      */
     private suspend fun completeCancellable(
         systemPrompt: String,
@@ -452,9 +459,10 @@ class LocalLlmInterpreter(
         temperature: Float = 0.1f,
         slot: Int = LlamaBridge.SLOT_NLU
     ): String? = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { bridge.cancel(handle) }
+        val call = ++lastCall
+        cont.invokeOnCancellation { bridge.cancel(handle, call) }
         val result = runCatching {
-            bridge.complete(handle, systemPrompt, userText, grammar, maxTokens, temperature, slot)
+            bridge.complete(handle, systemPrompt, userText, grammar, maxTokens, temperature, slot, call)
         }
         if (cont.isActive) {
             cont.resumeWith(result)
@@ -496,8 +504,11 @@ class LocalLlmInterpreter(
             return try {
                 val guardGpu = armGpuCrashCookie(settingsRepo.getSettingsSnapshot())
                 // Raw prompts run in their own KV slot: their framing shares no prefix with the
-                // NLU system prompt, so under one slot every hook call evicted the preloaded NLU
-                // prefix and the next voice command repaid the whole prefill (and vice versa).
+                // NLU system prompt, so under one slot every hook call would evict the preloaded
+                // NLU prefix and the next voice command would repay the whole prefill (and vice
+                // versa). With two, that happens when a call, with the reply tokens it reserves,
+                // does not fit the context beside what the other slot holds. The first attempt
+                // below reserves RAW_OUTPUT_TOKENS_CEILING, however short the reply turns out.
                 val out = try {
                     completeCancellable(
                         "", promptText, "", maxTokens = RAW_OUTPUT_TOKENS_CEILING, temperature = 0.2f,
@@ -613,11 +624,12 @@ class LocalLlmInterpreter(
     }
 
     /**
-     * The GPU crash cookie, llama's half: a native GPU crash mid-decode cannot be caught, so an
-     * unverified GPU inference is journaled to disk before it starts. AppContainer finds a
-     * surviving cookie at next launch, attributes the death through the OS exit record, and
-     * strike-counts toward an incompatible verdict. Verified devices skip the bookkeeping —
-     * the cookie exists to catch the first betrayals, not to tax every call forever.
+     * The GPU crash cookie, llama's half: a native GPU crash mid-decode cannot be caught, so
+     * processCommand and rawPrompt journal a GPU inference to disk before it starts, as long as the
+     * device is unverified. AppContainer finds a surviving cookie at next launch, attributes the
+     * death through the OS exit record, and strike-counts toward an incompatible verdict. Verified
+     * devices skip the bookkeeping — the cookie exists to catch the first betrayals, not to tax
+     * every call forever.
      */
     private fun armGpuCrashCookie(settings: com.voxapps.commander.data.preferences.AppSettings): Boolean {
         val guard = loadedGpu && !settings.llamaGpuRuntimeVerified

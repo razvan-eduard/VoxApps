@@ -10,24 +10,27 @@ private const val TAG = "ScanReading"
  *
  * The two are read as **combinations**, not in sequence. A footer template proposes what the
  * document's totals are; an items template proposes what its rows are; and the pair is accepted only
- * when the rows add up to one of those totals to the cent. Neither half can be checked alone — a set
- * of totals with nothing summing to it is a guess, and a set of rows with nothing to compare against
- * is a guess — so the unit of acceptance is the pair, and the search runs until one closes.
+ * when the rows add up to one of those totals, or to another amount that the document prints in its
+ * foot, which is the whole plain text where no sections are marked, or on a totals row. Neither half
+ * can be checked alone — a set of totals with nothing summing to it is a guess, and a set of rows
+ * with nothing to compare against is a guess — so the unit of acceptance is the pair, and the search
+ * runs until one closes.
  *
- * That is what makes the library grow safely. Templates are tried in file order, strictest first,
- * and a wrong one loses on the arithmetic rather than by being excluded in advance; adding shapes
- * costs coverage of nothing. Where no combination closes, the scan yields no items at all, which
- * remains the important outcome: an empty list is a record a person completes, an invented one is a
- * record they must first notice is wrong.
+ * That is what makes the library grow safely. Templates are tried in the order they are given, and
+ * a wrong items pattern loses on the arithmetic rather than by being excluded in advance; adding
+ * shapes costs coverage of nothing. A wrong footer template loses less surely, see [FooterReader].
+ * Where no combination closes, the scan yields no items at all, which remains the important outcome:
+ * an empty list is a record a person completes, an invented one is a record they must first notice
+ * is wrong.
  */
 object ScanReading {
 
     data class Result(
         val totals: ReceiptTotalRegexParser.Result,
         val items: List<TableItemsPreParse.Item>?,
-        /** Which items pattern answered — kept so a vendor's winner can be tried first. */
+        /** Which items pattern answered, or the column reconstruction; null where nothing closed. */
         val templateId: String?,
-        /** Which footer pattern produced the totals the items proved themselves against. */
+        /** Which candidate produced [totals], also where no items proved themselves. */
         val footerTemplateId: String? = null,
         /** Who issued the document, when, under what number — read separately, and never allowed to
          *  affect whether the figures were accepted. */
@@ -55,10 +58,10 @@ object ScanReading {
             legalForms = legalForms
         )
 
-        // The compiled-in parser is the last candidate rather than the first: it is one more opinion
-        // about what the totals are, and it is the one that cannot fail loudly, so anything a
-        // template proves outranks it. Keeping it means a document that reads correctly today still
-        // reads correctly when no template matches it.
+        // The compiled-in parser comes after the templates rather than before them: it is one more
+        // opinion about what the totals are, and it is the one that cannot fail loudly, so anything
+        // a template proves outranks it. Keeping it means a document that no template matches has
+        // its totals read too.
         val fallback = ReceiptTotalRegexParser.parse(footerText)
         val candidates = footerTemplates.mapNotNull { FooterReader.read(footerText, it) } +
             // The transaction-slip shape: a Debit/Credit table heading vouches for the one bare
@@ -83,9 +86,8 @@ object ScanReading {
             // than one honest total — a bill suggesting what to add for service labels every
             // suggestion "total", each one above what was actually charged — and largest-wins has no
             // way to tell those from the inclusive total it is meant to find. Offered rather than
-            // preferred: they are tried only once everything above has failed to reconcile, so the
-            // answer that reads a document correctly today is still the first one tried, and a
-            // document where nothing closes still reports the same total it always did.
+            // preferred: they are tried only once everything above has failed to reconcile, and one
+            // of them is the total only in a reading that closes.
             ReceiptTotalRegexParser.others(footerText).map { runnerUp ->
                 FooterReader.Candidate(
                     templateId = "built-in-runner-up",

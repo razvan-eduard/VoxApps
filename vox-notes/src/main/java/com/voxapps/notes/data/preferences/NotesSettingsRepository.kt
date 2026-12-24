@@ -9,7 +9,8 @@ import kotlinx.coroutines.flow.Flow
 interface NotesSettingsRepository {
     val settingsFlow: Flow<NotesSettings>
 
-    /** Warm-cache synchronous read for non-coroutine consumers (e.g. the IPC receiver). */
+    /** Warm-cache synchronous read for code that does not suspend (e.g. Application.onCreate). Until
+     *  the cache is warm it blocks on DataStore, so the receivers call it inside a coroutine. */
     fun getSnapshot(): NotesSettings
 
     suspend fun setBiometricRequired(required: Boolean)
@@ -51,6 +52,8 @@ interface NotesSettingsRepository {
     suspend fun setNotificationsLength(length: String)
     suspend fun setNotificationsChannelVersion(version: Int)
 
-    /** Bulk overwrite, e.g. from a Vox Hub import — writes every field in one DataStore edit. */
+    /** Bulk overwrite, e.g. from a Vox Hub import — writes every field in one DataStore edit, but for
+     *  [NotesSettings.syncLevel] and [NotesSettings.onboardingCompleted], which stay this device's
+     *  own. */
     suspend fun restoreSettings(settings: NotesSettings)
 }

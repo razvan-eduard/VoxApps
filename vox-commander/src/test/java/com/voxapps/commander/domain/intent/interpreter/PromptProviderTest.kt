@@ -17,15 +17,16 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Tests for [PromptProvider.stripToRules] — the NLU template is cut to rules-only
- * (few-shot examples + trailing input placeholder removed, no dangling header).
+ * Tests for [PromptProvider] — which template an engine gets, the cut of that template to its rules
+ * (few-shot examples + trailing input placeholder removed, no dangling header), the hints of the
+ * installed satellites, and the domains an utterance is scoped to.
  */
 class PromptProviderTest {
 
     /**
      * The template an engine is read is resolved, not fixed: what it declares for itself, else one
-     * written for its runtime, else the standard one. A hosted model and a half-gigabyte on-device
-     * one are not the same audience, and until now they were handed identical text.
+     * written for its runtime, else the standard one. A hosted model and a small on-device one are
+     * not the same audience, so a schema can give each a text of its own.
      */
     private fun stubRegistry(
         declaredId: String? = null,
@@ -93,7 +94,7 @@ class PromptProviderTest {
         assertTrue(prompt.startsWith("STANDARD"))
     }
 
-    /** Every caller today: nothing declares a prompt and no per-runtime prompt is written yet. */
+    /** Neither a prompt of its own nor a runtime to look one up by, so the standard one is left. */
     @Test
     fun `an unknown engine gets the standard prompt`() {
         stubRegistry(available = mapOf("standard_nlu" to "STANDARD"))
@@ -137,9 +138,8 @@ class PromptProviderTest {
 
     @Test
     fun `a rule appended after Examples never reaches the model`() {
-        // Guards the exact failure mode found in production: SATELLITE OVERRIDE was appended after
-        // the Examples: section in models.json and was silently discarded by stripToRules, so the
-        // LLM never saw it (notes never got their category/content extracted correctly).
+        // stripToRules silently drops everything from "Examples:" on: a rule appended to the
+        // template after that header never reaches the model.
         val misplaced = "$template\n\nSATELLITE OVERRIDE: this rule was appended too late."
         val rules = PromptProvider.stripToRules(misplaced)
         assertFalse("a rule placed after Examples: is lost", rules.contains("SATELLITE OVERRIDE"))
@@ -157,9 +157,8 @@ class PromptProviderTest {
 
     @Test
     fun `the real models json prompt keeps SATELLITE OVERRIDE before the Examples cut`() {
-        // Reads the actual repo-root models.json (single source of truth, copied into assets at
-        // build time) to make sure this specific rule never regresses back to living after
-        // Examples: again.
+        // Reads models.json at its source, which the build copies into assets, to make sure this
+        // specific rule stands before "Examples:".
         val modelsJson = File("../remote-schemas/commander/models.json")
         val schema = Gson().fromJson(modelsJson.readText(), RemoteModelSchema::class.java)
         val template = requireNotNull(schema.prompts?.get("standard_nlu")) { "standard_nlu prompt missing from models.json" }

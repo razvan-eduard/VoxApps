@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The read-command decision, extracted from the BroadcastReceiver so it's unit-testable without
+ * The read-command decision, kept out of the BroadcastReceiver so it's unit-testable without
  * Android. When biometric is required and the session has expired it returns a locked message and
  * **never touches the DB**; otherwise it snapshots the notes.
  *
@@ -19,7 +19,7 @@ import org.json.JSONObject
  * home-screen widget's look) rather than just display text — "id" lets it deep-link straight into
  * this note's editor (see [com.voxapps.notes.NotesActivity.EXTRA_EDIT_NOTE_ID]), "colorArgb" (omitted
  * when uncategorized) is the note's category color. Commander's own "read my notes aloud" TTS flow
- * never sets [dateFrom]/[dateTo], so it keeps getting the original human-readable text unchanged.
+ * never sets [dateFrom]/[dateTo], so it gets the plain-text format, which it can read out.
  */
 class NotesReadResponder(
     private val settingsRepo: NotesSettingsRepository,
@@ -30,7 +30,6 @@ class NotesReadResponder(
     suspend fun respond(dateFrom: Long? = null, dateTo: Long? = null): VoxResult {
         val settings = settingsRepo.getSnapshot()
 
-        // Fix: If biometric is NOT required, the record is NEVER locked.
         val locked = settings.isBiometricRequired &&
             !sessionManager.isSessionValid(settings.sessionTimeoutMinutes)
 

@@ -44,8 +44,8 @@ data class ExternalService(
     @SerializedName("docsUrl") val legacyDocsUrl: String? = null
 ) : ServiceEntry {
 
-    // --- The shared service vocabulary. Every one of these was already here under a local name;
-    // declaring the interface is what lets a shared picklist ask instead of the screen deriving.
+    // --- The shared service vocabulary: what this entry declares, under the names of the interface.
+    // Declaring the interface is what lets a shared picklist ask instead of the screen deriving.
     override val labelKey: String? get() = null
     override val fallbackLabel: String get() = name.ifBlank { id }
     /** A rate provider is always something answered over the network. */
@@ -90,8 +90,7 @@ data class ExternalServicesSchema(
  *
  * Loaded through the same [RemoteSchema] as Commander's catalogues, which means the entry can be
  * corrected from the repository rather than by shipping a release — the rate provider's endpoint and
- * the URL where a key is obtained are that provider's to change, not ours. It used to be read
- * straight from assets on every call, so a moved endpoint meant an app update.
+ * the URL where a key is obtained are that provider's to change, not ours.
  */
 object ExternalServiceConfig {
 
@@ -108,7 +107,9 @@ object ExternalServiceConfig {
 
     fun init(context: Context) = schema.init(context)
 
-    /** Asks the repository for a newer copy. Nothing else in this app decides to. */
+    /** Asks the repository for a newer copy of this schema alone. Nothing in this app calls it: the
+     *  launch and the settings screen refresh every schema through SchemaCatalog, which fetches the
+     *  signed manifest first. */
     suspend fun refresh(baseUrl: String) = schema.refresh(baseUrl)
 
     fun all(): List<ExternalService> = schema.value?.services.orEmpty()
@@ -116,10 +117,10 @@ object ExternalServiceConfig {
     fun byId(id: String): ExternalService? = all().firstOrNull { it.id == id }
 
     /**
-     * The rate provider, loading the bundled copy first if the app never initialised the registry.
+     * The rate provider, loading the registry first if the app never initialised it — [context] is
+     * what it is loaded with.
      *
-     * The [context] fallback keeps every existing caller working unchanged — this used to read the
-     * asset on each call, so callers hand one over anyway.
+     * Nothing in this app calls it: the rates come from [chosenCurrencyService].
      */
     fun exchangeRateService(context: Context): ExternalService? {
         if (!schema.isLoaded) init(context)

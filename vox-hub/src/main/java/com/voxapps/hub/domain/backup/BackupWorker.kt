@@ -51,9 +51,8 @@ class BackupWorker(
             }
 
             // Same shared per-app config the manual Export screen writes to (see
-            // HubSettings.appBackupConfigs) — scheduled backups used to hardcode scope=BOTH,
-            // secrets=false, photos=false unconditionally; now they do exactly what the user
-            // configured on the main screen, including skipping apps with both Settings+Data off.
+            // HubSettings.appBackupConfigs) — a scheduled backup asks each app for what the user
+            // configured on the main screen, and skips apps with both Settings+Data off.
             val configs = settingsRepo.getSnapshot().appBackupConfigs
             val apps = VoxAppsDiscovery.discover(applicationContext)
                 .filter { it.actions.contains("export") && configs.configFor(it.packageName).wantsExport() }
@@ -65,10 +64,11 @@ class BackupWorker(
             // below and HubSettings.lastBackupMissingApps' doc comment).
             val missingLabels = mutableListOf<String>()
             for (app in apps) {
-                // Retries the ping until the app actually wakes up (up to 30s) rather than giving up
-                // after one short attempt — a killed satellite's cold start (Hilt/Room/WorkManager
-                // init) can outlast a single quick ping, especially when several satellites need to
-                // cold-start back-to-back in the same scheduled run. See pingUntilReady's doc comment.
+                // Retries the ping until the app actually wakes up or pingUntilReady's time limit is
+                // reached, rather than giving up after one short attempt — a killed satellite's cold
+                // start (Room/WorkManager init) can outlast a single quick ping, especially when
+                // several satellites need to cold-start back-to-back in the same scheduled run. See
+                // pingUntilReady's doc comment.
                 val reachable = VoxAppsDiscovery.pingUntilReady(applicationContext, app.packageName)
                 if (!reachable) {
                     Logger.w(TAG, "Skipping unreachable app for scheduled backup (never woke up): ${app.packageName}")

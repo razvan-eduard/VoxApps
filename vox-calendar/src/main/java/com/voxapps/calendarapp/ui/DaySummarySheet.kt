@@ -45,15 +45,17 @@ import java.time.ZoneId
 import java.util.Date
 
 /** Matches the home-screen widgets' row-tint alpha ([com.voxapps.calendarapp.ui.widget.CalendarWidget]
- *  and friends) so a color-coded row looks identical whether it's reached from the widget or here. */
+ *  and friends), so a row that the widget tints too has the same shade here. */
 private const val ROW_TINT_ALPHA = 0.18f
 
 /**
- * Shown on day-tap (from [DayView]'s header) — this day's Calendar entries plus two cross-app
- * sections ("Notes", "Expenses") fetched via [DaySummaryClient]. Every row uses the same color-tinted,
- * rounded, tappable style as that source app's own home-screen widget (see [WidgetStyleRow]) and taps
- * straight into that record's editor — a Notes/Expenses section is omitted entirely (not just shown
- * empty) when that app isn't installed, checked locally before ever attempting the cross-app fetch.
+ * Shown from the summary button in [DayView]'s header — this day's Calendar entries plus two
+ * cross-app sections ("Notes", "Expenses") fetched via [DaySummaryClient]. Every row is drawn like a
+ * plain row of that source app's own home-screen widget: rounded, tappable, tinted by its color if it
+ * has one (see [WidgetStyleRow]). A to-do item is no exception, though the widget gives it a bullet
+ * and a pill. A tap goes straight into that record's editor. A Notes/Expenses section is omitted
+ * entirely (not just shown empty) when that app isn't installed, checked locally before ever
+ * attempting the cross-app fetch.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -150,8 +152,8 @@ fun DaySummarySheet(
     }
 }
 
-/** Groups a cross-app section (Notes or Expenses) into its own bordered card — rows are tappable
- *  themselves now (see [WidgetStyleRow]), so this replaces what used to be a separate "Open X" button. */
+/** Groups a cross-app section (Notes or Expenses) into its own tinted card. The rows are tappable
+ *  themselves (see [WidgetStyleRow]), so the card needs no "Open X" button. */
 @Composable
 private fun DaySummaryCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Card(
@@ -193,10 +195,10 @@ private fun DaySummarySection(
 }
 
 /**
- * One row, styled to match the home-screen widgets' entry rows exactly (see [ROW_TINT_ALPHA] and
- * `CalendarWidget`/`ExpensesWidget`/`NotesWidget`'s own row composables): a rounded, [tint]-colored
- * (at [ROW_TINT_ALPHA]) background — or no background at all when [tint] is null (uncategorized) —
- * title on the left, an optional trailing time/label on the right, whole row tappable.
+ * One row, with the background of the home-screen widgets' plain entry rows (see [ROW_TINT_ALPHA] and
+ * `CalendarWidget`/`ExpensesWidget`/`NotesWidget`'s own row composables): rounded, [tint]-colored (at
+ * [ROW_TINT_ALPHA]), or none at all when [tint] is null (uncategorized). Title on the left, an
+ * optional trailing time/label on the right, whole row tappable.
  */
 @Composable
 private fun WidgetStyleRow(

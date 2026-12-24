@@ -68,12 +68,11 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
-        // Backfills existing rows to 0, deliberately, not System.currentTimeMillis(): 0 preserves
-        // the exact pre-migration import-delete behavior (0 <= any real exported_at, so old rows
-        // stay unconditionally replaceable) — backfilling to "now" would make pre-migration rows
-        // look artificially new and risks duplicate rows if a user upgrades and immediately restores
-        // a backup that legitimately represents those same rows (see ExpensesExportImportHandler's
-        // import() doc comment on the createdAt-filtered delete).
+        // Fills in 0, deliberately, not System.currentTimeMillis(): a MERGE import deletes the rows
+        // whose createdAt is not after the backup's exported_at, and 0 <= any real one, so the rows it
+        // finds stay replaceable. With "now" they would count as newer than a backup taken ahead of
+        // the upgrade, and a restore of that backup would add their copies beside them (see the
+        // exported_at comment in ExpensesExportImportHandler's import()).
         private val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE expenses ADD COLUMN createdAt INTEGER NOT NULL DEFAULT 0")
@@ -106,8 +105,8 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
-        // Every existing row genuinely is an outgoing expense (there was no way to record anything
-        // else before this column existed), so this backfill is exact rather than a best-effort guess.
+        // Without this column a row can only be an outgoing expense, so this backfill is exact rather
+        // than a best-effort guess.
         private val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE expenses ADD COLUMN direction TEXT NOT NULL DEFAULT 'OUTGOING'")
@@ -157,13 +156,11 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
-        // Creates the rule engine's table and seeds two default rules reproducing the previous
-        // hardcoded near-duplicate behavior (amount+currency+direction+time-window always required,
-        // plus title-or-vendor) as two AND rules OR'd together — see ExpenseRuleFields for what each
-        // fieldId means. Deliberately does NOT also seed the old ExpenseDuplicateChecker's separate
-        // all-fields-exact/same-day rule — that behavior is intentionally not preserved 1:1 now that
-        // both layers fold into one rule engine with a single shared time window; a user who wants
-        // that strictness back can build it themselves with the new rules UI.
+        // Seeds two default rules into the rule engine's table: both ask for the same amount,
+        // currency and direction inside the time window, one for a matching title on top and the
+        // other for a matching vendor, each compared fuzzily — see ExpenseRuleFields for what each
+        // fieldId means. Each is an AND rule, and the two are OR'd together unless the user sets the
+        // combinator of the rule set to AND.
         private fun seedDefaultDuplicateRules(db: SupportSQLiteDatabase) {
             db.execSQL(
                 "INSERT INTO duplicate_rules (name, fieldIds, combinator, enabled, sortOrder, appliesAutomatically, fuzzyMatchEnabled) VALUES " +
@@ -189,18 +186,15 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
-        // Adds per-rule control that didn't exist when duplicate_rules was first created: whether a
-        // rule applies automatically at insert time (vs. review-only) and whether its string fields
-        // fuzzy-match — both were briefly a single global setting each before shipping, moved to
-        // per-rule immediately (no real users on the old shape yet), hence bundled into one migration
-        // rather than the usual one-column-per-release cadence.
+        // Adds two switches to each rule: whether it applies automatically at insert time, on top of
+        // the manual and the scheduled check, and whether its string fields fuzzy-match.
         private val MIGRATION_11_12 = object : Migration(11, 12) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE duplicate_rules ADD COLUMN appliesAutomatically INTEGER NOT NULL DEFAULT 1")
                 db.execSQL("ALTER TABLE duplicate_rules ADD COLUMN fuzzyMatchEnabled INTEGER NOT NULL DEFAULT 1")
-                // MIGRATION_10_11 seeded the two default rules without these columns (they didn't
-                // exist yet) — seed again only if that row genuinely never ran (empty table), so an
-                // upgrade from an already-seeded v11 doesn't duplicate them.
+                // MIGRATION_10_11 creates the table empty, and the seed names both columns added here,
+                // so this is the first step of the chain that can run it. Only into an empty table: one
+                // that holds rules is left as it is, so none is doubled.
                 val cursor = db.query("SELECT COUNT(*) FROM duplicate_rules")
                 val isEmpty = cursor.use { it.moveToFirst() && it.getInt(0) == 0 }
                 if (isEmpty) seedDefaultDuplicateRules(db)
@@ -209,8 +203,8 @@ abstract class ExpensesDatabase : RoomDatabase() {
 
         // Feeds Expense.dataScore() (see ExpenseDataScore.kt) — which of two duplicate candidates has
         // the better data, for picking a merge winner instead of always trusting whichever record
-        // arrived first. Existing rows backfill to MANUAL/false: a reasonable "unknown, treat as
-        // baseline" default, no worse than the no-scoring behavior every row had before this existed.
+        // arrived first. The rows it finds get MANUAL/false: a record of unknown source ranks with the
+        // typed ones, and none of them counts as edited by hand.
         private val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE expenses ADD COLUMN source TEXT NOT NULL DEFAULT 'MANUAL'")
@@ -218,9 +212,8 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
-        // Feeds the tappable field-suggestion chips shown after a photo is rescanned for line items
-        // on an already-saved expense (see PendingFieldSuggestion's doc comment) — one row per
-        // expense, upserted on every rescan, cleared on save.
+        // One row per expense with the values that a rescan proposes for its fields. MIGRATION_26_27
+        // moves these rows into field_suggestions, one per field, and drops this table.
         private val MIGRATION_13_14 = object : Migration(13, 14) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -232,9 +225,9 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
-        // Line items move into the same review-and-apply suggestion flow as every other rescanned
-        // field, instead of being written directly (see PendingFieldSuggestion's doc comment for why
-        // that made an already-open ExpenseEditScreen look stale after a rescan).
+        // The line items that a rescan proposes, kept beside the other proposed fields and reviewed
+        // like them. Written straight to the record they would not show on an ExpenseEditScreen that is
+        // already open, since it holds its line items as a local snapshot.
         private val MIGRATION_14_15 = object : Migration(14, 15) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE pending_field_suggestions ADD COLUMN itemsJson TEXT")
@@ -242,8 +235,8 @@ abstract class ExpensesDatabase : RoomDatabase() {
         }
 
         // Lets several photos captured/picked in one burst/selection be tied together as a single
-        // multi-page document (see AttachmentEntity's doc comment) — null groupId (every pre-existing
-        // row) means "a group of one", unchanged behavior.
+        // multi-page document (see AttachmentEntity's doc comment). The rows it finds get a null
+        // groupId, which means "a group of one".
         private val MIGRATION_15_16 = object : Migration(15, 16) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE attachments ADD COLUMN groupId TEXT")
@@ -260,11 +253,10 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
-        // No schema change — Expense.receiptImageName stays as a denormalized pointer, but the
-        // scanned receipt's file lifetime is now tracked by a row in `attachments` (source=SCANNED)
-        // instead of a bespoke column-based guard, same as every other attachment. Backfills one row
-        // per existing expense that already has a receipt, so pre-migration data gets the same
-        // reference-counted delete protection as anything created after this update.
+        // No schema change. A scanned receipt's file lifetime is tracked by a row in `attachments`
+        // (source=SCANNED), same as every other attachment, and Expense.receiptImageName is a
+        // denormalized pointer beside it. Adds that row for each expense that names a receipt, so its
+        // file gets the same reference-counted delete protection.
         private val MIGRATION_17_18 = object : Migration(17, 18) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -277,7 +269,7 @@ abstract class ExpensesDatabase : RoomDatabase() {
 
         // Backs the word-level correction memory (see LearnedFieldCorrection in :core:fieldmemory);
         // pending_field_suggestions gains a comments column because a correction can target the
-        // comments field, which the rescan flow never suggested for.
+        // comments field, for which the table has none.
         private val MIGRATION_18_19 = object : Migration(18, 19) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -329,36 +321,14 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
-        // Per-match-field fuzziness for re-map rules (see RemapRuleEntity.fuzzJson) — every
-        // existing rule backfills to '{}', i.e. exact matching, the only behavior that existed.
+        // Per-match-field fuzziness for re-map rules (see RemapRuleEntity.fuzzJson). The rules it
+        // finds get '{}', i.e. exact matching.
         private val MIGRATION_20_21 = object : Migration(20, 21) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE remap_rules ADD COLUMN fuzzJson TEXT NOT NULL DEFAULT '{}'")
             }
         }
 
-        // The learner becomes proposals-only (see RemapPatternSighting): auto-activating LEARNED
-        // rules are gone, so the streak column goes with them. Rules that had reached activation
-        // under the old default threshold convert to plain USER rules — what the user taught keeps
-        // working; sub-threshold streaks never answered anything and are dropped. Table rebuilt
-        // (SQLite can't drop a column here), also shedding the v21 DEFAULT clause so the table
-        // matches the entity declaration exactly.
-        // Invoice-only extra totals (see Expense.previousBalanceAmount/totalToPayAmount).
-        /**
-         * The fallback category. Existing installs get the flag on the lowest-positioned category
-         * rather than on none: a fallback that is null until somebody visits Settings would make a
-         * model-free scan fail on exactly the installs that upgraded into the feature.
-         */
-        /** The invoice's net and tax, beside the total it already stored. */
-        /**
-         * The per-expense suggestion row becomes one row per suggested field.
-         *
-         * Carried across rather than dropped: a rescan someone has not looked at yet is exactly the
-         * thing this table exists to hold, and losing it on an upgrade would lose the photographs'
-         * only remaining purpose too — the source tag is what lets dismissing the last suggestion
-         * remove them. Every column becomes a key, `NULL`s excepted; a row that held nothing but its
-         * id carries nothing over.
-         */
         /**
          * A category for records nothing classified, and it becomes the fallback.
          *
@@ -369,9 +339,9 @@ abstract class ExpensesDatabase : RoomDatabase() {
          *
          * It takes the role unconditionally, including from a category that already held it: any
          * category with a meaning of its own is the wrong answer to "nothing chose one". Position -1
-         * so it also wins the ordering fallback if its star is ever moved, and grey rather than a
-         * hue because it is the absence of a category rather than one more of them. Moving the star
-         * elsewhere is one tap in Categories.
+         * so it also wins the ordering fallback where no category carries the star, and grey rather
+         * than a hue because it is the absence of a category rather than one more of them. Moving the
+         * star elsewhere is one tap in Categories.
          */
         private fun seedUncategorised(db: SupportSQLiteDatabase) {
             // Exactly one carries the star, and a moment with none is as illegal as a moment with
@@ -382,27 +352,13 @@ abstract class ExpensesDatabase : RoomDatabase() {
         }
 
         /**
-         * The fallback category and the casing of every category name, applied again.
-         *
-         * Both steps are idempotent — the insert is conditional on the row's absence, the star ends
-         * up in exactly one place, and a cased name cases to itself — so running them from either
-         * version reaches the same state, and an upgrade crossing both runs the chain once.
-         */
-        /**
-         * Cards and accounts money moves through, and the link from a record to one.
-         *
-         * The digits are unique: two rows for one card would let the same account collect records
-         * under both, and nothing downstream could tell they were the same. See [BankAccount] for
-         * why a card is held by its tail rather than in full, and for the one optional level of
-         * nesting a card may sit at under an account.
-         */
-        /**
          * The bank leaves the record entirely — see [BankAccount].
          *
-         * A record points at the account it went through, and the bank is that account's name; the
-         * column was the same answer written a second time, in a place that could disagree with the
-         * first. Anything still carrying a name and no account was linked when accounts were made
-         * (see the previous migration), so nothing is being dropped that is not already stored.
+         * A record points at the account it went through, and the bank is that account's name; a
+         * column beside the pointer is the same answer written a second time, in a place that can
+         * disagree with the first. MIGRATION_38_39 links each record that carries a name and no
+         * account, but only where exactly one account has that name: a record that it leaves unlinked
+         * loses the name here, and so does one whose account has another name or none.
          *
          * SQLite cannot drop a column here, so the table is rebuilt: every column but that one,
          * copied across, and both indices put back exactly as Room declares them.
@@ -454,9 +410,8 @@ abstract class ExpensesDatabase : RoomDatabase() {
 
         /**
          * Record provenance and provenance-aware budgets — see [Expense.originDeviceId] and
-         * [SpendingLimit.ownDeviceOnly]. Existing rows backfill to null origin ("made here"), which
-         * is true of every row written before a sync merge could insert one; existing limits
-         * backfill to own-device-only, keeping the totals they watched unchanged.
+         * [SpendingLimit.ownDeviceOnly]. The rows it finds get a null origin, which reads as "made
+         * here", and the limits it finds get own-device-only, which counts every one of those rows.
          */
         private val MIGRATION_42_43 = object : Migration(42, 43) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -588,6 +543,14 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Cards and accounts money moves through, and the link from a record to one.
+         *
+         * The digits are unique: two rows for one card would let the same account collect records
+         * under both, and nothing downstream could tell they were the same. See [BankAccount] for
+         * why a card is held by its tail rather than in full, and for the one optional level of
+         * nesting a card may sit at under an account.
+         */
         private val MIGRATION_31_32 = object : Migration(31, 32) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -615,6 +578,13 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * The fallback category and the casing of every category name, applied a second time.
+         *
+         * Over an unchanged table neither step changes anything: the insert is conditional on the
+         * row's absence, the star goes to the same row, and a cased name cases to itself. A star that
+         * the user moved goes back to the seeded category — see [CategoryFallback.seedStatements].
+         */
         private val MIGRATION_29_30 = object : Migration(29, 30) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 seedUncategorised(db)
@@ -661,6 +631,15 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * The per-expense suggestion row becomes one row per suggested field.
+         *
+         * Carried across rather than dropped: a rescan someone has not looked at yet is exactly the
+         * thing this table exists to hold, and losing it on an upgrade would lose the photographs'
+         * only remaining purpose too — the source tag is what ties a suggestion to them, so that they
+         * can go with it. Every column becomes a key, `NULL`s excepted; a row that holds nothing but
+         * its id carries nothing over.
+         */
         private val MIGRATION_26_27 = object : Migration(26, 27) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -702,6 +681,7 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
+        /** The net and the tax that a document states, beside its total — see [Expense.netAmount]. */
         private val MIGRATION_24_25 = object : Migration(24, 25) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE expenses ADD COLUMN netAmount REAL")
@@ -709,6 +689,10 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * The fallback category — see [Category.isDefault]. The lowest-positioned category gets the
+         * flag, so an install that has categories has a fallback without anybody visiting Settings.
+         */
         private val MIGRATION_23_24 = object : Migration(23, 24) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE categories ADD COLUMN isDefault INTEGER NOT NULL DEFAULT 0")
@@ -719,6 +703,7 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
+        // Invoice-only extra totals (see Expense.previousBalanceAmount/invoiceOwnAmount).
         private val MIGRATION_22_23 = object : Migration(22, 23) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE expenses ADD COLUMN previousBalanceAmount REAL")
@@ -726,6 +711,11 @@ abstract class ExpensesDatabase : RoomDatabase() {
             }
         }
 
+        // Keeps the USER rules, and turns a LEARNED one with a streak of 3 or more into a plain USER
+        // rule, which applies whatever its streak was. One with a shorter streak is dropped, and the
+        // streak column goes too. Table rebuilt (SQLite can't drop a column here), also shedding the
+        // DEFAULT clause of fuzzJson so the table matches the entity declaration exactly. Creates the
+        // table that proposals are drafted from as well (see RemapPatternSighting).
         private val MIGRATION_21_22 = object : Migration(21, 22) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Only the Android-required app label lives here — all other UI text lives in
-         assets/translations/*.json, loaded via LanguageManager (see utils/Strings.kt). -->
+    <!-- Only text that Android itself reads lives here, such as the app and widget labels —
+         translated UI text lives in assets/translations/*.json, loaded via :core:i18n's
+         LanguageManager. -->
     <string name="app_name">Vox Expenses</string>
     <string name="expenses_widget_label">Vox Expenses</string>
     <!-- Shown on the system accessibility-settings screen for this service. Kept in the

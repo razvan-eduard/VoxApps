@@ -11,13 +11,14 @@ import com.voxapps.commander.domain.intent.taxonomy.IntentTaxonomy
  *
  * Mirrors [com.voxapps.commander.domain.search.SearchProviderRegistry] and
  * [com.voxapps.commander.data.remote.RemoteModelRegistry]: the source of truth is
- * `intents.json` at the repo root, copied into assets by the `copyIntentsJson`
- * Gradle task, loaded from filesDir at runtime, and hot-reloadable via the same
- * remote-refresh mechanism (schema-versioned, no downgrade).
+ * `intents.json`, which ships in assets and is replaced by the copy fetched from the schema
+ * repository (see [RemoteSchema]).
  *
  * The catalog is pure data (`action` + probe/template metadata). The behavioral
- * handlers (Spotify/NewPipe/Piped chains, settings toggles) stay in code — they
- * are only *fed* by this catalog via [AppRegistry.KnownIntents.probeMetadata].
+ * handlers (Spotify/NewPipe/Piped chains, settings toggles) stay in code — the
+ * catalog at most *feeds* them, with the URI templates of the resolved app (via
+ * [AppRegistry.KnownIntents.probeMetadata]) and with the action and the template
+ * that a FastMap rule carries.
  */
 object IntentCatalog {
 

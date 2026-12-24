@@ -50,8 +50,9 @@ object SpotifyRemoteManager {
 
     /**
      * Connects to the Spotify app asynchronously. Does NOT block.
-     * The callback is invoked on the main thread when connection succeeds or fails.
-     * Use this from UI code so the auth view has unlimited time for the user to complete OAuth.
+     * [onResult] is called once: before this returns when already connected or without a client id,
+     * else from the SDK's listener, or on the main thread when the timeout below runs out first.
+     * That timeout is also all the time the user has to complete OAuth in the auth view.
      */
     fun connectAsync(context: Context, onResult: (Boolean) -> Unit) {
         connectionError = null
@@ -77,10 +78,10 @@ object SpotifyRemoteManager {
 
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         // AtomicBoolean rather than a captured `var`: three separate callers (the 60s timeout, the
-        // SDK's onConnected, its onFailure) race to be the one that invokes onResult, and the
-        // read-then-write pair this replaces only held because all three happen to arrive on the
-        // main thread — an invariant the Spotify SDK never promises. compareAndSet makes
-        // "exactly one of you wins" the thing the code actually says.
+        // SDK's onConnected, its onFailure) race to be the one that invokes onResult, and a
+        // read-then-write pair would hold only while all three arrive on the main thread — an
+        // invariant the Spotify SDK never promises. compareAndSet makes "exactly one of you wins"
+        // the thing the code actually says.
         val callbackCalled = java.util.concurrent.atomic.AtomicBoolean(false)
 
         val timeoutRunnable = Runnable {
@@ -125,8 +126,10 @@ object SpotifyRemoteManager {
     }
 
     /**
-     * Connects to the Spotify app. Blocks until connected or timeout.
-     * Used internally by playSearch() — not suitable for UI-triggered OAuth (timeout too short).
+     * Connects to the Spotify app. Blocks until connected, refused or timed out, so it must not be
+     * called on the main thread, where the SDK call below is posted.
+     * An approval in the auth view that comes after the timeout still connects, but this call has
+     * returned false by then.
      */
     fun connect(context: Context, timeoutSeconds: Long = 30): Boolean {
         connectionError = null
@@ -185,7 +188,7 @@ object SpotifyRemoteManager {
 
     /**
      * Plays a search query in Spotify.
-     * Connects if not already connected, then uses playFromSearchUri.
+     * Connects if not already connected, then plays the search URI.
      * Must be called on a background thread.
      */
     fun playSearch(context: Context, query: String): Boolean {

@@ -20,12 +20,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The satellite's entire "brain" — NO NLU/LLM. It receives a Commander-authored [VoxCommand] JSON,
- * runs a `when(op)`, and (for reads) returns a [VoxResult] as the ordered-broadcast result data.
+ * The satellite's end of the command bus — no NLU here. It receives a [VoxCommand] JSON from
+ * Commander, Hub or another Vox app, runs a `when(op)`, and (for every op but create) returns a
+ * [VoxResult] as the ordered-broadcast result data.
  *
- * - create: always allowed (append; the DB is available, no UI is woken).
- * - read: refused with a spoken message when biometric is required and the session has expired —
- *   the DB is never touched in that case; otherwise the notes text is returned.
+ * - create: always allowed (append; the DB is available, no UI is woken but for a toast, where that
+ *   setting is on). At the full voice rung the words go to Commander's LLM hook first, and the note
+ *   is saved when the reply lands in [LlmResultReceiver].
+ * - read: refused with a message, which Commander speaks, when biometric is required and the session
+ *   has expired — the DB is never touched in that case; otherwise the notes are returned, as text, or
+ *   as JSON rows where the command names a date range (see [NotesReadResponder]).
+ * - export, import and the two sync ops: refused under the same lock.
  *
  * Guarded by the shared `com.voxapps.vox.permission.COMMAND` custom permission (declared once in
  * `:core:ipc`'s manifest).
@@ -53,8 +58,9 @@ class VoxCommandReceiver : BroadcastReceiver() {
                         // cache warms, and a broadcast can be what cold-starts this process.
                         val settings = container.settingsRepository.getSnapshot()
                         // The same template every other capture runs through. At the offline rung
-                        // it commits the transcript on the spot; at the full one it sends the words
-                        // for the same cleanup a scan gets, and the reply lands in LlmResultReceiver.
+                        // it commits the command's text on the spot; at the full one it sends that
+                        // text for the same cleanup a scan gets, and the reply lands in
+                        // LlmResultReceiver.
                         var resolved: com.voxapps.notes.data.VoiceNoteResult? = null
                         val outcome = com.voxapps.recordflow.RecordFlow.dispatch(
                             spec = com.voxapps.notes.domain.llm.NoteVoiceFlow(container) { resolved = it },
@@ -71,7 +77,7 @@ class VoxCommandReceiver : BroadcastReceiver() {
                             )
                         }
                         // Announced only for a note that exists: the full rung's save happens when
-                        // the reply lands, and that path shows the note itself.
+                        // the reply lands in LlmResultReceiver, which announces none.
                         val committed = outcome is com.voxapps.recordflow.RecordFlow.Outcome.Committed
                         if (committed && settings.voiceSaveToastEnabled) {
                             val label = command.title?.takeIf { it.isNotBlank() } ?: text
@@ -91,8 +97,8 @@ class VoxCommandReceiver : BroadcastReceiver() {
             VoxIpc.OP_GET_SCHEMA -> {
                 // Derived from the flow rather than restated here: what this app tells Commander and
                 // what it actually does are then one declaration. asksModel mirrors the chosen voice
-                // rung — at the offline one the raw transcript IS the note body, so Commander is
-                // told to send the words as they are.
+                // rung — at the offline one the content that Commander takes out of the sentence IS
+                // the note body, so Commander is told that no second pass is needed.
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {

@@ -97,7 +97,7 @@ private fun rememberAppPickerStrings(): AppPickerStrings {
             defaultAppSummaryFormat = lm?.getString("default_app_summary") ?: "Default: %s (+%d others)",
             appsSelectedNoDefaultFormat = lm?.getString("apps_selected_no_default") ?: "%d apps selected, no default",
             // Unused here — this screen's multi-select pickers are always single-default mode
-            // (defaultPackage/onSetDefault), never independently-toggled star mode — kept for
+            // (defaultPackage/onApplyDefault), never independently-toggled star mode — kept for
             // AppPickerStrings' contract completeness.
             starredCountSummaryFormat = lm?.getString("apps_selected_starred_count") ?: "%d selected, %d starred",
             selected = lm?.getString("selected") ?: "Selected",
@@ -110,8 +110,8 @@ private fun rememberAppPickerStrings(): AppPickerStrings {
 }
 
 /**
- * Reusable app picker with inline expand (same pattern as DefaultApps domain cards).
- * Header shows selected app; tap to expand search + filter + scrollable app list.
+ * Reusable app picker: a card whose header shows the selected app; a tap opens a full-screen sheet
+ * with search + filter + scrollable app list.
  *
  * Single-select variant: pick one app (or none). Thin wrapper around the shared
  * [com.voxapps.apppicker.AppPickerCard] — this file only keeps what's specific to vox-commander:
@@ -177,9 +177,9 @@ fun AppSelectorDropdown(
 }
 
 /**
- * Multi-select variant with default-star support.
- * Used in DefaultAppsTab — checkboxes for selection, star for default. Thin wrapper around the
- * shared [com.voxapps.apppicker.AppPickerCard], same rationale as the single-select overload above.
+ * Multi-select variant with default-star support: checkboxes for selection, star for default. Thin
+ * wrapper around the shared [com.voxapps.apppicker.AppPickerCard], same rationale as the
+ * single-select overload above.
  */
 @Composable
 fun AppSelectorDropdown(
@@ -207,9 +207,9 @@ fun AppSelectorDropdown(
         apps = allApps.map { it.toPickerEntry() },
         selectedPackages = selectedPackages,
         onApply = { updated ->
-            // Spotify requires OAuth before it can be newly added to the selection — checked once
-            // here against the final applied list (not per-tap, since selections are staged locally
-            // in the sheet now and only reach this callback once, on Done).
+            // Spotify newly in the selection and not authorized yet: the OAuth dialog comes first —
+            // checked once here against the final applied list (not per-tap, since selections are
+            // staged locally in the sheet and only reach this callback once, on Done).
             val spotify = com.voxapps.commander.utils.PackageNames.SPOTIFY
             if (spotify in updated && spotify !in selectedPackages && !com.voxapps.commander.service.OAuth2Manager.isAuthorized("spotify")) {
                 spotifyOAuthAction = { onApply(updated) }

@@ -13,18 +13,18 @@ private const val TAG = "MultimodalAttachmentResolver"
 private const val EXPENSES_FILE_PROVIDER_AUTHORITY = com.voxapps.expenses.data.ExpensesAttachments.FILE_PROVIDER_AUTHORITY
 
 /**
- * Resolves the staged AI-attachment copy of a receipt image (`filesDir/receipts/<name>_ai.jpg` —
- * Vision's own downscaled copy, see [aiCopyFileName], deliberately *not* the full-resolution
- * `<name>.jpg` used for the receipt record) into a content:// URI Commander can read. Gated on both
- * the caller's own toggle ([attachEnabled] — Expenses' `attachPhotoOnScan`/`attachPhotoOnRetry`
- * settings, checked by the caller before calling this) and the configured engine actually being
- * multimodal. Shared by both entry points into [ExpenseScanCleanupRequestSender]: a fresh scan
- * ([com.voxapps.expenses.receiver.OcrResultReceiver]) and a stub-expense retry
- * ([com.voxapps.expenses.ui.ExpenseEditScreen]'s "Retry cleanup" banner, which reuses the same staged
- * file rather than asking Vision again). OCR text is always sent regardless of this result — see the
- * collapsed voice-command plan's multimodal section for why skipping OCR isn't done here; this only
+ * Turns a staged photo into a content:// URI Commander can read, for a request of
+ * [ExpenseScanCleanupRequestSender] to carry beside the OCR text. [resolve] takes the downscaled
+ * copy of a receipt image, where one stands beside it (`filesDir/receipts/<name>_ai.jpg`, see
+ * [aiCopyFileName]), deliberately *not* the full-resolution `<name>.jpg` used for the receipt
+ * record. The "Retry cleanup" banner of [com.voxapps.expenses.ui.ExpenseEditScreen] calls it for a
+ * stub that has a receipt image and no attachments. [resolveArbitraryFile] takes a file as it is.
+ *
+ * Gated on both the caller's own toggle (`attachEnabled` — Expenses' `attachPhotoOnScan` or
+ * `attachPhotoOnRetry` setting, which the caller reads and passes in) and the configured engine
+ * actually being multimodal. The OCR text goes into the request whatever this returns; it only
  * decides whether the photo is *additionally* attached. Fails safe to null on any error (toggle off,
- * unreachable Commander, missing file, grant failure) — identical to today's OCR-text-only behavior.
+ * unreachable Commander, missing file, grant failure), and the request then carries the text alone.
  */
 object MultimodalAttachmentResolver {
     /** `rec_<uuid>.jpg` -> `rec_<uuid>_ai.jpg` — mirrors the existing `.txt` sibling-file convention
@@ -34,15 +34,14 @@ object MultimodalAttachmentResolver {
     suspend fun resolve(context: Context, imageName: String?, attachEnabled: Boolean): String? {
         if (!attachEnabled || imageName == null) return null
         val file = File(File(context.filesDir, ExpensesAttachments.RECEIPTS_DIR), aiCopyFileName(imageName))
-        if (!file.exists()) return null // no AI copy was ever staged (Vision's own toggle was off)
+        if (!file.exists()) return null // no downscaled copy stands beside this receipt
         return grantToCommander(context, file)
     }
 
-    /** Same idea as [resolve], but for a manually-added attachment (see :core:attachments) rather
-     *  than the original scan's pre-made downscaled sibling — there's no `_ai.jpg` convention for
-     *  these, so the file is sent as-is rather than downscaled. Used when the "Retry cleanup" picker
-     *  (see [com.voxapps.expenses.ui.ExpenseEditScreen]'s `StubRetryBanner`) resolves to a
-     *  manually-added photo instead of the original scan. */
+    /** Same idea as [resolve], but for a file that is sent as it is rather than as a downscaled
+     *  copy: an attachment (see :core:attachments) has no `_ai.jpg` beside it, and for a receipt
+     *  image that is rescanned none is looked for. Every caller but the banner named above comes
+     *  through here. */
     suspend fun resolveArbitraryFile(context: Context, dirName: String, fileName: String, attachEnabled: Boolean): String? {
         if (!attachEnabled) return null
         val file = File(File(context.filesDir, dirName), fileName)

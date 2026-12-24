@@ -6,10 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Geometry replicating the real-invoice failure modes that motivated [TableReconstructor]:
- * a tariff table whose description cells wrap onto their own printed rows, a dense block of
- * short rows that [RowClusterer]'s expanding-row growth used to chain-merge into one line, and
- * header/totals regions that must pass through untouched.
+ * The geometry of the tables [TableReconstructor] is for: description cells that wrap onto their
+ * own printed rows, a dense block of short rows that must each stay a row, and header/totals regions
+ * that must pass through untouched.
  */
 class TableReconstructorTest {
 
@@ -33,7 +32,7 @@ class TableReconstructorTest {
         cells += row(0f to "Tarif colectare separata", 400f to "2", 470f to "2.35", 540f to "4.70", 610f to "0.99")
         cells += row(0f to "deseuri reciclabile continuare")           // wrapped description
         cells += row(0f to "Tarif biodeseuri", 400f to "2", 470f to "1.62", 540f to "3.24", 610f to "0.68")
-        // Dense block — five short rows that used to chain-merge.
+        // Dense block — short rows, set closer together than the ones above.
         cells += row(0f to "Tarif depozitare reziduale", 400f to "2", 470f to "0.12", 540f to "0.24", 610f to "0.05", gap = 12f)
         cells += row(0f to "Tarif depozitare biodeseuri", 400f to "2", 470f to "0.24", 540f to "0.48", 610f to "0.10", gap = 12f)
         cells += row(0f to "Tarif depozitare reciclabile", 400f to "2", 470f to "0.50", 540f to "1.00", 610f to "0.21", gap = 12f)
@@ -92,7 +91,7 @@ class TableReconstructorTest {
     }
 
     /** Every item row sits between the item markers, and nothing else does — the property the whole
-     *  section scheme exists for: a company address above the table can no longer look like a row. */
+     *  section scheme exists for: a company address above the table cannot look like a row. */
     @Test
     fun `only the table body lives between the item markers`() {
         val lines = TableReconstructor.toText(invoiceCells())!!.lines()
@@ -117,13 +116,13 @@ class TableReconstructorTest {
     @Test
     fun `a tall wrapped description box never swallows its neighbor rows`() {
         // A wrapped description arrives from the detector as ONE tall box spanning three printed
-        // rows; the numbers of three separate items sit beside it. v2's unclamped overlap anchor
-        // glued all of it into a single row — the exact "only one row was created" regression.
+        // rows; the numbers of three separate items sit beside it. The box may attach to one of the
+        // rows, but the three must stay apart.
         nextY = 0f
         val cells = mutableListOf<RowClusterer.Cell>()
         cells += row(0f to "FACTURA", 200f to "Serie:", 260f to "FPHB")
         cells += RowClusterer.Cell("Tarif colectare cu descriere foarte lunga pe trei randuri", 0f, 20f, 62f, 300f)
-        cells += row(400f to "2", 470f to "2.35", 540f to "4.70", 610f to "0.99")   // y 14->28 band... uses nextY
+        cells += row(400f to "2", 470f to "2.35", 540f to "4.70", 610f to "0.99")
         cells += row(400f to "2", 470f to "1.62", 540f to "3.24", 610f to "0.68")
         cells += row(400f to "2", 470f to "1.61", 540f to "3.22", 610f to "0.68")
         cells += row(0f to "Total", 60f to "Factura", 200f to "22.21")
@@ -136,8 +135,7 @@ class TableReconstructorTest {
     fun `plain rows text keeps dense short rows on separate lines`() {
         val text = TableReconstructor.plainRowsText(invoiceCells())!!
         val lines = text.lines()
-        // The five dense rows that RowClusterer's expanding growth chain-merges must each hold
-        // their own line, description and numbers together.
+        // The five dense rows must each hold their own line, description and numbers together.
         assertTrue(lines.any { it.startsWith("Tarif depozitare reziduale") && it.endsWith("2 0.12 0.24 0.05") })
         assertTrue(lines.any { it.startsWith("Tarif TMB biodeseuri") && it.endsWith("2 0.24 0.48 0.10") })
         assertEquals(5, lines.count { it.startsWith("Tarif depozitare") || it.startsWith("Tarif TMB") })

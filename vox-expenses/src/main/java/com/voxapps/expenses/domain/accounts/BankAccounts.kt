@@ -60,7 +60,9 @@ object BankAccounts {
     /**
      * The record an unknown account becomes.
      *
-     * [bankName] comes from the vocabulary reading of the same text, never from the digits: a card
+     * [bankName] is the bank that the record of the capture names. It is null for the account that
+     * [com.voxapps.expenses.domain.llm.ExpenseScanCleanupRequestSender] settles on the way out to
+     * the model, by the text of the page alone. It is never one read from the digits: a card
      * number's issuer range is not something this app decodes, and a message that named a bank
      * beside the card has already answered the question.
      */

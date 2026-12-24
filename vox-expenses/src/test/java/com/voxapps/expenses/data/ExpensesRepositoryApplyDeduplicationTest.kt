@@ -68,8 +68,8 @@ class ExpensesRepositoryApplyDeduplicationTest {
 
     @Test
     fun `backfills the kept row's blank fields from a discarded duplicate before deleting it`() = runTest {
-        // Manually-typed, so the kept row wins on source tier alone (400 vs 100), yet is missing
-        // bank/location that only the voice-captured duplicate has — those should still get adopted.
+        // Manually-typed, so the kept row wins on source tier alone (400 vs 100), yet is missing the
+        // location that only the voice-captured duplicate has — it should still get adopted.
         val keeper = Expense(
             id = 12, title = "Groceries", totalAmount = 42.0, currencyCode = "RON", vendor = "Lidl",
             dateTime = 1000L, source = ExpenseSource.MANUAL

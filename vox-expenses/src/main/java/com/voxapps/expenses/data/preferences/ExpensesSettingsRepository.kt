@@ -9,7 +9,8 @@ import kotlinx.coroutines.flow.Flow
 interface ExpensesSettingsRepository {
     val settingsFlow: Flow<ExpensesSettings>
 
-    /** Warm-cache synchronous read for non-coroutine consumers (e.g. a future IPC receiver). */
+    /** Warm-cache synchronous read for non-coroutine consumers. Blocks on the store for as long as
+     *  the cache is empty. */
     fun getSnapshot(): ExpensesSettings
 
     suspend fun setBiometricRequired(required: Boolean)
@@ -70,11 +71,11 @@ interface ExpensesSettingsRepository {
     suspend fun setLearnNamesFromScans(enabled: Boolean)
     suspend fun setLearnVendorsFromCaptures(enabled: Boolean)
     suspend fun setDefaultAccountCurrency(code: String)
-    /** Adds or removes a term of this device's own; see [ExpensesSettings.customBanks]. */
     suspend fun setWidgetBudgetMode(mode: String)
 
     suspend fun setWidgetBudgetAccountIds(ids: Set<Long>)
 
+    /** Replaces the terms of this device's own; see [ExpensesSettings.customBanks]. */
     suspend fun setCustomVocabulary(vocabulary: String, terms: Set<String>)
     /** Switches shipped terms off or back on; see [ExpensesSettings.disabledBanks]. */
     suspend fun setDisabledVocabulary(vocabulary: String, keys: Set<String>)
@@ -126,9 +127,10 @@ interface ExpensesSettingsRepository {
     suspend fun setNotificationsChannelVersion(version: Int)
 
     /**
-     * Bulk overwrite, e.g. from a Vox Hub import — writes every portable field in one DataStore edit.
-     * Deliberately never touches [ExpensesSettings.appCacheJson] (an internal cache, not user data;
-     * see its own doc comment) regardless of what [settings] carries for that field.
+     * Bulk overwrite, e.g. from a Vox Hub import — one DataStore edit, which writes the fields that
+     * the implementation names and leaves this device's own value of any other. Deliberately never
+     * touches [ExpensesSettings.appCacheJson] (an internal cache, not user data; see its own doc
+     * comment) regardless of what [settings] carries for that field.
      */
     suspend fun restoreSettings(settings: ExpensesSettings)
 }

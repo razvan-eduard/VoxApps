@@ -8,8 +8,7 @@ enum class RuleCombinator { AND, OR }
 /**
  * One comparable field an app registers for its entity, for use with [RuleBasedDuplicateChecker] —
  * this module has no reflection or entity-specific knowledge of its own; each app hand-writes its own
- * field list (same spirit as every existing per-entity [DuplicateChecker] already hand-writing field
- * comparisons directly). [id] is the stable identifier persisted in a [DuplicateRule]'s [DuplicateRule.fieldIds];
+ * field list. [id] is the stable identifier persisted in a [DuplicateRule]'s [DuplicateRule.fieldIds];
  * [labelKey] is a localization key the caller's own LanguageManager resolves — this module deliberately
  * has no localization dependency of its own.
  */
@@ -39,8 +38,8 @@ class RuleBasedDuplicateChecker<T>(
 ) : DuplicateChecker<T> {
 
     /** Built once per checker rather than per [isDuplicateOf] call — the O(n²) whole-list scans in
-     *  vox-expenses call this once per expense *pair*, so rebuilding the map inside made it O(n² · f)
-     *  map constructions for a lookup table that never changes. */
+     *  vox-expenses call that once per expense *pair*, so building the map inside would repeat it for
+     *  every pair, though the lookup table never changes. */
     private val fieldsById = fields.associateBy { it.id }
 
     override fun isDuplicateOf(candidate: T, existing: T): Boolean {
@@ -61,7 +60,7 @@ class RuleBasedDuplicateChecker<T>(
     }
 }
 
-/**
+/*
  * Reusable [RuleField] builders — the comparator *logic* (exact/fuzzy-string/time-window) lives here
  * once, shared by every entity, so registering a new entity's rule fields is a one-line-per-field
  * accessor list rather than hand-written comparison code each time. What still can't be automated,
@@ -71,9 +70,9 @@ class RuleBasedDuplicateChecker<T>(
  * different intent, not inferable from a database schema alone).
  */
 
-/** Exact equality after [FieldCleaner] normalization, fuzzy-matched via [FuzzyMatcher] when
- *  [fuzzyMatchEnabled] is on. A field that cleans to null/blank on either side never matches — a
- *  blank field is never "the same" as anything, including another blank field. */
+/** Equality after [FieldCleaner] normalization, upper and lower case alike, or a fuzzy match via
+ *  [FuzzyMatcher] when [fuzzyMatchEnabled] is on. A field that cleans to null/blank on either side
+ *  never matches — a blank field is never "the same" as anything, including another blank field. */
 fun <T> stringField(
     id: String,
     labelKey: String,

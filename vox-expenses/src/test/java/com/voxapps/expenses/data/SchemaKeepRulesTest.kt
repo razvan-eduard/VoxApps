@@ -9,9 +9,7 @@ import java.io.File
  *
  * Gson fills these by reflection, so a stripped field is invisible everywhere it is cheap to look:
  * the code compiles, the unit tests pass (they run without R8), and only the release build reads a
- * schema with no fields in it and refuses the download. This app hit exactly that — the file was
- * served correctly and the log said "did not parse, or arrived empty" — after a hand-rolled
- * org.json reader was replaced with Gson and nobody added the keep rule.
+ * schema with no fields in it and refuses the download.
  *
  * So rather than assert the rules that exist, this asserts they *cover* what the code parses: the
  * types passed to RemoteSchema, read from the source itself.

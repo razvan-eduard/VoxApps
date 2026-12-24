@@ -1,12 +1,12 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
 
 android {
     namespace = "com.voxapps.suggestions"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
@@ -24,7 +24,6 @@ android {
 
 dependencies {
     implementation(project(":core:logging"))
-    implementation(project(":core:design"))
     // FieldWeight — which of a record's fields are coarse enough to be written unread and which are
     // not. Declared here per field; consulted by the flow's levels.
     api(project(":core:recordflow"))

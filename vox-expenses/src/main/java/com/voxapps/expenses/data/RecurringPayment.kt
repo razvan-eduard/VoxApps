@@ -19,15 +19,15 @@ enum class RecurrenceFrequency { MONTHLY, YEARLY }
  * be wrong, and it is worse than missing a reminder.
  *
  * **The amount is not part of the identity.** A subscription that goes up is the same subscription,
- * and a shop you happen to visit monthly for wildly different sums is not one. So [vendor] and the
- * interval say what this is, and [expectedAmount] is only what to show before the real figure
+ * and a shop you happen to visit monthly for wildly different sums is not one. So [vendorKey] and
+ * [frequency] say what this is, and [expectedAmount] is only what to show before the real figure
  * arrives — a deviation from it is worth pointing at, never worth suppressing.
  */
 @Entity(tableName = "recurring_payments", indices = [Index("vendorKey")])
 data class RecurringPayment(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
 
-    /** Normalized vendor — the identity, alongside the interval. */
+    /** Normalized vendor — the identity, alongside [frequency]. */
     val vendorKey: String,
     /** As last seen, for showing. */
     val vendorLabel: String,

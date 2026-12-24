@@ -15,8 +15,8 @@ import androidx.room.PrimaryKey
  * reused on every record that links to it.
  *
  * **The link IS the transaction flag.** An expense with a `recipientId` is a transaction; one
- * without is not. No second flag exists to disagree with the link — the same lesson as the dropped
- * `expenses.bank` column: store the pointer, derive everything else.
+ * without is not. No second flag exists to disagree with the link — the same rule the bank of a
+ * record follows: store the pointer, derive everything else.
  */
 @Entity(
     tableName = "recipients",

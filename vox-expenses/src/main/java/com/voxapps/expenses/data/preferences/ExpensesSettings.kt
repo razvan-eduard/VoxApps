@@ -13,17 +13,14 @@ import com.voxapps.design.effects.TodayEffect
 import com.voxapps.design.effects.TodayEffectStyle
 
 /**
- * Immutable snapshot of persisted Vox Expenses settings (mirrors vox-notes' NotesSettings). Fields are
- * added incrementally as each stage of the plan lands (voice-creation settings arrive with Stage 2,
- * category-merge/dedup scheduling with Stage 4, exchange-rate settings with Stage 5) rather than
- * speculatively declared up front.
+ * Immutable snapshot of persisted Vox Expenses settings (mirrors vox-notes' NotesSettings).
  *
  * - [isBiometricRequired]/[sessionTimeoutMinutes]: same read-gate semantics as vox-notes.
  * - [language]: drives the app's own UI copy (LanguageManager) and the language instruction sent to
  *   Commander's LLM for voice-expense parsing — one setting serves both, mirroring vox-notes.
  * - [defaultCurrency]: the currency assigned to a new expense when the user hasn't picked one.
  * - [defaultVoiceCategoryId]/[autoCreateVoiceCategory]: same semantics as vox-notes' equivalents,
- *   for expenses created via Commander's voice pipeline (Stage 2).
+ *   for the expenses made out of a capture (voice, scan, notification).
  * - [voiceSaveToastEnabled]: a confirmation toast for every expense the app saves on its own (voice,
  *   scan, captured notification). Shown on the Notifications settings page.
  * - [scheduledMergeInterval]/[scheduledExpenseDedupInterval]: how often Auto-Merge Categories /
@@ -39,9 +36,9 @@ import com.voxapps.design.effects.TodayEffectStyle
  *   defaults to empty (nothing processed until the user explicitly picks apps), since that service
  *   can otherwise see every notification on the device.
  * - [bankingSourcePackages]: the subset of [paymentSourcePackages] the user has starred as "this is
- *   definitely a bank app" — when a captured notification comes from one of these,
- *   [com.voxapps.expenses.receiver.PaymentNotificationListenerService] tells the LLM that app's
- *   name authoritatively rather than leaving `bank` to be guessed from raw notification text.
+ *   definitely a bank app" — when a captured notification from one of these names no bank itself,
+ *   [com.voxapps.expenses.receiver.PaymentNotificationListenerService] takes that app's name for
+ *   the bank, and the prompt states it rather than leaving `bank` to be guessed.
  * - [autoAcceptNotificationExpenses]: off by default — when on, a notification-derived expense that
  *   parses successfully is inserted straight away (same as manual/voice entry, editable afterward)
  *   instead of sitting in the pending-review queue for an explicit Approve tap. See
@@ -50,21 +47,21 @@ import com.voxapps.design.effects.TodayEffectStyle
  *   second figure (the account's own stated balance) becomes: ignored, offered as a suggestion, or
  *   believed automatically. See [com.voxapps.expenses.domain.budget.NotificationBalanceReconciler].
  * - [debugLoggingEnabled]: gates `com.voxapps.logging.Logger` output — off by default.
- * - [vatDisplayEnabled]: shows the optional per-line-item net/VAT/gross breakdown (see
- *   `ExpenseLineItem.netAmount`/`vatAmount`/`grossAmount`) on the edit screen — off by default since
- *   most receipts don't carry this breakdown and it would just be empty, unused fields for most users.
+ * - [vatDisplay]: when the edit screen shows the optional per-line-item net/VAT/gross breakdown (see
+ *   `ExpenseLineItem.netAmount`/`vatAmount`/`grossAmount`) — by default for the records that carry
+ *   one, since most receipts don't and it would just be empty, unused fields there.
  * - [decimalSeparator]: which character the amount/quantity/price text fields on the edit screen use
  *   and expect, app-wide — deliberately NOT derived from the device's default `Locale` (see
- *   `ExpenseEditScreen.kt`'s `formatDecimal`/`parseDecimalOrNull`): a device set to a comma-decimal
- *   locale (e.g. Romanian) used to silently break `toDoubleOrNull()` round-tripping on any pre-filled
- *   numeric field (Save staying permanently disabled), since Kotlin's numeric parsing is always
- *   period-only regardless of locale. Defaults to period, matching how amounts are stored internally.
+ *   `NumberFormatting.kt`'s `formatDecimal`/`parseDecimalOrNull`): Kotlin's numeric parsing is
+ *   period-only regardless of locale, so a field pre-filled in the format of a comma-decimal locale
+ *   (e.g. Romanian) does not parse back. Defaults to period, matching how amounts are stored
+ *   internally.
  * - [calendarViewEnabled]: swaps the main screen's chronological list for a month-paged, per-day
  *   calendar view (see `:core:calendar`). Off by default — explicit opt-in, same rationale as
  *   vox-notes' equivalent setting.
  * - [appCacheJson]: persisted JSON snapshot of [com.voxapps.expenses.domain.apps.LauncherAppsCache],
- *   so the launcher-app scan backing the notification-source picker only runs once ever (first
- *   launch), not on every app start — mirrors vox-commander's `AppRegistry`/`appCacheJson` pattern.
+ *   so an app start runs the installed-app scan backing the notification-source picker only where no
+ *   usable snapshot is stored — mirrors vox-commander's `AppRegistry`/`appCacheJson` pattern.
  * - [themeDarkMode]/[themeColored]: same theme controls as vox-commander's AppSettings — "SYSTEM"/
  *   "LIGHT"/"DARK" and Material You dynamic color, fed into the shared `:core:design` VoxTheme.
  * - [onboardingCompleted]: whether the first-launch welcome + permissions flow has been shown.
@@ -91,10 +88,10 @@ data class ExpensesSettings(
     /**
      * How much of a scan the model is asked to do — see [SCAN_MODEL_FULL] and its siblings.
      *
-     * Defaults to asking for everything, which is what installs already do. The point of the lower
-     * settings is that the deterministic reader now extracts line items, totals and a vendor on its
-     * own, so a person who would rather not send a receipt anywhere can have the scan work without
-     * a model at all rather than losing the feature.
+     * Defaults to asking for everything. The point of the lower settings is that the deterministic
+     * reader extracts line items, totals and a vendor on its own, so a person who would rather not
+     * send a receipt anywhere can have the scan work without a model at all rather than losing the
+     * feature.
      */
     val scanModelUse: String = SCAN_MODEL_FULL,
     /**
@@ -119,7 +116,8 @@ data class ExpensesSettings(
      * At MANUAL (the default) nothing leaves on its own, only records explicitly pushed from
      * multi-select; at SHARED the bank accounts ticked per peer in Hub replicate continuously; at
      * ALL the whole ledger does. Governs sending only — what a merge accepts is unaffected. A
-     * device-local choice, like the theme: deliberately not carried by export/import.
+     * device-local choice: an export writes it along with the other settings, but a restore leaves
+     * this device's own level alone.
      */
     val syncLevel: String = com.voxapps.datahygiene.SyncLevel.MANUAL.name,
     /** Whether lists label records that arrived from another device — see [Expense.originDeviceId].
@@ -138,13 +136,13 @@ data class ExpensesSettings(
      */
     val notificationAssumedDirection: String = ASSUME_NOTHING,
     /**
-     * Whether a payment message that never says how much is captured at all.
+     * Whether a payment message that never says how much is captured at all where no model is asked.
      *
      * Off by default, and the default is the interesting part: an amount is what tells a payment
      * from an advertisement, so without one every promotional message from a watched app becomes a
      * thing to review. On, the capture is kept and waits for the one figure it lacks — which is
-     * worth it for the senders that announce a payment and leave the sum out ("Plata acceptata"),
-     * and not worth it otherwise.
+     * worth it for the senders that announce a payment and leave the sum out, and not worth it
+     * otherwise.
      */
     val captureAmountlessPayments: Boolean = false,
     /** Enables shade recovery: a redacted capture keeps its source and waits as a stub the standing
@@ -187,14 +185,9 @@ data class ExpensesSettings(
     val learnNamesFromNotifications: Boolean = true,
     val learnNamesFromScans: Boolean = true,
 
-    /**
-     * Whether a shop a capture read joins the list of shops this device knows.
-     *
-     * The counterpart of creating a card from a capture, and it earns its keep the same way: a name
-     * read once from a wallet's own title is recognised the next time it arrives inside a bank's
-     * sentence, where nothing else would find it. On by default because the list starts empty and
-     * cannot fill itself any other way — every entry is visible, editable and removable.
-     */
+    /** Stored and restored with the other settings, and read by nothing else: whether a capture adds
+     *  a shop to the list by itself is up to [learnNamesFromNotifications] and
+     *  [learnNamesFromScans]. */
     val learnVendorsFromCaptures: Boolean = true,
     /**
      * The currency a new account is given.
@@ -203,13 +196,6 @@ data class ExpensesSettings(
      * a question whose answer never changes. Empty means fall back to [defaultCurrency].
      */
     val defaultAccountCurrency: String = "",
-    /**
-     * How many times a payment must be seen before it is proposed as recurring — and, symmetrically,
-     * how many due dates may pass unpaid before dropping it is proposed.
-     *
-     * One number for both directions on purpose: the evidence it takes to stop believing something
-     * should be the evidence it took to start. Zero switches the whole proposal off.
-     */
     /**
      * Terms this device adds to the shipped vocabularies, and the ones it switches off.
      *
@@ -223,7 +209,6 @@ data class ExpensesSettings(
     val customBanks: Set<String> = emptySet(),
     val disabledLegalForms: Set<String> = emptySet(),
     val disabledBanks: Set<String> = emptySet(),
-    /** Words this device added to, or switched off in, the stop list — see FieldVocabularies. */
     /**
      * Whether the widget names what is left to spend, and of what.
      *
@@ -235,6 +220,7 @@ data class ExpensesSettings(
     /** Which accounts the header counts, when it counts some. Empty with [WIDGET_BUDGET_SELECTED]
      *  is a header with nothing to say, and says nothing. */
     val widgetBudgetAccountIds: Set<Long> = emptySet(),
+    /** Words this device added to, or switched off in, the stop list — see FieldVocabularies. */
     val customStopWords: Set<String> = emptySet(),
     val disabledStopWords: Set<String> = emptySet(),
 
@@ -247,6 +233,13 @@ data class ExpensesSettings(
      */
     val dismissNotificationOnCapture: Boolean = false,
 
+    /**
+     * How many times a payment must be seen before it is proposed as recurring — and, symmetrically,
+     * how many due dates may pass unpaid before dropping it is proposed.
+     *
+     * One number for both directions on purpose: the evidence it takes to stop believing something
+     * should be the evidence it took to start. Zero switches the whole proposal off.
+     */
     val recurringProposalThreshold: Int = 2,
 
     /** Whether a confirmed arrangement earns a notification a couple of days before it falls due.
@@ -259,12 +252,12 @@ data class ExpensesSettings(
     val paymentSourcePackages: Set<String> = emptySet(),
     val bankingSourcePackages: Set<String> = emptySet(),
     val autoAcceptNotificationExpenses: Boolean = false,
-    /** [BALANCE_RECONCILE_OFF] by default — a wholly new capability nobody has opted into yet. A
-     *  payment notification stating two figures (see [com.voxapps.textmatch.extract.TwoFieldPreParse])
-     *  carries the account's own remaining balance as the second one; this decides what becomes of
-     *  it: ignored, offered on the matching [com.voxapps.expenses.data.AccountBudget] row
-     *  ([BALANCE_RECONCILE_SUGGEST]), or believed outright — the same write the row's own manual
-     *  Reconcile button makes ([BALANCE_RECONCILE_AUTO]). Only ever considered for a starred
+    /** [BALANCE_RECONCILE_OFF] by default. A payment notification stating two figures (see
+     *  [com.voxapps.textmatch.extract.TwoFieldPreParse]) carries the account's own remaining balance
+     *  as the second one; this decides what becomes of it: ignored, offered on the matching
+     *  [com.voxapps.expenses.data.AccountBudget] row ([BALANCE_RECONCILE_SUGGEST]), or believed
+     *  outright — the same write the row's own manual Reconcile button makes, dated when the
+     *  notification was posted ([BALANCE_RECONCILE_AUTO]). Only ever considered for a starred
      *  banking source, an account already on file with an existing budget, and a message naming
      *  one currency for its whole text — see
      *  [com.voxapps.expenses.domain.budget.NotificationBalanceReconciler]. */
@@ -288,13 +281,15 @@ data class ExpensesSettings(
     val themeColored: Boolean = true,
     val onboardingCompleted: Boolean = false,
     /** Off by default — attaching a photo costs real LLM tokens on top of the free OCR text a scan
-     *  already provides. Only takes effect when Vision's own "send photo to AI" setting also
-     *  provided a downscaled copy — this is the per-satellite half of that decision, not a
-     *  standalone override. See [attachPhotoOnRetry] for the separate retry-specific toggle. */
+     *  already provides. When on, a request that creates an expense from a scan carries the photo as
+     *  well, of several pages the first one, if the configured engine is multimodal. Vision's own
+     *  "send photo to AI" setting has no part in it. See [attachPhotoOnRetry] for the requests about
+     *  an expense that is already stored. */
     val attachPhotoOnScan: Boolean = false,
-    /** Separate from [attachPhotoOnScan] since retry (re-sending already-staged OCR text after a
-     *  failed parse) is a distinct, less frequent code path — a user might want the photo attached
-     *  on a fresh scan but not want it re-sent every retry, or vice versa. */
+    /** The same for the requests about an expense that is already stored: the retry of a failed scan
+     *  and the readings of its attachments. Separate from [attachPhotoOnScan] since these are a
+     *  distinct, less frequent code path — a user might want the photo attached on a fresh scan but
+     *  not want it re-sent every retry, or vice versa. */
     val attachPhotoOnRetry: Boolean = false,
     /** Off by default. When on, attaching the FIRST photo to an already-saved expense that
      *  currently has none at all (no original receipt scan, no manual attachment — see
@@ -303,16 +298,16 @@ data class ExpensesSettings(
      *  adding more never auto-triggers, even with this on — only the transition from zero to one
      *  does. Deleting attachments back down to zero makes it eligible again. */
     val autoRescanOnFirstAttachment: Boolean = false,
-    /** Off by default — new, forced-navigation behavior a user must opt into. When on, as soon as a
+    /** Off by default — forced navigation is a behavior a user must opt into. When on, as soon as a
      *  scanned receipt's LLM cleanup successfully creates its expense (not a voice-created one — see
      *  [com.voxapps.expenses.receiver.LlmResultReceiver]'s scan-specific branch), Expenses navigates
      *  straight to that expense's edit screen for review instead of leaving the user on the list. */
     val autoOpenScannedExpense: Boolean = false,
-    /** On by default (matches the behavior before this toggle existed) — one switch governing every
-     *  place an expense's location field can get auto-filled from GPS (scan, voice, and manual
-     *  entry — see [com.voxapps.expenses.domain.location.resolveCurrentCityName]'s callers).
-     *  Independent of the OS location permission itself: granting that in onboarding only makes
-     *  the feature *possible*, this is the separate "and do I actually want it" control. */
+    /** On by default — one switch governing every place an expense's location field can get
+     *  auto-filled from GPS (scan, voice, notification and manual entry — see
+     *  [com.voxapps.expenses.domain.location.resolveCurrentCityName]'s callers). Independent of the
+     *  OS location permission itself: granting that in onboarding only makes the feature
+     *  *possible*, this is the separate "and do I actually want it" control. */
     val locationPrefillEnabled: Boolean = true,
     /** "Home town" fallback, cache TTL, and "always use this location" — shared :core:location
      *  module, same fields as vox-commander's AppSettings equivalents. */
@@ -331,37 +326,41 @@ data class ExpensesSettings(
     /** Wire-format string per [com.voxapps.ipc.VoxIpc.IMPORT_MODE_MERGE] etc., parsed via
      *  [com.voxapps.backup.VoxImportMode.fromWireValue]. */
     val backupImportMode: String = "merge",
-    /** Which engine(s) [com.voxapps.expenses.state.ExpensesStateManager.requestDuplicateCheck] (the
-     *  manual "Check for duplicates now" button and its schedule) use: [MODE_LOCAL] (deterministic,
-     *  instant, no Commander dependency), [MODE_LOCAL_AND_AI] (local pre-filters same-amount
-     *  candidate clusters, the AI judges only those — see
-     *  [com.voxapps.expenses.data.ExpensesRepository.duplicateCandidateClusters]), or [MODE_AI]
-     *  (today's original behavior — the AI reasons over the entire expense list unfiltered).
-     *  Defaults to [MODE_LOCAL] so real protection is active out of the box. */
+    /** Which engine(s) the manual "Find duplicate expenses" button
+     *  ([com.voxapps.expenses.state.ExpensesStateManager.requestDuplicateCheck]) and its schedule
+     *  use: [MODE_LOCAL] (deterministic, no Commander dependency), [MODE_LOCAL_AND_AI] (the
+     *  configured duplicate rules pick the candidate clusters, the AI judges only those — see
+     *  [com.voxapps.expenses.data.ExpensesRepository.ruleBasedCandidateClusters]), or [MODE_AI]
+     *  (the AI reasons over the entire expense list unfiltered). Defaults to [MODE_LOCAL], which
+     *  works without Commander. */
     val duplicateCheckModeManual: String = MODE_LOCAL,
     /** Same engine choices as [duplicateCheckModeManual], plus [MODE_OFF] (unique to this setting —
-     *  disables insert-time duplicate checking entirely; the manual check/schedule are unaffected),
-     *  governing what runs automatically every time a new expense is inserted (voice/scan/manual/
-     *  notification-capture). [MODE_LOCAL]/[MODE_LOCAL_AND_AI] both run the deterministic rule engine
-     *  synchronously — silently merging on a match, or staging it for review instead if
+     *  the duplicate check leaves a new expense alone, but for the approval below; the manual
+     *  check/schedule are unaffected), governing what runs automatically when a new expense is
+     *  inserted (voice/scan/manual/notification-capture). No mode governs the second notice of a
+     *  payment: a captured notification that is one is merged into the record of the first, see
+     *  [com.voxapps.expenses.domain.llm.SecondNotice].
+     *  [MODE_LOCAL]/[MODE_LOCAL_AND_AI] both run the deterministic rule engine synchronously —
+     *  silently merging on a match, or staging it for review instead if
      *  [automaticProtectionReviewOnly] is on; [MODE_LOCAL_AND_AI]/[MODE_AI] additionally fire an async,
-     *  scoped AI check (only the new row's own same-amount cluster, never the whole list) whose result
-     *  — if any — lands in the review list, unless [autoAcceptDuplicateMerges] is on. */
+     *  scoped AI check (only the new row's own candidate cluster, never the whole list) whose result
+     *  — if any — lands in the review list, unless [autoAcceptDuplicateMerges] is on. Approving a
+     *  capture from the review queue merges on a rule-engine match in every mode but [MODE_AI]. */
     val duplicateCheckModeAutomatic: String = MODE_LOCAL,
-    /** Off by default (today's original silent-merge behavior). When on, an insert-time rule-engine
-     *  match ([duplicateCheckModeAutomatic] LOCAL/LOCAL_AND_AI) is staged in the review list — exactly
-     *  like the manual "Check for duplicates now" button — instead of merging immediately. Has no
-     *  effect when [duplicateCheckModeAutomatic] is OFF or AI (the latter has no local rule-engine
-     *  pass to begin with). */
+    /** Off by default. When on, an insert-time rule-engine match ([duplicateCheckModeAutomatic]
+     *  LOCAL/LOCAL_AND_AI) is staged in the review list instead of merging immediately. A capture
+     *  approved from the review queue does not ask it: a match there merges at once. Has no effect
+     *  when [duplicateCheckModeAutomatic] is OFF or AI (the latter has no local rule-engine pass to
+     *  begin with). */
     val automaticProtectionReviewOnly: Boolean = false,
-    /** Off by default (same cautious posture as every other "let AI act without review" toggle in
-     *  this app). When on, a duplicate the *scoped, insert-time* AI check confirms (see
-     *  [duplicateCheckModeAutomatic]) merges immediately instead of sitting in the review list —
-     *  the narrow same-amount-cluster scope of that specific check makes it meaningfully
-     *  higher-confidence than the AI reasoning over the whole expense list, which is why this is
-     *  worth offering as its own toggle rather than a blanket "trust the AI" switch. Never applies to
-     *  the manual "Check for duplicates now" button or the scheduled job — those always stage for
-     *  review regardless of this setting. */
+    /** Off by default (same cautious posture as [autoAcceptNotificationExpenses]). When on, a
+     *  duplicate the *scoped, insert-time* AI check confirms (see [duplicateCheckModeAutomatic])
+     *  merges immediately instead of sitting in the review list — the narrow scope of that specific
+     *  check, the new row and its own candidates, makes it meaningfully higher-confidence than the
+     *  AI reasoning over the whole expense list, which is why this is worth offering as its own
+     *  toggle rather than a blanket "trust the AI" switch. Never applies to the manual "Find
+     *  duplicate expenses" button or the scheduled job — [batchCleanupManualReview] decides whether
+     *  those stage for review. */
     val autoAcceptDuplicateMerges: Boolean = false,
     /** Minutes, not millis — converted at the point of use. Applies wherever a rule references
      *  [com.voxapps.expenses.data.ExpenseRuleFields.ID_DATE_TIME] — see that class's doc comment. */
@@ -382,13 +381,13 @@ data class ExpensesSettings(
     val duplicateRuleSetGlobalCombinator: String = RULE_SET_OR,
     /** Off by default — whether repeated field edits draft DISABLED re-map rule proposals (see
      *  [com.voxapps.expenses.data.RemapPatternSighting]). Never affects rule application: enabled
-     *  rules always apply. Stored under the absorbed merchant-memory's key, so an existing
-     *  install keeps its choice. */
+     *  rules always apply. Its key in the store, `merchant_category_memory_enabled`, is the on-disk
+     *  identity of the choice: under another one the choice falls back to off. */
     val remapProposalsEnabled: Boolean = false,
-    /** In how many distinct records the same field must be renamed X→Y before a rule proposal is
-     *  drafted — the learning-speed selector, same scale as [fieldCorrectionThreshold]. */
+    /** In how many distinct records of one vendor the edits must agree on a change before a rule
+     *  proposal is drafted — the learning-speed selector, same scale as [fieldCorrectionThreshold]. */
     val remapLearningSpeed: Int = CORRECTION_SPEED_MEDIUM,
-    /** Off by default — same opt-in posture as [remapLearningEnabled]. When on, manual
+    /** Off by default — same opt-in posture as [remapProposalsEnabled]. When on, manual
      *  edit-saves teach word-level spelling corrections (see :core:fieldmemory) that apply to
      *  future captured records' text fields. */
     val fieldCorrectionMemoryEnabled: Boolean = false,
@@ -401,15 +400,16 @@ data class ExpensesSettings(
      *  resemblance hits are always suggestions, in both modes. */
     val fieldCorrectionApplyMode: String = CORRECTION_APPLY_SUGGEST,
     /** Whether the home-screen widget's day-cards draw an outline border, and its
-     *  thickness/color if so — mirrors vox-calendar's identical field. Border on by default
-     *  (matches prior hardcoded behavior); color defaults to the first shared preset in
-     *  [VoxColorPalette] rather than a hardcoded hex so it stays in sync with that palette. */
+     *  thickness/color if so — mirrors vox-calendar's identical field. Border on by default; color
+     *  defaults to the first shared preset in [VoxColorPalette] rather than a hardcoded hex so it
+     *  stays in sync with that palette. */
     val widgetBorderEnabled: Boolean = true,
     val widgetBorderThicknessDp: Int = THICKNESS_MEDIUM,
     val widgetBorderColorArgb: Long = VoxColorPalette.presets.first(),
-    /** Which highlight effect (if any) draws around the in-app "today" card, and its color(s) —
-     *  mirrors vox-calendar's identical fields. Not yet implemented, see
-     *  `com.voxapps.design.effects.ApplyTodayEffect`. */
+    /** Which highlight effect (if any) marks today in the calendar view, and its color(s) — mirrors
+     *  vox-calendar's identical fields. Drawn by `com.voxapps.design.effects.ApplyTodayEffect`; the
+     *  widget, which cannot run it, marks today with a static ring or tint in the same color while
+     *  [todayEffectShowInWidget] is on. */
     val todayEffect: String = TodayEffect.NONE.name,
     val todayEffectStyle: String = TodayEffectStyle.RING.name,
     val todayEffectColor: Long = TODAY_EFFECT_DEFAULT_COLOR,
@@ -445,7 +445,8 @@ data class ExpensesSettings(
         /** The widget says nothing about money left. */
         const val WIDGET_BUDGET_OFF = "OFF"
 
-        /** One figure: every budget, converted into the home currency. */
+        /** One figure for every budget together: in their own currency where they share one, else in
+         *  the home currency, without the budgets that cannot be converted. */
         const val WIDGET_BUDGET_TOTAL = "TOTAL"
 
         /** Only the accounts named in [widgetBudgetAccountIds]. */
@@ -501,21 +502,20 @@ data class ExpensesSettings(
         )
 
         /**
-         * The four settings this app carried before the scale was written down, read as the rungs
-         * they always were. Each is exact: the pair of questions was already being answered, just
-         * not separately.
+         * The stored setting as a rung. Each of [SCAN_MODEL_CHOICES] is exactly one rung of the
+         * scale; the settings screen stores the name of a rung.
          */
         fun scanLevelOf(stored: String): LlmLevel = when (stored) {
             SCAN_MODEL_NONE -> LlmLevel.NONE
             SCAN_MODEL_HEADER_FOOTER_SUGGEST -> LlmLevel.ASSIST_SUGGEST
             SCAN_MODEL_HEADER_FOOTER_AUTO -> LlmLevel.ASSIST_AUTO
             SCAN_MODEL_FULL -> LlmLevel.FULL
-            // Already a rung, or a value from a newer build: an unreadable one reads as the fullest
-            // behaviour, which is what installs had before any of this existed.
+            // The name of a rung reads as that rung; an unreadable value reads as the fullest
+            // behaviour, which is the default.
             else -> LlmLevel.entries.firstOrNull { it.name == stored } ?: LlmLevel.FULL
         }
 
-        /** The notification's text is sent for interpretation, as it always has been. */
+        /** The notification's text is sent for interpretation. */
         const val NOTIFICATION_MODEL_FULL = "FULL"
 
         /** Nothing leaves the device: the amount is taken by the deterministic pre-parse, the
@@ -525,7 +525,9 @@ data class ExpensesSettings(
 
         val NOTIFICATION_MODEL_CHOICES = listOf(NOTIFICATION_MODEL_FULL, NOTIFICATION_MODEL_NONE)
 
-        /** Nothing is assumed: an unconfirmed shape waits for a person. The original behaviour. */
+        /** Nothing is assumed: where no model is asked, an amount in a shape that nobody has taught
+         *  waits for a person. From a starred bank it is taken as money going out, and waits only
+         *  while [autoAcceptNotificationExpenses] is off. */
         const val ASSUME_NOTHING = "NOTHING"
 
         /** Money left the account unless a template says otherwise — the common case by far. */
@@ -599,7 +601,8 @@ data class ExpensesSettings(
         fun syncLevelOf(stored: String): com.voxapps.datahygiene.SyncLevel =
             com.voxapps.datahygiene.SyncLevel.fromStored(stored)
 
-        /** The stored setting as a rung. The two values predate the scale and map exactly. */
+        /** The stored setting as a rung. Each of [NOTIFICATION_MODEL_CHOICES] is exactly one rung; an
+         *  unreadable value reads as the fullest behaviour. */
         fun notificationLevelOf(stored: String): LlmLevel = when (stored) {
             NOTIFICATION_MODEL_NONE -> LlmLevel.NONE
             NOTIFICATION_MODEL_FULL -> LlmLevel.FULL
@@ -656,7 +659,7 @@ data class ExpensesSettings(
         const val THICKNESS_MEDIUM = 2
         const val THICKNESS_THICK = 4
 
-        /** A warm orange — a reasonable default for an as-yet-unimplemented fire/glow effect. */
+        /** A warm orange — the color of the highlight effect while none is stored. */
         const val TODAY_EFFECT_DEFAULT_COLOR = 0xFFFF6D00L
 
         const val LENGTH_SHORT = "SHORT"

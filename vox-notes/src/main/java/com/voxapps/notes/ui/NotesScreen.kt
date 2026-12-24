@@ -161,9 +161,9 @@ fun NotesScreen(
 
     // While editing, back closes the inline editor instead of exiting; at rest, back re-arms the
     // standard double-press-to-exit flow. `enabled` keeps the two mutually exclusive regardless of
-    // Compose's internal back-callback ordering. This never saves (matches the pre-existing behavior
-    // here, unrelated to this change) — a new note's staged-but-unlinked attachment files would
-    // otherwise leak, so discard them along with the rest of the draft.
+    // Compose's internal back-callback ordering. This never saves — what the edit staged on disk
+    // (a new note's unlinked attachment files, inline media the saved note does not hold) would
+    // otherwise leak, so discard it along with the rest of the draft.
     val dismissEditor: () -> Unit = {
         editing?.let { buf ->
             if (buf.id == null) discardPendingAttachments(buf.pendingAttachments, context)
@@ -280,7 +280,7 @@ fun NotesScreen(
             floatingActionButton = {
                 // Hidden while a note is expanded for editing — the expanded card already occupies
                 // that same bottom-right area's attention, and tapping it mid-edit would commit
-                // whatever's currently open before starting a new draft, which read as a confusing
+                // whatever's currently open before starting a new draft, which reads as a confusing
                 // double-action rather than a clear "add note" affordance.
                 if (editing == null) {
                     Column(horizontalAlignment = Alignment.End) {
@@ -355,11 +355,11 @@ fun NotesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         // New-note draft editor at the top. `draft` is bound once so the reads below
-                        // are statically non-null — the old `editing!!` form re-read the nullable
-                        // state on every access, and the callbacks in particular run *after*
-                        // composition, so an intervening `editing = null` (BackHandler, onDone) made
-                        // them a live NPE. Writes deliberately go through `editing?.` rather than
-                        // `draft` so they still act on the current value, just without the bang.
+                        // are statically non-null — an `editing!!` re-reads the nullable state on
+                        // every access, and the callbacks in particular run *after* composition, so
+                        // an intervening `editing = null` (BackHandler, onDone) would make it throw
+                        // there. Writes deliberately go through `editing?.` rather than `draft` so
+                        // they still act on the current value, just without the bang.
                         val draft = editing
                         if (draft != null && draft.id == null) {
                             item(key = "new-note-editor") {

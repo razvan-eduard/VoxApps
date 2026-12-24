@@ -12,8 +12,8 @@ import java.net.URL
 private const val TAG = "VisionModelDownloader"
 
 /**
- * Vision's models are downloaded at runtime into app-internal storage, never bundled in the APK or
- * committed to git — mirrors how vox-commander already handles Whisper/Vosk (see
+ * Vision's OCR models are downloaded at runtime into app-internal storage, never bundled in the APK
+ * or committed to git — mirrors how vox-commander already handles Whisper/Vosk (see
  * `data/remote/ModelDownloader.kt` there), just trimmed down: Vision only ever needs 2-3 small files
  * (det model + one active zone's recognition model + its config), not a multi-engine registry.
  *
@@ -21,8 +21,8 @@ private const val TAG = "VisionModelDownloader"
  * declares, and only then renamed into place — an interrupted or wrong transfer never leaves a
  * file that [isReady] counts as present.
  *
- * Only one recognition zone's files ever sit on disk at a time — [switchZone] deletes the previous
- * zone's files after the new ones download successfully.
+ * Only one recognition zone's files are kept on disk at a time — [switchZone] renames the new
+ * zone's files over the previous zone's once both have downloaded and verified.
  */
 class VisionModelDownloader(
     private val context: Context,
@@ -57,7 +57,7 @@ class VisionModelDownloader(
         }
     }
 
-    /** Downloads [newZone]'s recognition model + config, then removes the previous zone's files. */
+    /** Downloads [newZone]'s recognition model + config, then replaces the previous zone's files. */
     suspend fun switchZone(newZone: String) = withContext(Dispatchers.IO) {
         val rec = registry.rec(newZone) ?: error("No '$newZone' entry in ocr_models.json")
         val config = registry.config(newZone) ?: error("No '${newZone}_config' entry in ocr_models.json")
@@ -109,8 +109,8 @@ class VisionModelDownloader(
                 error("${tmp.name} failed verification: expected $expected, got $actual")
             }
         } else {
-            // Reported rather than passed over silently: it means the registry declares no digest
-            // for this file, and every download of it is unchecked.
+            // The registry declares no digest for this file, so every download of it is unchecked.
+            // The line below is silent while debug logging and debug toasts are off.
             Logger.d(TAG, "No sha256 for ${source.url} in ocr_models.json — downloaded without verification")
         }
     }

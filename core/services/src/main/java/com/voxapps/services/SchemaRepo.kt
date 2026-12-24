@@ -15,16 +15,18 @@ object SchemaRepo {
     const val DEFAULT_BASE_URL = VoxRepo.URL
 
     /**
-     * Names this repository has had. The project was VoxCommander before it was VoxApps, and both
-     * still resolve — GitHub redirects a renamed repository, including raw content.
+     * The addresses that this repository answers on. GitHub redirects the second to the first,
+     * including raw content.
      *
-     * Kept because the URL is *persisted per install*: an install that saved the old name is
-     * following the same repository, and must not be treated as somebody's fork just because the
-     * project was renamed. See [SchemaSignature.isDefaultRepo] — the difference decides whether a
-     * schema counts as signed or merely accepted.
+     * Both count because the URL is *persisted per install*: an install that saved the second one
+     * is following the same repository, and must not be treated as somebody's fork. See
+     * [SchemaSignature.isDefaultRepo] — the difference decides whether a schema needs a valid
+     * signature or is accepted without one.
      *
-     * The redirect is also why this is worth pinning down: if a new repository ever took the old
-     * name, every install still using it would silently start following that one instead.
+     * The redirect is also why this is worth pinning down: it ends when a new repository takes the
+     * second name, and an install that saved it then asks that one. As this list holds the address,
+     * a changed schema from there is refused for want of a valid signature; as the address of a
+     * fork it would be adopted.
      */
     val KNOWN_BASE_URLS = listOf(
         DEFAULT_BASE_URL,
@@ -37,7 +39,9 @@ object SchemaRepo {
     /** Where the copies land inside an APK. Flat, because names are unique across the folders. */
     const val ASSET_FOLDER = "schemas"
 
-    /** For a schema more than one app reads. Empty today; the arrangement is what makes it cheap. */
+    /** For a schema more than one app reads. The folder holds none, and no app's build copies it
+     *  into the APK: a schema here would be signed like the others and reach an app by a fetch
+     *  alone. */
     const val SHARED = "shared"
 
     /**

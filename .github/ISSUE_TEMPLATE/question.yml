@@ -1,0 +1,27 @@
+name: ❓ Question
+description: Ask a general question about the Vox apps.
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: dropdown
+    id: app
+    attributes:
+      label: Related App
+      description: Which app is the question about?
+      options:
+        - vox-commander
+        - vox-notes
+        - vox-expenses
+        - vox-calendar
+        - vox-vision
+        - vox-hub
+        - Global Ecosystem
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What would you like to know?
+    validations:
+      required: true

@@ -24,8 +24,9 @@ class PendingNotificationExpenseRepositoryTest {
 
     @Test
     fun `a repeat capture of the same notification does not grow the list`() {
-        // Reproduces the reported bug: the same still-shade notification, handed to addPending
-        // again on every listener reconnect or force-check, appended a fresh row every time.
+        // The same still-shade notification can reach addPending more than once: a force-check
+        // reads it again, and an update in place brings it back with new content. The repeat must
+        // not append a fresh row.
         val first = entry(id = 1L)
         val second = entry(id = 2L)
 

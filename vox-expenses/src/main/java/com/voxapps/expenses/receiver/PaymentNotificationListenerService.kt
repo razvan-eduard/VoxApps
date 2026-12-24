@@ -28,34 +28,34 @@ import kotlinx.coroutines.launch
 private const val TAG = "PaymentNotificationListenerService"
 
 /**
- * Opt-in capture of payment-app notifications ("you paid X at Y") into a pending expense for review.
- * Being a [NotificationListenerService] grants visibility into EVERY notification on the device — the
- * OS permission (granted once via Settings, see the "Notification capture" settings tab) can't scope
- * that down — so this class enforces its own narrower scope: [processNotification] returns
- * immediately for any package not in the user's explicit `paymentSourcePackages` allowlist (empty by
- * default), before touching the notification's content at all.
+ * Opt-in capture of payment-app notifications ("you paid X at Y") as expenses. Being a
+ * [NotificationListenerService] grants visibility into EVERY notification on the device — the
+ * OS permission (granted once via Settings, see NotificationCaptureSettingsTab) can't scope that
+ * down — so this class enforces its own narrower scope: [processNotification] returns immediately
+ * for any package not in the user's explicit `paymentSourcePackages` allowlist (empty by default),
+ * before touching the notification's content at all.
  *
- * A matched notification's title/text is forwarded to Commander's generic LLM hook (task
- * [LlmTasks.NOTIFICATION_EXPENSE_PARSE]) via [com.voxapps.ipc.VoxLlmRequestQueue.enqueueAndSend] to
- * decide whether it's actually a transaction and, if so, extract it — never parsed or acted on
- * locally. The async reply lands in [LlmResultReceiver], which either stores it for individual
- * approve/dismiss or (if `autoAcceptNotificationExpenses` is on) inserts it directly — this service
- * never decides for itself what becomes of a capture: it hands the sentence to
- * [com.voxapps.recordflow.RecordFlow], which reads what the device can establish and then either
- * files the expense, leaves it in the review queue, or asks — the last only where the level allows
- * it. See [com.voxapps.expenses.domain.llm.NotificationExpenseFlow].
+ * A matched notification is read here, on the device: the amount, the vendor, the bank and the
+ * currency that its own text states. One that holds a word of the stop list is dropped ahead of
+ * that, since a refusal is no payment. What becomes of a reading this service never decides for
+ * itself: it hands it to [com.voxapps.recordflow.RecordFlow], which either files the expense,
+ * leaves it in the review queue, drops it, or asks — the last only where the level allows it. See
+ * [com.voxapps.expenses.domain.llm.NotificationExpenseFlow]. A question goes to Commander's generic
+ * LLM hook (task [LlmTasks.NOTIFICATION_EXPENSE_PARSE]) via
+ * [com.voxapps.ipc.VoxLlmRequestQueue.enqueueAndSend], and the async reply lands in
+ * [LlmResultReceiver], which hands it to the same flow.
  *
- * [ProcessedNotificationKeysStore.markProcessed] is deliberately NOT called here, only once
- * [LlmResultReceiver] actually receives Commander's reply (the notification's key rides along
- * base64-encoded in the request's `task` string, the same "task:extra" convention
- * [com.voxapps.expenses.domain.llm.LlmTasks.EXPENSE_SCAN_CLEANUP] already uses for its imageName).
- * This guard is now backstopped by [com.voxapps.ipc.VoxLlmRequestQueue]'s own durable row (a second,
- * independent layer: this key-store guard exists to avoid *redundant* triage of the same still-shade
- * notification across `onNotificationPosted`/`onListenerConnected`/`onNotificationRemoved`, while the
- * queue's row exists to *recover* a request whose broadcast never got a reply at all — e.g. a real
- * missed Revolut charge that outlived several catch-up retries, because Commander simply wasn't
- * reachable at send time. See [com.voxapps.ipc.VoxLlmRequestQueue]'s doc comment for the recovery
- * mechanism.
+ * [ProcessedNotificationKeysStore.markProcessed] is called here for a notification that needed no
+ * question. For one that did, it is deliberately NOT called here, only once [LlmResultReceiver]
+ * actually receives Commander's answer (the notification's key rides along base64-encoded in the
+ * request's `task` string, the same "task:extra" convention
+ * [com.voxapps.expenses.domain.llm.LlmTasks.EXPENSE_SCAN_CLEANUP] uses for its imageName).
+ * [com.voxapps.ipc.VoxLlmRequestQueue]'s own durable row is a second, independent layer: this
+ * key-store guard exists to avoid *redundant* triage of the same still-shade notification across
+ * `onNotificationPosted`/`onListenerConnected`/`onNotificationRemoved`, while the queue's row
+ * exists to *recover* a request whose broadcast never got a reply at all, for one because Commander
+ * wasn't reachable at send time. See [com.voxapps.ipc.VoxLlmRequestQueue]'s doc comment for the
+ * recovery mechanism.
  */
 class PaymentNotificationListenerService : NotificationListenerService() {
 
@@ -67,11 +67,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
     /**
      * Fires whenever the OS (re)binds this service — including after the process was killed while
-     * backgrounded and later restarted (confirmed happening on-device: this device's OEM logs
-     * "AppFastHibernation ... fast F_Z" for this app while backgrounded, and NotificationListenerService
-     * is an ordinary bound service, not exempt from that). [onNotificationPosted] only fires for NEW
-     * postings after the service reconnects — anything posted during the gap is only recoverable via
-     * [getActiveNotifications], which returns whatever's still visible in the shade right now.
+     * backgrounded and later restarted: NotificationListenerService is an ordinary bound service,
+     * not exempt from the background-app hibernation of some OEMs. [onNotificationPosted] only
+     * fires for NEW postings after the service reconnects — anything posted during the gap is only
+     * recoverable via [getActiveNotifications], which returns whatever's still visible in the shade
+     * right now.
      */
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -96,10 +96,10 @@ class PaymentNotificationListenerService : NotificationListenerService() {
      * "Clear all", ...) is the final point [sbn]'s content is still reachable at all — after this,
      * neither [onNotificationPosted] nor [onListenerConnected]'s [getActiveNotifications] scan can
      * ever see it again. [processNotification]'s own [ProcessedNotificationKeysStore] guard makes
-     * this safe to call unconditionally: if [onNotificationPosted] already captured this exact
-     * [StatusBarNotification.getKey], this is a silent no-op; if the OEM-kill gap (see
-     * [onListenerConnected]'s doc comment) meant it never got captured at all, this is the only
-     * remaining opportunity to.
+     * this safe to call unconditionally: a notification that carries its mark is not captured a
+     * second time; one whose question has no answer yet goes through once more, and the queue sends
+     * its stored request again; if the OEM-kill gap (see [onListenerConnected]'s doc comment) meant
+     * it never got captured at all, this is the only remaining opportunity to.
      */
     override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
         super.onNotificationRemoved(sbn, rankingMap, reason)
@@ -127,8 +127,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         val collapsedText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         // The expanded body supersedes the collapsed line when it extends it — the standard
         // relationship between the two — and the ticker rides separately: it is often the ONLY
-        // place some apps put the transaction verb at all (Google Wallet's "View your purchase"),
-        // and it was previously never read.
+        // place some apps put the transaction verb at all.
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
         val text = when {
             bigText.isNullOrBlank() -> collapsedText
@@ -148,10 +147,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             (!cleanTitle.isNullOrBlank() && cleanText.isNullOrBlank())
         if (!redacted && cleanTitle.isNullOrBlank() && cleanText.isNullOrBlank()) return
 
-        // A key alone is not enough to call this notification seen — see ProcessedNotificationKeysStore's
-        // doc comment for the concrete case (Google Wallet's placeholder-then-update) this fingerprint
-        // exists to let through. Taken after redaction-cleaning: a redacted stub and its later
-        // recovery must fingerprint the same content the rest of this function goes on to read.
+        // A key alone is not enough to call this notification seen: an app can post a placeholder
+        // and then update it to the payment under the same key, and this fingerprint exists to let
+        // that update through — see ProcessedNotificationKeysStore's doc comment. Taken after
+        // redaction-cleaning: a redacted stub and its later recovery must fingerprint the same
+        // content the rest of this function goes on to read.
         val contentFingerprint = (cleanTitle.orEmpty() + "\n" + cleanText.orEmpty() + "\n" + ticker.orEmpty()).hashCode()
         if (!force && processedKeys.isProcessed(sbn.key, contentFingerprint)) return
 
@@ -177,9 +177,8 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         // LauncherAppsCache is only a display-name convenience cache (persisted from whatever the
         // device's app list looked like at the last scan) — it can legitimately miss a package that
         // was starred without ever triggering a rescan since. Rather than silently losing the bank
-        // name in that case (the observed failure mode: an empty "bank" field despite the source
-        // package being correctly starred), fall back to a live PackageManager label lookup, which
-        // has no staleness window at all.
+        // name in that case, fall back to a live PackageManager label lookup, which has no
+        // staleness window at all.
         val knownBankName = if (sbn.packageName in settings.bankingSourcePackages) {
             LauncherAppsCache.cachedApps.find { it.packageName == sbn.packageName }?.displayName
                 ?: runCatching {
@@ -209,10 +208,10 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             amountAnchorsVendor = sbn.packageName in settings.bankingSourcePackages
         )
         val bankName = preParse.bank ?: knownBankName
-        // Independent of whatever this notification's own amount/vendor/bank resolve to below — a
+        // Independent of what becomes of this notification's own amount/vendor/bank below — a
         // two-figure message's second figure is the account's own stated balance, and whether it is
         // believed, offered, or ignored is a fact about the account, not about this one capture.
-        // Wrapped so a bug in this brand-new path can never break the capture pipeline it sits beside.
+        // Wrapped so that a failure in it can't break the capture pipeline it sits beside.
         runCatching {
             com.voxapps.expenses.domain.budget.NotificationBalanceReconciler.reconcile(
                 container = container,
@@ -265,8 +264,8 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         ) { _, prompt ->
             sendForTriage(sbn, bankName, prompt, preParse, templateHash, inheritedDirection, paymentKnown, contentFingerprint)
         }
-        // Marked once it has actually been handled. Where a request went out, the reply's own
-        // arrival marks it instead, for the same reason it always has: a capture that got no answer
+        // Marked once it has actually been handled. Where a request went out, the answer marks it
+        // instead, once it arrives, and an error reply leaves no mark: a capture that got no answer
         // must stay eligible for the next attempt.
         if (outcome !is com.voxapps.recordflow.RecordFlow.Outcome.Asked) {
             processedKeys.markProcessed(sbn.key, contentFingerprint)
@@ -316,8 +315,9 @@ class PaymentNotificationListenerService : NotificationListenerService() {
     }
 
     /**
-     * Hand the sentence to Commander, and remember on this side what was suppressed from the
-     * question so the reply can be reunited with it.
+     * Hand the sentence to Commander, with the known bank in the task, and remember on this side
+     * what else was suppressed from the question, all but the currency, so the reply can be
+     * reunited with it.
      */
     private suspend fun sendForTriage(
         sbn: StatusBarNotification,
@@ -337,10 +337,10 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         val title = sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val fullText = sbn.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         val encodedKey = Base64.encodeToString(sbn.key.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        // knownBankName rides along the same way rather than trusting the LLM to echo it back
-        // verbatim in its JSON reply — that's what the "bank" field being empty on a successfully
-        // created expense turned out to trace back to (see LlmResultReceiver). Empty segment (not
-        // omitted — taskParts.getOrNull(2) must stay index-stable) when there's no known bank.
+        // The known bank rides along the same way rather than trusting the LLM to echo it back
+        // verbatim in its JSON reply: a bank that is known is left out of the question, so the
+        // reply is not where it comes from (see LlmResultReceiver). Empty segment (not omitted —
+        // the receiver reads the segments by position) when there's no known bank.
         val encodedBank = bankName?.let { Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) }.orEmpty()
         // enqueueAndSend persists this request (and appends its own trailing requestId segment to
         // the task string, after the fingerprint below) before attempting delivery. The flag alone
@@ -355,8 +355,10 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             targetPackage = COMMANDER_PACKAGE,
             data = listOfNotNull(title, fullText)
         )
-        // Suppressed fields must survive the round trip — absent from the reply by design, they are
-        // reunited with it by request id, same as the scan path's date/total.
+        // Suppressed fields are absent from the reply by design, so they are held here and reunited
+        // with it by request id, same as the scan path's date/total. The bank rides in the task
+        // above, and a currency is not held: where the message states one, the record takes that of
+        // the reply, or the default.
         container.scanPreParseRepository.put(
             requestId,
             com.voxapps.expenses.domain.llm.ScanPreParse(
@@ -372,9 +374,9 @@ class PaymentNotificationListenerService : NotificationListenerService() {
     companion object {
         // Set/cleared alongside the connect/disconnect lifecycle above — lets a "force check" action
         // reach the live instance directly instead of going through requestRebind() (which asks the
-        // OS to unbind+rebind and just hopes onListenerConnected's catch-up scan follows; on this
-        // OEM that rebind can be silently blocked entirely — "Service starting has been prevented by
-        // iaware or trustsbase" — so it's not a reliable way to force anything).
+        // OS to unbind+rebind and just hopes onListenerConnected's catch-up scan follows; the
+        // background-process manager of some OEMs can silently block that rebind entirely, so it's
+        // not a reliable way to force anything).
         @Volatile private var activeInstance: PaymentNotificationListenerService? = null
 
         // A plain counter, not a Set<String> of live keys: the value carries no information of its
@@ -411,7 +413,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
          * the normal catch-up paths ([onListenerConnected]/[onNotificationRemoved]), which must
          * respect it to avoid endlessly re-parsing the same notification, an explicit user-triggered
          * "force check" tap means they specifically want a re-check regardless of prior outcome
-         * (e.g. a notification that was captured but produced no expense for reasons since fixed).
+         * (e.g. of a notification that was captured but produced no expense).
          * Falls back to [requestRebind] only if the service isn't currently bound at all, so its own
          * next natural connect at least gets a normal (non-bypassing) catch-up scan.
          */

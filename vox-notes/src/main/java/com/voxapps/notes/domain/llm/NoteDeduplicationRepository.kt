@@ -10,11 +10,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Holds the *pending* note-deduplication suggestion awaiting user review (see the plan's confirmation
- * requirement — unlike category merge, this never applies automatically). Stores only the group ids,
- * not note content: content is resolved live against [com.voxapps.notes.data.NotesRepository.notes] at
- * render/apply time, so a group naturally invalidates itself (or partially shrinks) if a note was
- * edited or deleted since the suggestion arrived.
+ * Holds the *pending* note-deduplication suggestion awaiting user review — applying it deletes notes,
+ * so unlike category merge, this never applies automatically. Stores only the group ids, not note
+ * content: the review screen looks the ids up in the note list it is given, so a group shows what
+ * its notes hold by then, and disappears (or partially shrinks) if a note was deleted since the
+ * suggestion arrived.
  */
 class NoteDeduplicationRepository(context: Context) {
 

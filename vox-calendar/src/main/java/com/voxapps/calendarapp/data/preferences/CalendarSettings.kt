@@ -30,16 +30,15 @@ import com.voxapps.design.effects.TodayEffectStyle
  *   Device-local UI state, not portable user data — deliberately excluded from Hub export/import
  *   (mirrors vox-expenses' `appCacheJson` exclusion rationale).
  * - [showEventDetailsInWidget]: whether the home-screen widget shows each entry's description
- *   under its title (up to 2 lines) or just the title row. On by default to match prior behavior.
+ *   under its title or leaves it out. On by default.
  * - [widgetBorderEnabled]/[widgetBorderThicknessDp]/[widgetBorderColorArgb]: whether the
  *   home-screen widget's day-cards draw an outline border, and its thickness/color if so. Border
- *   on by default (matches prior hardcoded behavior); color defaults to the first shared preset
- *   in [VoxColorPalette] rather than a hardcoded hex so it stays in sync with that palette.
- * - [todayEffect]/[todayEffectColor]/[todayEffectColor2]: which highlight effect (if any) draws
- *   around the in-app "today" card, and its color(s) — [todayEffectColor2] is only set when the
- *   user turns on the gradient option, `null` otherwise. The effect itself is not yet implemented
- *   (see `com.voxapps.design.effects.ApplyTodayEffect`); these fields exist so the settings UI and
- *   call-site wiring are ready ahead of it.
+ *   on by default; color defaults to the first shared preset in [VoxColorPalette] rather than a
+ *   hardcoded hex so it stays in sync with that palette.
+ * - [todayEffect]/[todayEffectColor]/[todayEffectColor2]: which highlight effect (if any) marks
+ *   today in the calendar views (see `com.voxapps.design.effects.ApplyTodayEffect`), and its
+ *   color(s) — [todayEffectColor2] is only set when the user turns on the gradient option, `null`
+ *   otherwise.
  * - [todoBleedToCalendar]: whether a to-do item's due date/time makes it show up on the standard
  *   Month/Week/Day/Year grid. The underlying `CalendarEntry` row is always created/kept (so its
  *   reminder keeps firing regardless) — this setting only filters it out of grid rendering when off.
@@ -49,7 +48,7 @@ import com.voxapps.design.effects.TodayEffectStyle
 @Immutable
 data class CalendarSettings(
     /** How far a model is let into making an entry from a scan — see [SCAN_FLOW_SUPPORT]. Stored as
-     *  the rung's name; defaults to the fullest behaviour, which is what installs had before. */
+     *  the rung's name; defaults to the fullest behaviour. */
     val scanLlmLevel: String = "FULL",
     /** How far a model is let into making an entry from a spoken sentence — see
      *  [VOICE_FLOW_SUPPORT]. Stored as the rung's name; defaults to the fullest behaviour. */
@@ -166,7 +165,7 @@ data class CalendarSettings(
         const val THICKNESS_MEDIUM = 2
         const val THICKNESS_THICK = 4
 
-        /** A warm orange — a reasonable default for an as-yet-unimplemented fire/glow effect. */
+        /** A warm orange — a reasonable default for a fire/glow effect. */
         const val TODAY_EFFECT_DEFAULT_COLOR = 0xFFFF6D00L
 
         const val LENGTH_SHORT = "SHORT"

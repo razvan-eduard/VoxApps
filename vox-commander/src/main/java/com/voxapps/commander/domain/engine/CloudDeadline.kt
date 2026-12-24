@@ -10,23 +10,21 @@ import java.util.concurrent.TimeUnit
 /**
  * How long a call that leaves the device may take before the caller gives up on it.
  *
- * One value, decided in one place, for every cloud call — the intent cascade, satellite raw prompts,
- * cloud transcription, benchmarks. Deliberately not a per-stage timeout inside the intent cascade:
- * the cascade is only one of the paths that can hang, and a timeout that lives there covers the one
- * caller that happens to run it rather than the engines that actually block.
+ * Decided in one place, for every call to a cloud engine — the intent cascade, satellite raw
+ * prompts, cloud transcription, benchmarks. Deliberately not a per-stage timeout inside the intent
+ * cascade: the cascade is only one of the paths that can hang, and a timeout that lives there
+ * covers the one caller that happens to run it rather than the engines that actually block.
  *
- * Until now nothing bounded these calls at all. `OpenAiInterpreter` inherited OkHttp's own 60s and
- * Gemini Cloud had no timeout whatsoever, while the user's "offline fallback timeout" setting was
- * passed to an empty setter — so a configured fallback could never run before the primary finished,
- * however long that took.
+ * Without it a call runs on OkHttp's own timeouts, which nothing here chose, and a configured
+ * fallback waits that long for the primary.
  *
  * ### Two layers, because one is a trap
  *
- * [run] guarantees the *caller* moves on. It does not release the socket: OkHttp's `execute()` is a
- * blocking read on an IO thread and coroutine cancellation cannot interrupt it, so with only the
- * coroutine bound the fallback fires promptly while an IO thread stays pinned for the remainder of
- * the HTTP client's own budget. Repeat that per command and the IO pool starves. [interceptor]
- * applies the same number to the connection, so the thread comes back too.
+ * [run] bounds a call that suspends: at the deadline its coroutine is cancelled and the *caller*
+ * moves on. It cannot bound OkHttp's `execute()`, a blocking read on an IO thread that coroutine
+ * cancellation does not interrupt: around one, [run] returns only when the call does. [interceptor]
+ * applies the same number to the connection, so a read on a service that has gone quiet ends too
+ * and the thread comes back.
  *
  * The interceptor reads the setting per call rather than baking it into the client at construction:
  * the client outlives the setting, and a user who shortens the timeout should not have to restart
@@ -57,12 +55,14 @@ object CloudDeadline {
         secondsFor(engineKey, settingsRepo) * 1000L
 
     /**
-     * Runs [block] under the engine's deadline, returning null when it expires.
+     * Runs [block] under the engine's deadline, returning null when it expires while [block] is
+     * suspended.
      *
      * Null rather than a thrown timeout because that is what every caller here already means by
      * failure: the intent cascade advances to the next level on a null, and a transcription with no
-     * text is a transcription that did not happen. A caller that needs to tell "timed out" from
-     * "answered with nothing" reads the log line, which names the engine and the budget.
+     * text is a transcription that did not happen. The null alone does not say whether the deadline
+     * passed or [block] answered with nothing: a caller that needs to tell the two apart keeps a
+     * record of its own, such as `OpenAiInterpreter.lastErrorReason`.
      */
     suspend fun <R> run(
         engineKey: String,
@@ -81,9 +81,9 @@ object CloudDeadline {
      * Applies the same deadline to the connection itself, per call.
      *
      * Set on the individual chain rather than on the client because the value is a live setting and
-     * the client is built once. Connect, read and write are bounded separately — OkHttp's whole-call
-     * `callTimeout` cannot be varied per call — which is what actually matters here: the read is the
-     * leg that blocks when a service accepts a request and then goes quiet.
+     * the client is built once. Connect, read and write are bounded separately — the chain has no
+     * override for OkHttp's whole-call `callTimeout` — which is what actually matters here: the
+     * read is the leg that blocks when a service accepts a request and then goes quiet.
      */
     fun interceptor(engineKey: String, settingsRepo: SettingsRepository) = Interceptor { chain ->
         val millis = millisFor(engineKey, settingsRepo).toInt()

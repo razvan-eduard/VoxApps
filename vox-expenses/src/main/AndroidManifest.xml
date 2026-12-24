@@ -2,22 +2,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Expenses live on-device; the only network uses are the exchange-rate lookup at reporting
-         time (never per-expense), a plain outbound HTTPS GET to exchangerate-api.com, and reverse
-         geocoding a captured GPS fix into a city name (OpenStreetMap Nominatim — deliberately not
-         Android's on-device Geocoder, whose backend is Google-owned on most real devices; see
-         VoxNominatimGeocoder's doc comment in :core:location). -->
+    <!-- Expenses live on-device. The network serves the exchange rates behind a converted total,
+         the place names of a location (OpenStreetMap Nominatim — deliberately not Android's
+         on-device Geocoder, whose backend is Google-owned on most real devices; see
+         VoxNominatimGeocoder's doc comment in :core:location), and the schema files that this app
+         fetches from the repository named in its settings. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Opt-in, requested in onboarding: lets a captured expense (voice, scan, or manual) prefill
-         its location field with the user's current city. Coarse is sufficient for a city-level
-         result and is what's actually requested at runtime; fine is declared too since some OEMs
-         only expose a last-known fix via the fine-location code path even when only city-level
+    <!-- Opt-in, requested in onboarding and by the GPS button of the location field: lets a
+         captured expense (voice, scan, or manual) prefill its location field with the user's
+         current city. Coarse is sufficient for a city-level result; fine is declared too since some
+         OEMs only expose a last-known fix via the fine-location code path even when only city-level
          precision is needed. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
-    <!-- Without this, queryIntentActivities() (LauncherAppsCache's notification-source app scan)
+    <!-- Without this, getInstalledApplications() (LauncherAppsCache's notification-source app scan)
          is silently restricted by Android 11+ package-visibility filtering to a small OS-chosen
          set of "automatically visible" apps rather than every installed app — mirrors
          vox-commander's identical declaration for its own app registry/picker. -->
@@ -37,18 +37,21 @@
          while backgrounded, silently missing payment notifications posted during the gap. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- The opt-in "recover payments hidden by the system" presence service (RescanGuardService) —
-         a foreground service whose sole purpose is to keep this app, and its notification listener,
-         alive against OEM background-hibernation, so payments are caught live rather than only
-         recovered redacted from the shade. specialUse because it fits no media/location/etc. type. -->
+    <!-- The presence service (RescanGuardService), a foreground service. Under the opt-in permanent
+         notification it keeps this app, and its notification listener, alive against OEM
+         background-hibernation, so payments are caught live rather than only recovered redacted
+         from the shade. Under "recover payments hidden by the system" it comes up as well, while a
+         hidden payment waits for a rescan. specialUse because it fits no media/location/etc.
+         type. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!--
-        The COMMAND/LLM_RESULT/OCR_RESULT/LLM_PROCESS signature permissions guarding the receivers
-        below are declared once in :core:ipc's own manifest (shared across every Vox app) and folded
-        in here automatically via manifest merger — see VoxIpc.kt's class doc comment. No per-app
-        <permission>/<uses-permission> declarations needed here.
+        The COMMAND/LLM_RESULT/OCR_RESULT signature permissions guarding the receivers below, and
+        LLM_PROCESS, which this app needs to send its LLM requests, are declared once in :core:ipc's
+        own manifest (shared across every Vox app) and folded in here automatically via manifest
+        merger — see VoxIpc.kt's class doc comment. No per-app <permission>/<uses-permission>
+        declarations needed here.
     -->
 
     <application
@@ -77,8 +80,8 @@
 
         <!--
             OPTIONAL Vox integration: VoxCommander (or any authorized app) hands us a JSON command
-            (create/read) via this native broadcast. Parsed with :core:ipc — no shared runtime, no
-            NLU here. Guarded by the COMMAND permission above.
+            (one of the actions listed below) via this native broadcast. Parsed with :core:ipc — no
+            shared runtime, no NLU here. Guarded by the COMMAND permission above.
         -->
         <receiver
             android:name=".receiver.VoxCommandReceiver"
@@ -98,9 +101,10 @@
         </receiver>
 
         <!--
-            Generic LLM hook result: Commander delivers an async reply here after parsing a raw
-            spoken utterance (or, in later stages, a category-merge/dedup suggestion). Guarded by the
-            LLM_RESULT permission above — only Commander (same signing key) can deliver it.
+            Generic LLM hook result: Commander delivers an async reply here after parsing a spoken
+            utterance, a scanned document or a payment notification, or after looking for categories
+            or expenses to merge. Guarded by the LLM_RESULT permission above — only
+            same-signing-key apps can deliver it.
         -->
         <receiver
             android:name=".receiver.LlmResultReceiver"
@@ -112,10 +116,11 @@
         </receiver>
 
         <!--
-            OCR-scan result: Vision delivers an async reply here after scanning a receipt Expenses
-            asked it to (the "Scan receipt" entry point). Guarded by the shared OCR_RESULT permission
-            — only same-signing-key apps can deliver it. The ocr.task meta-data is what Vision's
-            dynamic "send scan to this app" dispatcher discovery reads to build a button.
+            OCR result: Vision delivers an async reply here after a scan, an attachment capture, a
+            re-read of a stored image or the reading of a shade screenshot (see ShadeOcrBridge) that
+            Expenses asked for. Guarded by the shared OCR_RESULT permission — only same-signing-key
+            apps can deliver it. The ocr.task meta-data is what Vision's dynamic "send scan to this
+            app" dispatcher discovery reads to build a button.
         -->
         <receiver
             android:name=".receiver.OcrResultReceiver"
@@ -127,7 +132,7 @@
             <meta-data android:name="com.voxapps.vox.ocr.task" android:value="EXPENSE_SCAN_CLEANUP" />
         </receiver>
 
-        <!-- NotificationListenerService for opt-in payment-notification capture (Stage 6) — mirrors
+        <!-- NotificationListenerService for opt-in payment-notification capture — mirrors
              vox-commander's MediaSessionListenerService shape. Granting this in system Settings only
              lets the service exist; onNotificationPosted still ignores everything not in the user's
              explicit payment-source app allowlist (see NotificationCaptureSettingsTab), so enabling
@@ -144,8 +149,8 @@
 
         <!-- Optional recovery path for notifications the platform delivers with their body withheld
              (its code-protection guard). Reads the amount off the shade the person opens; does
-             nothing until they enable it in From Notifications and tap Rescan. BIND_ACCESSIBILITY_
-             SERVICE restricts binding to the system. -->
+             nothing until they enable it in From Notifications and tap Re-scan OCR.
+             BIND_ACCESSIBILITY_SERVICE restricts binding to the system. -->
         <service
             android:name=".receiver.ShadeReaderService"
             android:enabled="true"
@@ -172,9 +177,8 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Notification-action taps (Rescan) and the build-time shade-capture probe. Not exported:
-             the Rescan PendingIntent is created in-process, and the probe is fired via adb with the
-             app's own uid. -->
+        <!-- Notification-action taps (Rescan and Re-scan OCR). Not exported: their PendingIntents
+             are created in-process. -->
         <receiver
             android:name=".receiver.ExpenseActionReceiver"
             android:exported="false" />

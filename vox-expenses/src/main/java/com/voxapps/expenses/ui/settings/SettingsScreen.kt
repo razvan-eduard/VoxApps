@@ -194,8 +194,8 @@ fun SettingsScreen(
     ) { pad ->
         val mod = Modifier.fillMaxSize().padding(pad)
         when (page) {
-            // 11 rows across 6 sections genuinely don't fit every screen height — scrolls instead of
-            // clipping the last item (Logs) off the bottom, same as every other settings sub-page.
+            // The rows genuinely don't fit every screen height — scrolls instead of clipping the last
+            // item (Logs) off the bottom.
             SettingsPage.MENU -> Column(mod.verticalScroll(rememberScrollState())) {
                 SettingsSectionHeader(languageManager.getString("settings_section_general"))
                 ListItem(
@@ -518,14 +518,6 @@ fun SettingsScreen(
 }
 
 /**
- * This app's notification settings, wherever they are shown.
- *
- * One card, one set of values: sound, volume, vibration and length belong to the app rather than to
- * any one alert, so the page for a particular reminder shows the same card rather than a second,
- * quietly divergent copy. [extra] is where that page's own on/off row goes — see
- * [com.voxapps.design.settings.NotificationSettingsCard].
- */
-/**
  * The standing notification, configured: a master switch that runs (or stops) the presence service,
  * and — because the notification is there anyway — a few switches for what it shows. Its real job is
  * keeping the app alive so payments are caught live; the dashboard is the use it is put to meanwhile.
@@ -623,6 +615,14 @@ private fun NotifContentRow(label: String, checked: Boolean, enabled: Boolean, o
     }
 }
 
+/**
+ * This app's notification settings, wherever they are shown.
+ *
+ * One card, one set of values: sound, volume, vibration and length belong to the app rather than to
+ * any one alert, so the page for a particular reminder shows the same card rather than a second,
+ * quietly divergent copy. [extra] is where that page's own on/off row goes — see
+ * [com.voxapps.design.settings.NotificationSettingsCard].
+ */
 @Composable
 private fun ExpensesNotificationCard(
     settings: ExpensesSettings,

@@ -32,13 +32,15 @@ private const val TAG = "OcrResultReceiver"
 
 /**
  * Handles incoming raw OCR results from Vision for [LlmTasks.EXPENSE_SCAN_CLEANUP] (create a new
- * expense) / [LlmTasks.EXPENSE_LINEITEMS_RESCAN] (re-read an existing attachment) /
- * [LlmTasks.EXPENSE_ATTACHMENT_CAPTURE] (add a photo to an existing expense) before forwarding OCR
- * text to Commander. Every reply's shape (how many [VoxOcrResult.imageUris], whether [VoxOcrResult.
- * rawText] is present) tells this receiver which of Vision's three capture modes produced it — see
- * [com.voxapps.ipc.VoxOcrRequest.captureMode] — without needing a marker in the task string itself:
- * a null [VoxOcrResult.rawText] always means a batch reply (no OCR ran), and a non-null one always
- * means single or stitch (exactly one already-known text describing everything just captured).
+ * expense, or retry a stub) / [LlmTasks.EXPENSE_LINEITEMS_RESCAN] (re-read an existing
+ * attachment) / [LlmTasks.EXPENSE_ATTACHMENT_CAPTURE] (add a photo to an existing expense) before
+ * handing the OCR text to [ExpenseScanCleanupRequestSender], and for [LlmTasks.SHADE_OCR] (fill the
+ * redacted stubs in review). The shape of a live capture's reply (how many
+ * [VoxOcrResult.imageUris], whether [VoxOcrResult.rawText] is present) tells this receiver which of
+ * Vision's capture modes produced it — see [com.voxapps.ipc.VoxOcrRequest.captureMode] — without
+ * needing a marker in the task string itself: a null [VoxOcrResult.rawText] always means a batch
+ * reply (one text per photo, in [VoxOcrResult.rawTexts]), and a non-null one always means single or
+ * stitch (exactly one already-known text describing everything just captured).
  */
 class OcrResultReceiver : BroadcastReceiver() {
 
@@ -47,13 +49,15 @@ class OcrResultReceiver : BroadcastReceiver() {
         val result = VoxOcrResult.fromJson(intent.getStringExtra(VoxIpc.EXTRA_OCR_PAYLOAD)) ?: return
         val taskParts = result.task.split(":")
         val baseTask = taskParts.getOrNull(0)
-        // "EXPENSE_SCAN_CLEANUP:retry:$expenseId:$dirName:$fileName" — StubRetryBanner picked a
-        // manually-added photo instead of the original scan (see
+        // "EXPENSE_SCAN_CLEANUP:retry:$expenseId:$dirName:$fileName" — StubRetryBanner asked for a
+        // re-read of every photo attached to a stub, and this is the reply for one of them (see
         // ExpenseScanRequestSender.sendHeadlessRetryOcr's doc comment). Same same-named-sibling .txt
-        // write as EXPENSE_LINEITEMS_RESCAN below, but waits for the WHOLE current attachment batch
-        // (not just one groupId) before combining, and the LLM step routes into the direct-overwrite
-        // retry path (retryOfExpenseId), not a review suggestion — a stub has nothing reviewed yet
-        // to protect.
+        // write as EXPENSE_LINEITEMS_RESCAN below, but it combines the photos of the WHOLE stub
+        // (not just one groupId), as soon as each has a .txt sibling, which can be that of an
+        // earlier reading. The combined text goes to the scan cleanup, not into a review
+        // suggestion — a stub has nothing reviewed yet to protect. It goes out without a receipt
+        // image name, and then the sender leaves the id of the stub out of the request too (see
+        // ExpenseScanCleanupRequestSender).
         val isRetryWithPhoto = baseTask == LlmTasks.EXPENSE_SCAN_CLEANUP && taskParts.getOrNull(1) == "retry"
         val isAttachmentCapture = baseTask == LlmTasks.EXPENSE_ATTACHMENT_CAPTURE
         // "EXPENSE_SCAN_CLEANUP:pending-create" — Vision's single reply for the main-menu/widget Scan
@@ -70,9 +74,9 @@ class OcrResultReceiver : BroadcastReceiver() {
         // (see ExpenseScanRequestSender.sendHeadlessGroupRescan); the single-file shape has no comma.
         val isGroupRescan = baseTask == LlmTasks.EXPENSE_LINEITEMS_RESCAN &&
             taskParts.getOrNull(3)?.contains(",") == true
-        // A batch-shaped reply carries its text in rawTexts (or, for a live batch, none at all) — no
-        // rawText needed to proceed; every other family requires it. Computed once here since several
-        // guards below need to branch on it.
+        // A batch-shaped reply carries its text in rawTexts — no rawText needed to proceed; every
+        // other family requires it. Computed once here since several guards below need to branch on
+        // it.
         val isBatchReply = (isAttachmentCapture || isPendingScanCreate || isPendingFileCreate || isGroupRescan) &&
             result.rawText == null
 
@@ -117,12 +121,13 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
 
         val container = (context.applicationContext as ExpensesApplication).container
-        // Rare edge case (the Scan entry point itself already checks this before ever launching
-        // Vision) — Commander could still get uninstalled mid-scan. Nothing downstream can do
-        // anything without it, so skip straight to telling the user why instead of staging a photo
-        // that would never actually become an expense. Attachment capture's own downstream
-        // Commander calls (see handleAttachmentCapture below) happen after staging regardless, so
-        // this upfront check would only block staging unnecessarily — skipped for that family.
+        // Rare for a scan, since the Scan entry points check this before the capture starts, but
+        // Commander could still get uninstalled mid-scan. A re-read of a stored photo (a rescan,
+        // the retry of a stub) is not checked earlier. Either ends here without it, whatever the
+        // level, so tell the user why. Attachment capture's own downstream Commander calls (see
+        // handleAttachmentCapture below) happen after staging regardless, so this upfront check
+        // would only block staging unnecessarily — skipped for that family. A batch-shaped reply is
+        // not checked either.
         if (!isAttachmentCapture && !isBatchReply && !VoxAppsDiscovery.isCommanderInstalled(context)) {
             Toast.makeText(context, container.languageManager.getString("commander_required_message"), Toast.LENGTH_SHORT).show()
             return
@@ -194,12 +199,12 @@ class OcrResultReceiver : BroadcastReceiver() {
                     // distinct decision from whether to attach on the very first scan.
                     val settings = container.settingsRepository.getSnapshot()
 
-                    // The tapped/captured photo may be one member of an older, already-committed
-                    // group whose headless-OCR requests race in parallel (a manual re-rescan tap —
-                    // NOT a fresh stitch capture, which already combined its own text before ever
-                    // reaching this receiver — see handleAttachmentCapture) — wait until every member
-                    // has written its own .txt sibling before firing one combined LLM request. A
-                    // group of one (or an ungrouped/batch-independent attachment) sends immediately.
+                    // The re-read photo may be a member of a group. A group with several readable
+                    // images is asked for and answered as a whole (see handleGroupRescan), so here
+                    // it is the one readable image of its group, such as the only page of a picked
+                    // PDF, whose original is a member too. The combined LLM request goes out once
+                    // every readable member has its own .txt sibling. A group of one (or an
+                    // ungrouped/batch-independent attachment) sends immediately.
                     val expenseAttachments = container.attachmentDao.getFor(ExpensesAttachments.RECORD_TYPE, expenseId)
                     val groupId = expenseAttachments.firstOrNull { it.fileName == attachFileName }?.groupId
                     val groupMembers = groupId?.let { gid -> expenseAttachments.filter { it.groupId == gid }.sortedBy { it.groupOrder } }
@@ -208,10 +213,9 @@ class OcrResultReceiver : BroadcastReceiver() {
                         val attachmentUri = MultimodalAttachmentResolver.resolveArbitraryFile(context, attachDirName, attachFileName, settings.attachPhotoOnRetry)
                         ExpenseScanCleanupRequestSender.sendLineItemsRescan(context, container, expenseId, text, attachmentUri, groupId)
                     } else {
-                        // Narrow residual race: if the last two members' OCR replies land close
-                        // enough together, both onReceive calls can see "all pages present" and each
-                        // fire the combined send once — harmless (identical content, just a redundant
-                        // LLM call) rather than the wrong-content race this design exists to prevent.
+                        // The sibling written above is the one that this waits for, so each re-read
+                        // of the photo sends a request of its own. Nothing goes out where that
+                        // write failed and no earlier reading left a sibling.
                         val sent = LineItemsRescanCombiner.combineAndSendRescan(
                             context, container, expenseId, attachDirName, groupMembers.map { it.fileName }, settings.attachPhotoOnRetry, groupId
                         )
@@ -242,14 +246,15 @@ class OcrResultReceiver : BroadcastReceiver() {
 
     /**
      * Attachment-capture task family (see [LlmTasks.EXPENSE_ATTACHMENT_CAPTURE]) — dispatches purely
-     * on whether Vision already OCR'd anything (see this class's own doc comment):
+     * on whether the reply carries one text for everything (see this class's own doc comment):
      *
-     * - [rawText] null (batch — see [com.voxapps.ipc.VoxOcrRequest.CAPTURE_MODE_BATCH]): every photo
-     *   is independent, never combined with each other or with the record's existing data. Each gets
-     *   staged ungrouped and its own headless-OCR-then-rescan-suggestion via
-     *   [ExpenseScanRequestSender.sendHeadlessRescan] — the exact same "own OCR, own LLM JSON per
-     *   photo" mechanic the create-record batch flow uses (see [handlePendingScanCreate]), just
-     *   producing a review suggestion on this existing expense instead of a new one.
+     * - [rawText] null (batch — see [com.voxapps.ipc.VoxOcrRequest.CAPTURE_MODE_BATCH]): every
+     *   photo is independent, never combined with each other or with the record's existing data.
+     *   Each gets staged ungrouped, and where the entry of [rawTexts] at its index holds a text,
+     *   that goes out as a rescan of its own via
+     *   [ExpenseScanCleanupRequestSender.sendLineItemsRescan] — the exact same "own OCR, own LLM
+     *   JSON per photo" mechanic the create-record batch flow uses (see [handlePendingScanCreate]),
+     *   just producing a review suggestion on this existing expense instead of a new one.
      * - [rawText] non-null (single, or a stitch group — see [com.voxapps.ipc.VoxOcrRequest.
      *   CAPTURE_MODE_STITCH]): exactly one already-known, continuity-verified text describes
      *   everything just staged. A group (2+ photos) is marked [AttachmentSource.STITCHED] — the zoom
@@ -285,9 +290,9 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
 
         if (rawText == null) {
-            // Vision OCR'd every batch photo itself before replying (see VoxOcrResult.rawTexts' doc
-            // comment) — no headless per-photo relaunch needed anymore, so each photo's own
-            // rescan-suggestion fires directly off the text Vision already provided.
+            // Vision OCRs every batch photo itself before replying (see VoxOcrResult.rawTexts' doc
+            // comment), so nothing more is asked of it: each photo with a text goes straight to a
+            // rescan of its own.
             stagedFileNames.forEachIndexed { index, fileName ->
                 container.attachmentDao.insert(
                     AttachmentEntity(
@@ -341,8 +346,8 @@ class OcrResultReceiver : BroadcastReceiver() {
      * A whole group's rescan reply, batch-shaped (see
      * [ExpenseScanRequestSender.sendHeadlessGroupRescan]): each page's fresh text becomes its `.txt`
      * sibling; a page whose read failed contributes an empty entry and keeps whatever text it already
-     * had, so one bad page never sinks the group. Then the same combine+suggest step the per-file
-     * shape uses, once, off the freshly-written siblings.
+     * had. Then the same combine+suggest step the per-file shape uses, once, off those siblings. A
+     * page without any text holds the whole group back: nothing is sent.
      */
     private suspend fun handleGroupRescan(
         context: Context,
@@ -421,9 +426,9 @@ class OcrResultReceiver : BroadcastReceiver() {
      * Vision's single reply for a Scan-button capture session, any mode (see
      * [com.voxapps.ipc.VoxOcrRequest.captureMode]) — dispatches the same way [handleAttachmentCapture]
      * does:
-     * - [rawText] null (batch): every photo becomes its own fully independent expense — stage, then
-     *   fire one headless OCR request per photo (see [handlePendingScanBatchPage], which creates each
-     *   expense the moment its own text is back, no waiting on/combining with siblings at all).
+     * - [rawText] null (batch): every photo is independent — stage, then start one creation for
+     *   each photo with a text, directly off the entry of [rawTexts] at its index, with no waiting
+     *   on/combining with siblings at all.
      * - [rawText] non-null (single, or a stitch session already combined+verified by Vision): stage
      *   everything, write that one text as the (possible) group's first file's sibling, and create
      *   ONE new expense from it directly — no headless round trip needed, Vision already did the OCR.
@@ -439,9 +444,9 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
 
         if (rawText == null) {
-            // Vision OCR'd every batch photo itself before replying (see VoxOcrResult.rawTexts' doc
-            // comment) — each photo becomes its own independent expense directly, no headless
-            // per-photo relaunch/round-trip needed anymore.
+            // Vision OCRs every batch photo itself before replying (see VoxOcrResult.rawTexts' doc
+            // comment), so nothing more is asked of it: each photo with a text goes straight to a
+            // creation of its own.
             val settings = container.settingsRepository.getSnapshot()
             fileNames.forEachIndexed { index, fileName ->
                 val text = rawTexts.getOrNull(index)

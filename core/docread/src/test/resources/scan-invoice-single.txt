@@ -38,9 +38,9 @@ sticla colectate separat-Tsortare Iun. 2026 Strada SAT
 CIRELA, Nr. FN, TULDA 1 2.00 0.42
 Tarif TMB -biodeseuri Iun. 2026 Strada SAT CIRELA, Nr. FN, pers 2
 5 0.10
-BUCOV 0.24 0.48
+TULDA 0.24 0.48
 Tarif TMB -reziduale Iun. 2026 Strada SAT CIRELA, Nr. FN, pers
-BUCOV 0.1 0.20 0.04
+TULDA 0.1 0.20 0.04
 Tarif depozitare ip-reciclabile Iun. 2026 Strada SAT CIRELA, pers 2
 Nr. FN, TULDA 0.5 1.00 0.21
 Tarif depozitare ip-biodeseuri Iun. 2026 Strada SAT CIRELA, pers 2
@@ -50,11 +50,11 @@ Tarif depozitare ip- reziduale Iun. 2026 Strada SAT CIRELA, pers 2
 Nr. FN, TULDA 0.14 0.28 0.06
 CEC ip-reciclabile Iun. 2026 Strada SAT CIRELA, Nr. FN, pers 2
 10
-BUCOV 0.7 1.40 0.29
+TULDA 0.7 1.40 0.29
 11 CEC ip-biodeseuri Iun. 2026 Strada SAT CIRELA, Nr. FN, pers
-BUCOV 2 0.2 0.40 0.08
+TULDA 2 0.2 0.40 0.08
 12 CEC ip-reziduale Iun. 2026 Strada SAT CIRELA, Nr. FN, pers
-BUCOV
+TULDA
 18.36 3.85
 Total Factura 22.21
 Sold Anterior 44.42

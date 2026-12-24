@@ -1,18 +1,13 @@
 name: Sync Vosk Version
 
-# Vosk (com.alphacephei:vosk-android, resolved via JitPack) is a plain binary dependency — no local
-# patch, no native compile. Dependabot's Gradle updater does not reliably track this JitPack-style
-# coordinate (confirmed empirically: it has never opened a PR for it, unlike proper Maven Central
-# artifacts), which is why scripts/check_vosk_version.sh exists as a manual, local-only check. This
-# workflow runs the same check on a schedule and, if newer, bumps gradle/libs.versions.toml.
+# Vosk (com.alphacephei:vosk-android, resolved from Maven Central) is a plain binary dependency — no
+# local patch, no native compile. Dependabot's Gradle updater does not reliably track this
+# coordinate, which is why scripts/check_vosk_version.sh exists. This workflow runs that check on a
+# schedule and, if newer, bumps gradle/libs.versions.toml.
 #
-# Compiles and unit-tests the bump, then opens a PR for a person. It used to merge itself on
-# green; a green build here cannot speak to wake-word recognition at all — this
-# is the one sync-*.yml that does, since Vosk itself carries no local patch and isn't compiled
-# in-repo, the closest risk profile to a normal Dependabot bump. Accepted residual risk: a green
-# build can't confirm wake-word model-loading/recognition accuracy is unaffected, only that Vosk's
-# API surface still resolves and compiles — unlike Whisper/OpenWakeWord/ppocr-sdk/OpenCV, this one's
-# judged an acceptable trade for staying current automatically.
+# Compiles and unit-tests the bump, then opens a PR for a person. A green build here cannot speak to
+# wake-word recognition at all: no unit test loads a native model, so it says only that Vosk's API
+# surface still resolves and compiles.
 
 on:
   schedule:
@@ -20,15 +15,15 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Re-propose even if a PR for this version already exists (any state).'
+        description: 'Re-propose a version that already had a PR (any state). Replaces its branch and closes an open PR.'
         type: boolean
         default: false
 
+# Read access for every job but `propose`, which pushes the branch and has a grant of its own.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
-# A native build that hangs must not be lapped by the next run — both would push the same
+# A build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
 # mid-flight leaves more mess than letting it finish.
 concurrency:
@@ -36,110 +31,133 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-and-open-pr:
+  versions:
     runs-on: ubuntu-latest
+    outputs:
+      has_update: ${{ steps.versions.outputs.has_update }}
+      current: ${{ steps.versions.outputs.current }}
+      latest: ${{ steps.versions.outputs.latest }}
+      branch: chore/sync-vosk-${{ steps.versions.outputs.latest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # Persisted for the branch push, so it is pushed by whoever opens the PR below.
-          token: ${{ secrets.README_PUSH_TOKEN }}
-          submodules: recursive
+          submodules: false
           fetch-depth: 0
 
       # Detection lives in scripts/check_vosk_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/vox check vosk --report >> "$GITHUB_OUTPUT"
 
-      # `--state all` on purpose: a declined bump stays declined — without this gate the cron
-      # re-proposes it every week, forever. `select(.)` filters the null jq emits for an empty
-      # list, which would otherwise render as a non-empty string and read as an existing PR.
-      - name: Check whether this target was already proposed
-        if: steps.versions.outputs.has_update == 'true'
-        id: dedup
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          BRANCH="chore/sync-vosk-${{ steps.versions.outputs.latest }}"
-          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
-          if [ -n "$EXISTING" ] && [ "${{ inputs.force }}" = "true" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$EXISTING" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — nothing to do"
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          fi
+  dedup:
+    needs: versions
+    if: needs.versions.outputs.has_update == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+
+  build:
+    needs: [versions, dedup]
+    if: needs.dedup.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.title.outputs.title }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 0
 
       - name: Set up JDK 17
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       - name: Bump version in libs.versions.toml
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: bump
         run: |
-          LATEST="${{ steps.versions.outputs.latest }}"
-          BRANCH="chore/sync-vosk-$LATEST"
-          git checkout -b "$BRANCH"
+          LATEST="${{ needs.versions.outputs.latest }}"
           sed -i "s/^vosk = \".*\"/vosk = \"$LATEST\"/" gradle/libs.versions.toml
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
 
       - name: Grant execute permission for gradlew
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: chmod +x gradlew
 
-      # -x autoCompileWhisper etc.: these preBuild-wired tasks are unrelated to what this workflow
-      # is verifying (that vox-commander still compiles/passes tests against the new Vosk version).
-      # autoCompileWhisper in particular needs NDK/CMake/Vulkan setup this workflow doesn't install
-      # (unlike release-commander.yml) — same exclusion sync-openwakeword.yml already uses.
+      # -PvoxSkipNativePrep leaves autoCompileWhisper and autoCompileLlama out of preBuild, and
+      # nothing else. They are unrelated to what this workflow is verifying (that vox-commander still
+      # compiles/passes tests against the new Vosk version), and each of the two builds needs
+      # submodules, the pinned NDK and CMake, which this job does not set up.
+      #
+      # A build that fails does not end the job: the PR is opened, and its title and body say so.
       - name: Compile + run unit tests
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
+        id: build
         run: |
-          ./gradlew :vox-commander:compileDebugKotlin :vox-commander:testDebugUnitTest \
-                    -PvoxSkipNativePrep \
-                    --no-daemon
+          ./scripts/vox sync build "$RUNNER_TEMP/build" \
+              :vox-commander:compileDebugKotlin :vox-commander:testDebugUnitTest \
+              -PvoxSkipNativePrep --no-daemon >> "$GITHUB_OUTPUT"
 
-      - name: Commit and push
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
+      - name: Write the PR body
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add gradle/libs.versions.toml
-          git commit -m "chore: bump Vosk to ${{ steps.versions.outputs.latest }}"
-          git push origin "${{ steps.bump.outputs.branch }}"
+          {
+            echo "New Vosk Android version detected on Maven Central (dependabot does not reliably track this coordinate — see scripts/check_vosk_version.sh)."
+            echo ""
+            if [ "${{ steps.build.outputs.status }}" == "pass" ]; then
+              echo "Compiles and unit tests pass. That is a weaker claim than it looks: no unit test loads a native model, so this says Vosk's API surface still resolves — not that wake-word model loading or recognition accuracy are unaffected. Worth a quick wake-word check before merging."
+            else
+              echo "**⚠️ The build failed** — repair it on this branch first. No unit test loads a native model, so it is worth a quick wake-word check after that, before merging."
+              echo ""
+              cat "$RUNNER_TEMP/build/section.md"
+            fi
+          } > "$RUNNER_TEMP/pr-body.md"
 
-      - name: Open PR
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: pr
-        env:
-          # A PAT, not GITHUB_TOKEN — see sync-whisper.yml's "Open PR" for why a PR opened with
-          # GITHUB_TOKEN can never satisfy a required check.
-          GH_TOKEN: ${{ secrets.README_PUSH_TOKEN }}
+      - name: Choose the PR title
+        id: title
         run: |
-          URL=$(gh pr create \
-            --title "chore: bump Vosk ${{ steps.versions.outputs.current }} -> ${{ steps.versions.outputs.latest }}" \
-            --body "New Vosk Android version detected on JitPack (dependabot does not reliably track this coordinate — see scripts/check_vosk_version.sh).
+          if [ "${{ steps.build.outputs.status }}" == "pass" ]; then
+            TITLE="chore: bump Vosk ${{ needs.versions.outputs.current }} -> ${{ needs.versions.outputs.latest }}"
+          else
+            TITLE="chore: bump Vosk ${{ needs.versions.outputs.current }} -> ${{ needs.versions.outputs.latest }} — build failed"
+          fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
-          Compiles and unit tests pass. That is a weaker claim than it looks: no unit test loads a native model, so this says Vosk's API surface still resolves — not that wake-word model loading or recognition accuracy are unaffected. Worth a quick wake-word check before merging." \
-            --base main \
-            --head "${{ steps.bump.outputs.branch }}")
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
+      - name: Write the change for the tail
+        uses: ./.github/actions/write-sync-change
+        with:
+          paths: gradle/libs.versions.toml
+
+      - name: Upload the change
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-change
+          path: ${{ runner.temp }}/sync-change
+          if-no-files-found: error
+
+  propose:
+    needs: [versions, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      propose: true
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+      commit-message: "chore: bump Vosk to ${{ needs.versions.outputs.latest }}"
+      title: ${{ needs.build.outputs.title }}
+    secrets:
+      SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
 
 # Nothing merges itself here. The PR above is where this workflow stops.

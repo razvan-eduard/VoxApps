@@ -30,15 +30,18 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /**
- * The standing presence behind the whole notification-capture feature: a foreground service whose
- * one job is to keep this app — and with it its notification listener — alive against an OEM eager
- * to hibernate backgrounded processes. That is the difference between a payment caught live and one
- * only recoverable, redacted, from the shade.
+ * The presence behind the notification capture, a foreground service with two reasons to run (see
+ * [RescanGuard.startIfNeeded]). Under the opt-in permanent notification it keeps this app — and
+ * with it its notification listener — alive against an OEM eager to hibernate backgrounded
+ * processes. That is the difference between a payment caught live and one only recoverable,
+ * redacted, from the shade. Under "recover payments hidden by the system" alone it comes up while a
+ * hidden payment waits for a rescan, and takes itself down once none does.
  *
  * A foreground service must show a notification, so that notification is made to earn its place:
- * today's spend, kept current off the ledger, and — when the platform has hidden a payment — a line
- * counting what waits, with a Rescan action to read it back off the screen. The total is not why the
- * service exists; it is what goes on the surface the service needs anyway.
+ * under the permanent one the lines picked for it, today's spend among them, kept current off the
+ * ledger, and — when the platform has hidden a payment — a line counting what waits, with a Rescan
+ * action and, where Vision is installed, a Re-scan OCR action to read it back off the screen. The
+ * total is not why the service exists; it is what goes on the surface the service needs anyway.
  */
 class RescanGuardService : Service() {
 
@@ -232,8 +235,7 @@ class RescanGuardService : Service() {
             )
             builder.addAction(0, lang.getString("rescan_action"), forceRecheck)
 
-            // Right, only when Vision is there to do the OCR fallback this already relies on —
-            // request code and target action unchanged from what this single action used to be.
+            // Right, only when Vision is there to do the OCR fallback this relies on.
             if (VoxAppsDiscovery.isAppInstalled(this, VoxIpc.VISION_PACKAGE)) {
                 val rescanOcr = PendingIntent.getBroadcast(
                     this, 1,

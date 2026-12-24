@@ -8,23 +8,22 @@ import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 
 /**
- * Tracks which notification keys [PaymentNotificationListenerService] has already dispatched for LLM
- * triage, so its `onListenerConnected()` catch-up (`getActiveNotifications()`, for notifications
- * posted while the service process was killed by OEM background-app hibernation — confirmed
- * happening on-device via "AppFastHibernation" system logs) doesn't re-dispatch a still-visible
- * notification it already processed on a prior connection.
+ * Tracks which notifications [PaymentNotificationListenerService] is done with, so its
+ * `onListenerConnected()` catch-up (`getActiveNotifications()`, for notifications posted while the
+ * service process was killed, as the background-app hibernation of some OEMs does) doesn't process
+ * a still-visible notification again. The service makes the mark for one it settled itself, and
+ * [LlmResultReceiver] for one that Commander was asked about, once the answer arrives. An error
+ * reply is no answer and leaves no mark.
  *
  * Keyed on the notification's key *and* a fingerprint of what was actually read from it, not the key
- * alone. A key survives an in-place update — confirmed on-device: Google Wallet posts a placeholder
- * ("Google Wallet" / "View your purchase", no merchant) and then updates the same notification with
- * the real one ("LIDL RO-490" / the amount and card) a moment later. Keying on the bare key made the
- * update invisible: the placeholder's read marked the key processed, so the richer update — same key,
- * different content — was silently dropped, and the record was stuck with whatever the placeholder
- * could read (usually nothing, falling back to the bank's name). A key paired with its content lets
- * a same-key repost through when the content actually changed, while still deduping a genuine repost
- * of the same message (a ranking change, a rebind) whose content is identical. Safe to let an update
- * through more than once: [PaymentNotificationListenerService]'s near-duplicate/second-notice folding
- * already exists for exactly this, and prefers the reading with the more complete data either way.
+ * alone. A key survives an in-place update: a wallet can post a placeholder that names no merchant
+ * and then update the same notification with the payment itself. Keyed on the bare key, the mark of
+ * the placeholder would make that update invisible, and the record would be stuck with whatever the
+ * placeholder could read. A key paired with its content lets a same-key repost through when the
+ * content actually changed, while still deduping a genuine repost of the same message (a ranking
+ * change, a rebind) whose content is identical. An update that gets through can belong to a payment
+ * that is filed or queued already; that question is the capture flow's, see
+ * [com.voxapps.expenses.domain.llm.NotificationExpenseFlow].
  *
  * Stored as an ordered JSON array (oldest first) rather than a DataStore string-set, so it can be
  * FIFO-capped at [MAX_KEYS] — a plain string-set has no defined iteration order to evict by.
@@ -47,18 +46,15 @@ class ProcessedNotificationKeysStore(context: Context) {
         }
     }
 
-    // "#" never appears in a notification key (Android composes it from the package name, an
-    // optional user id and tag, and the notification id — see StatusBarNotification.getKey()), so a
-    // plain join is unambiguous without needing to escape either side.
+    // The fingerprint is an Int and holds no "#", so a plain join is unambiguous without needing to
+    // escape either side, also where the key holds one: Android composes it from the package name,
+    // an app-chosen tag and more (see StatusBarNotification.getKey()).
     private fun entryFor(key: String, contentHash: Int) = "$key#$contentHash"
 
-    /** Wipes the whole processed-keys history — the "force-check notifications" settings button
-     *  calls this before requesting a rebind, so a key that got permanently (mis)marked processed
-     *  by an old build (e.g. before [PaymentNotificationListenerService] stopped marking at dispatch
-     *  time instead of on a confirmed Commander reply) isn't stuck unrecoverable forever. Safe to
-     *  clear entirely: at worst a handful of already-successfully-processed notifications get
-     *  re-dispatched once, and ExpenseDuplicateChecker/the pending-review queue's own dedup already
-     *  guard against that turning into a real duplicate expense. */
+    /** Wipes the whole processed-keys history, after which every payment notification still in the
+     *  shade counts as unseen. Nothing calls it: the "force-check notifications" settings button
+     *  wipes nothing, it passes the guard for its one run, see
+     *  [PaymentNotificationListenerService.forceRecheckNow]. */
     suspend fun clearAll() {
         dataStore.edit { it[Keys.PROCESSED_KEYS] = JSONArray(emptyList<String>()).toString() }
     }

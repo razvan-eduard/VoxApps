@@ -13,10 +13,10 @@ import java.io.File
 /**
  * Turns "this engine, this model" into what the engine needs in order to load.
  *
- * One place, for every domain. The alternative is what the engines did before: each resolved its own
- * model, in its own order, and the orders differed — which is how the download validator and the
- * engine could disagree about the same directory, and how a custom import could be honoured by one
- * caller and ignored by another.
+ * One place, for speech recognition, its benchmarks included, and for speech synthesis. An engine
+ * that resolved its own model would do so in an order of its own: the download validator and the
+ * engine could then disagree about the same directory, and a custom import could be honoured by
+ * one caller and ignored by another.
  */
 object EngineSpecs {
 
@@ -39,20 +39,19 @@ object EngineSpecs {
     ): ModelSpec? = when (RemoteModelRegistry.runtimeOf(engineKey)) {
         EngineRuntime.LOCAL_FILE -> localSpec(context, settingsRepo, engineKey, modelId, language, langCode)
         EngineRuntime.CLOUD -> ModelSpec.RemoteModel(endpoint = "", credentialRef = engineKey, language = language)
-        // An engine with no declared runtime is one this schema does not describe — the cloud and
-        // platform processors, until they move into the registry. Platform is the safe reading:
-        // it asks the engine to check its own availability rather than to open a file.
+        // The other runtimes, and an engine whose runtime the registry cannot tell. Platform is
+        // the safe reading: it asks the engine to check its own availability rather than to open a
+        // file.
         else -> ModelSpec.PlatformModel(language)
     }
 
     /**
      * The model the user imported for [engineKey], if they imported one and it is still there.
      *
-     * Every domain asks this *before* asking the registry, and it has to be that way round: the
-     * registry knows nothing about an imported file, so asking it first silently loads a different
-     * model — or none — for everyone who has ever used the import button. Shared rather than
-     * written per domain, because the wake-word service is what happens otherwise: it did not ask
-     * at all, and an import there was stored, displayed as configured, and never loaded.
+     * A caller whose selected id is an imported one asks this and not the registry, which knows
+     * nothing about an imported file: asking the registry would load a different model, or none.
+     * Shared rather than written per domain, since the checks are the same for every engine: the
+     * file still exists, and it resolves to the entry point where the engine declares one.
      *
      * @param langCode for engines that keep one import per language (Vosk); null for the rest.
      */
@@ -142,12 +141,10 @@ object EngineSpecs {
         }
 
         /*
-         * An import is chosen, not preferred.
-         *
-         * It used to win over whatever the user had selected — so the model list could mark one
-         * model as chosen while a different file was loaded, and there was no way to go back to a
-         * downloaded model without discarding the import. Selecting it is now what loads it, which
-         * is the same rule every other model follows.
+         * An import is chosen, not preferred: it loads when its id is the one asked for, as any
+         * other model does. One that won over the selection would load while the model list marks
+         * another model as chosen, and the way back to a downloaded model would be to discard the
+         * import.
          *
          * Selected but missing is null rather than a fall-through: quietly loading something else
          * under the name of the model the user picked is how an engine ends up transcribing with a

@@ -4,9 +4,10 @@ import androidx.room.TypeConverter
 import com.voxapps.design.toEnumOr
 
 /**
- * Room can't natively persist enums — stores each by its [Enum.name]. Reads fall back to each
- * field's declared default: a name this build doesn't know (a database written by a newer build)
- * must degrade to an ordinary row, not fail the query it appears in.
+ * Stores each enum by its [Enum.name], as Room does on its own. The converters are here for the
+ * read, which falls back to each field's declared default: a name this build doesn't know (a
+ * database written by a newer build) must degrade to an ordinary row, not fail the query it appears
+ * in.
  */
 class ExpensesConverters {
     @TypeConverter

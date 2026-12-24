@@ -9,37 +9,39 @@ import java.io.File
 import java.net.URL
 import java.security.MessageDigest
 
+private const val DEFAULT_BRANCH = "main"
+
 /**
- * A schema that ships with the app and can be replaced, deliberately, by the repository it is
- * served from.
+ * A schema that ships with the app and can be replaced by the repository it is served from.
  *
- * Every registry needed the same thing and each wrote it again: read the bundled copy, fetch the
- * repository's, and decide between them. Three near-identical implementations differing only in the
- * file name and the log wording — and in the small print, which is where the behaviour lives.
+ * Every registry needs the same thing — read the bundled copy, fetch the repository's, and decide
+ * between them — so it is written once, here. A registry supplies what differs: the file name, the
+ * type to parse into, what counts as [usable], the tag to log under, and what to rebuild when a
+ * copy is adopted.
  *
  * ### Which copy wins
  *
- *  - **`filesDir`** — what the repository served. While it exists it *is* the schema, and a check
- *    compares against it rather than against the build: the repository is the source of truth while
- *    it is in use.
+ *  - **`filesDir`** — what the repository served. While a usable copy is there it *is* the schema,
+ *    and a check compares against it rather than against the build: the repository is the source of
+ *    truth while it is in use.
  *  - **assets** — what shipped in this APK. The floor: used before the first successful fetch, when
- *    the repository cannot be reached, and permanently once the user turns the repository off.
+ *    the saved copy cannot be used, and once the user turns the repository off, which deletes the
+ *    saved copies.
  *
- * There is no version arithmetic anywhere, and no `schema_version` is read: a number cannot tell
- * whether a copy is right for this build — only which was written later — and comparing it silently
- * overrode what the user chose. What the app owes them instead is that the choice is theirs,
- * visible, and undoable: [resetToBundled] deletes the accepted copy and the bundled one applies
- * again. The field survives in the files as documentation for whoever edits them.
+ * Nothing here reads `schema_version`: a number cannot tell whether a copy is right for this build
+ * — only which was written later — and comparing it would silently override what the user chose.
+ * What the app owes them instead is that the choice is theirs, visible, and undoable:
+ * [resetToBundled] deletes the accepted copy and the bundled one applies again. The field is in the
+ * files as documentation for whoever edits them.
  *
  * ### What a refresh actually is
  *
  * [refresh] compares the repository's bytes with the accepted copy's **by hash**, so an unchanged
- * file costs nothing beyond the download: no write, no rebuild of whatever a registry derives, no
- * log noise. Only a real change is adopted, and only if it survives [usable] — an empty or truncated
- * catalogue is a broken download, not a deliberate emptying.
+ * file costs nothing beyond the download: no write, and no rebuild of whatever a registry derives.
+ * Only a real change is adopted, and only if it parses, survives [usable] and is not refused by
+ * [SchemaSignature]. What [usable] refuses, an empty catalogue for most registries, counts as a
+ * broken download and not as a deliberate emptying.
  */
-private const val DEFAULT_BRANCH = "main"
-
 class RemoteSchema<T : Any>(
     /** The file's name in the shipped folder — also how a screen names it to the user. */
     val fileName: String,
@@ -57,11 +59,13 @@ class RemoteSchema<T : Any>(
         /** What the app shipped with. */
         BUNDLED,
 
-        /** Fetched, and covered by a manifest signed with the key this build embeds. */
+        /** Fetched, and covered by a manifest signed with the key this build embeds. A saved copy
+         *  that a launch loads counts as this too, whichever repository served it. */
         ACCEPTED,
 
         /** Fetched from a repository this build's key cannot vouch for — a fork the user chose.
-         *  Kept distinct from [ACCEPTED] so a screen can say which one the user is running. */
+         *  Kept distinct from [ACCEPTED] until the next launch, which loads the saved copy as
+         *  that. */
         UNVERIFIED
     }
 
@@ -100,11 +104,12 @@ class RemoteSchema<T : Any>(
     /** Whether an app has claimed this schema by initialising it — see [SchemaCatalog]. */
     val isInitialised: Boolean get() = appContext != null
 
-    /** When the accepted copy was written, or null while the bundled one is in force. */
+    /** When the saved copy was written, or null when there is none. */
     val acceptedAt: Long?
         get() = savedFile()?.takeIf { it.exists() }?.lastModified()
 
-    /** Loads the accepted copy if there is one, otherwise the bundled one. No network, no waiting. */
+    /** Loads the accepted copy if there is a usable one, otherwise the bundled one. No network, no
+     *  waiting. */
     fun init(context: Context) {
         appContext = context.applicationContext
         // Hooked here rather than asking every app to remember a second init call: any app that has
@@ -115,7 +120,8 @@ class RemoteSchema<T : Any>(
     }
 
     /**
-     * Fetches the repository's copy and adopts it if it differs and is usable.
+     * Fetches the repository's copy and adopts it if it differs, is usable and is not refused for
+     * want of a valid signature.
      *
      * The caller decides when this happens — a toggle the user left on, or a button they pressed.
      * Nothing here decides on its own that the repository knows better.
@@ -163,7 +169,7 @@ class RemoteSchema<T : Any>(
      * Throws away the accepted copy and returns to what shipped in the app.
      *
      * The way back from a repository that served something broken — or that the user simply wants to
-     * stop following. Deliberately not automatic: nothing else deletes this file.
+     * stop following. Nothing else deletes this file.
      */
     fun resetToBundled(): Boolean {
         val deleted = savedFile()?.takeIf { it.exists() }?.delete() ?: false
@@ -173,13 +179,15 @@ class RemoteSchema<T : Any>(
     }
 
     /**
-     * The repository holds these files at its root; a GitHub page URL is rewritten to the raw host
-     * because the page is HTML and would parse as nothing. The timestamp defeats CDN caching, which
-     * otherwise serves the previous schema for as long as it feels like.
+     * The repository holds these files in a folder for each app, under [SchemaRepo.FOLDER]; a
+     * GitHub page URL is rewritten to the raw host because the page is HTML and would parse as
+     * nothing. The timestamp defeats CDN caching, which otherwise serves the previous schema for as
+     * long as it feels like.
      *
-     * A branch may be named with `@`: `https://github.com/you/your-fork@develop`. Without it `main`
-     * is assumed — which silently 404s to the bundled copy for a fork whose default branch is
-     * anything else, and a fork is the whole point of pointing this elsewhere.
+     * A branch on GitHub may be named with `@`: `https://github.com/you/your-fork@develop`. Without
+     * it `main` is assumed — so for a fork that has no `main` the request ends in a 404 and the
+     * copy in force stays, and a fork is the whole point of pointing this elsewhere. For any other
+     * host the part behind the `@` is cut off and not used.
      */
     private fun remoteUrl(baseUrl: String): String {
         // Resolved per call rather than captured at construction: a registry is an object, so it may
@@ -218,12 +226,13 @@ class RemoteSchema<T : Any>(
     }
 
     /**
-     * The bytes of the copy we hold from the repository, or null when we hold none.
+     * The hash of the copy we hold from the repository, or null when we hold none.
      *
      * Deliberately *not* falling back to the bundled copy. The repository is the source of truth
-     * while it is in use, so "have we got this already?" is a question about what was downloaded —
-     * comparing against assets instead meant a first run whose repository happened to match the
-     * build downloaded nothing and went on calling itself bundled, which is a different claim.
+     * while it is in use, so "have we got this already?" is a question about what was downloaded.
+     * Compared against assets, a repository that happens to match the build would count as
+     * unchanged: nothing would be saved, and the schema would go on calling itself bundled, which
+     * is a different claim.
      */
     private fun savedHash(): String? =
         savedFile()?.takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }?.let(::hash)

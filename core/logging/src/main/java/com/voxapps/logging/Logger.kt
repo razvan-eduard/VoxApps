@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 
-/** Legacy 4-state shorthand for [LoggingFlags], kept for callers (Commander) that persist it as a
- *  single string setting. */
+/** Shorthand for [LoggingFlags]: the form in which [Logger.initialize] takes the state to start
+ *  in. */
 enum class LogLevel { NONE, TOAST_ONLY, LOGCAT_ONLY, TOAST_AND_LOGCAT }
 
 data class LoggingFlags(
@@ -36,16 +36,13 @@ data class LoggingFlags(
 
 /**
  * Shared logger for every Vox app: gated logcat/toast output plus an in-memory ring buffer (capped
- * at [MAX_LOG_ENTRIES]) that an in-app viewer can render (`ui/LogViewerCard.kt`,
- * `ui/LogsSettingsTab.kt`). Originally Commander-only — the satellites had a much thinner
- * logcat-only wrapper with no viewer — this module is now that richer version, adopted by all 5
- * apps so logging behaves and looks the same everywhere.
+ * at [MAX_LOG_ENTRIES]) that an in-app viewer can render (`ui/LogViewerCard.kt`, shown by
+ * `:core:design`'s `LogsSettingsTab`), so logging behaves and looks the same everywhere.
  *
- * Toast, logcat, and ring-buffer capture are three independent gates (mirrors Commander's original
- * [LoggingFlags]/verbose-logging split): a call can produce a toast without touching logcat, etc.
- * [setEnabled] is the simple on/off satellites use for their single "debug logging" toggle — it
- * flips logcat and the ring buffer together; Commander instead drives [setLoggingFlags] and
- * [setVerboseLoggingEnabled] independently from its own richer settings tab.
+ * Toast, logcat, and ring-buffer capture are three independent gates: a call can produce a toast
+ * without touching logcat, etc. [setEnabled] is the simple on/off that every app uses for its
+ * "debug logging" toggle — it flips logcat and the ring buffer together; [setToastsEnabled] is the
+ * one for its toasts toggle.
  *
  * Each app calls [initialize] once at startup with its own name. Every logcat line this Logger
  * writes uses that name as the literal Android log tag (the caller-supplied `tag` becomes a
@@ -125,8 +122,8 @@ object Logger {
     fun w(tag: String, message: String, t: Throwable? = null) = emit(Log.WARN, tag, message, t)
     fun e(tag: String, message: String, t: Throwable? = null) = emit(Log.ERROR, tag, message, t)
 
-    /** Back-compat with Commander's original call shape (`Logger.log(message, tag)`, ~630 call
-     *  sites) so migrating it onto this shared module was a one-line-per-file import swap. */
+    /** The same as [d], with the message first and a tag that can be left out — the call shape of
+     *  Commander's code. */
     fun log(message: String, tag: String = DEFAULT_TAG) = emit(Log.DEBUG, tag, message)
 
     private fun emit(priority: Int, tag: String, message: String, t: Throwable? = null) {
@@ -151,7 +148,7 @@ object Logger {
 
     private fun addEntry(tag: String, message: String) {
         // update {} retries on contention — two threads logging at once must not overwrite each
-        // other's entry the way separate read-modify-write on .value did.
+        // other's entry, as a separate read-modify-write on .value would let them.
         _verboseLogs.update { logs ->
             (listOf(LogEntry(message, tag, System.currentTimeMillis())) + logs).take(MAX_LOG_ENTRIES)
         }

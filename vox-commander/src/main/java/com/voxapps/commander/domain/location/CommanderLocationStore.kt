@@ -11,9 +11,8 @@ import com.voxapps.location.VoxLocationStore
 /**
  * Adapts [SettingsRepository] (Home Town / cache TTL / always-use — real user preferences,
  * exported/imported with the rest of Commander's settings) plus a dedicated SharedPreferences
- * file for the cached fix itself (mirrors the pre-unification `LocationHelper`'s own
- * "location_cache" file) — kept out of the DataStore-backed settings snapshot since a GPS fix
- * writes far more often than the user edits actual preferences.
+ * file for the cached fix itself ([PrefsCachedFix]) — kept out of the DataStore-backed settings
+ * snapshot since a GPS fix writes far more often than the user edits actual preferences.
  */
 class CommanderLocationStore(
     private val context: Context,

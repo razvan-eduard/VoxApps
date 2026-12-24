@@ -1,21 +1,9 @@
 package com.voxapps.datahygiene
 
-/**
- * Applies user-taught re-map rules to a record: WHEN the rule's match fields all equal its stored
- * values, THEN its set fields are written. The engine owns only the matching and precedence — which
- * fields exist, how a set-value is parsed, and where rules are stored belong to the app, injected
- * as descriptors the same way [RuleBasedDuplicateChecker] takes its [RuleField]s.
- *
- * Matching is exact over [RemapValueKey.normalize]d values unless a match entry carries a fuzz
- * level, in which case the injected matcher resolves it — the app decides what each level means.
- * A record that doesn't match is simply left alone.
- *
- * Rules never chain: every rule is matched against the record as it arrived, not against another
- * rule's output — chained rewriting would make the outcome depend on evaluation order in ways no
- * rule author can see.
- */
+/** The form an exact match compares. The engine normalizes the record's value and takes the rule's as
+ *  it is stored, so a stored value with a capital or an edge space in it never matches exactly. */
 object RemapValueKey {
-    /** Exact normalized equality — trim and case only, deliberately not fuzzy (see class doc). */
+    /** Exact normalized equality — trim and case only, deliberately not fuzzy (see [RemapEngine]). */
     fun normalize(value: String?): String? = value?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 }
 
@@ -40,16 +28,14 @@ data class RemapSetField<T>(
     val apply: (T, String) -> T?
 )
 
-/** [match]: fieldId → normalized value that must equal the record's. [set]: fieldId → value to
- *  write. [fuzz]: fieldId → fuzziness level for that match entry (absent or 0 = exact; 1..3 =
- *  progressively easier matches, resolved by the engine's injected matcher). [sortOrder] orders
- *  rules the user ranked; [id] is the storage identity. */
 /**
- * One thing a rule tests: a field, the value it must carry, and how exactly.
+ * One thing a rule tests: a field, the value it must carry, and how exactly. Under [RemapOp.EQ] a
+ * [fuzz] of 0 compares exactly, and a level above it is resolved by the matcher injected into the
+ * engine, where there is one. The ordering operators read no [fuzz].
  *
  * A list rather than a map keyed by field, because the same field is asked about more than once in
- * the most ordinary rule there is — "vendor is Lidl OR vendor is Carrefour" is one question about
- * one field with two acceptable answers, and a map can only hold the last of them.
+ * the most ordinary rule there is — "the vendor is A OR the vendor is B" is one question about one
+ * field with two acceptable answers, and a map can only hold the last of them.
  */
 data class RemapCondition(
     val fieldId: String,
@@ -79,9 +65,9 @@ enum class RemapOp(val symbol: String) {
  * A trigger: the alternatives, any one of which fires the rule.
  *
  * Sum of products — OR between groups, AND inside one — which is the shape that expresses what people
- * actually write. "Lidl or Carrefour" is one group per shop; "Lidl in Cluj" is one group of two;
- * "(Lidl and Cluj) or Carrefour" needs both at once, and a single AND/OR switch on the rule cannot
- * say it. The same shape Commander's fast-map rules already use for spoken triggers.
+ * actually write. "Shop A or shop B" is one group per shop; "shop A in town C" is one group of two;
+ * "(shop A and town C) or shop B" needs both at once, and a single AND/OR switch on the rule cannot
+ * say it. The same shape Commander's fast-map rules use for spoken triggers.
  *
  * One group of one condition is the ordinary rule, and reads as one.
  */
@@ -111,10 +97,10 @@ data class RemapTrigger(val groups: List<List<RemapCondition>>) {
 /**
  * A rule: what it recognises, and what follows from that.
  *
- * [set] rewrites the record, [alert] says the person wants to hear about it, and a rule may carry
- * either or both. A rule that only alerts changes nothing at all about the record — it is the
- * standing request to be told, which is a real thing to want and was impossible to say while the
- * only expressible consequence was a rewrite.
+ * [set] (field id → value to write) rewrites the record, [alert] says the person wants to hear about
+ * it, and a rule may carry either or both. A rule that only alerts changes nothing at all about the
+ * record — it is the standing request to be told. [sortOrder] ranks rules of equal demand; [id] is
+ * the storage identity.
  */
 data class RemapRule(
     val id: Long,
@@ -128,6 +114,20 @@ data class RemapRule(
  *  recognised it — the second is how a consequence that is not a field gets acted on. */
 data class RemapOutcome<T>(val record: T, val fired: List<RemapRule>)
 
+/**
+ * Applies user-taught re-map rules to a record: WHEN every condition of one group of the rule's
+ * trigger holds, THEN its set fields are written. The engine owns only the matching and precedence —
+ * which fields exist, how a set-value is parsed, and where rules are stored belong to the app,
+ * injected as descriptors the same way [RuleBasedDuplicateChecker] takes its [RuleField]s.
+ *
+ * Equality is exact over [RemapValueKey.normalize]d values unless a condition carries a fuzz
+ * level, in which case the injected matcher resolves it — the app decides what each level means.
+ * A record that doesn't match is simply left alone.
+ *
+ * Rules never chain: every rule is matched against the record as it arrived, not against another
+ * rule's output — chained rewriting would make the outcome depend on evaluation order in ways no
+ * rule author can see.
+ */
 class RemapEngine<T>(
     private val matchFields: List<RemapMatchField<T>>,
     private val setFields: List<RemapSetField<T>>,
@@ -141,13 +141,13 @@ class RemapEngine<T>(
      * [record] with every winning rule's set fields applied.
      *
      * The precedence total order, enforced here and nowhere else:
-     *  1. more match fields before fewer — the more specific condition wins;
+     *  1. the larger [RemapTrigger.demand] first — the more specific trigger wins;
      *  2. [RemapRule.sortOrder] ascending — the order the user ranked the rules;
      *  3. [RemapRule.id] ascending as the final deterministic tiebreak.
      *
      * Winning is per set-field: the first matching rule in that order to set a field owns it, and
      * later matching rules may still fill set-fields nobody has claimed. All matching runs against
-     * the pre-remap [record] snapshot (no chaining, see file doc).
+     * the pre-remap [record] snapshot (no chaining, see class doc).
      */
     fun apply(record: T, rules: List<RemapRule>): T = evaluate(record, rules).record
 

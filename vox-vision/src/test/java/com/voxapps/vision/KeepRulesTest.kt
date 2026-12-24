@@ -5,10 +5,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The OCR bridge classes are reached from native code and reflection, so R8 sees no Kotlin caller
- * and would strip them — and the failure that produces is an UnsatisfiedLinkError at first OCR,
- * not a build error. proguard-rules.pro is this module's only defence; this pins the packages it
- * must keep.
+ * Native code finds classes and members of OpenCV and ONNX Runtime by name, which R8 does not see: it
+ * would strip or rename what no Kotlin caller uses — and that fails at first OCR, with an
+ * UnsatisfiedLinkError for one, not in the build. proguard-rules.pro is this module's own defence, and
+ * for org.opencv the only one: the consumer rules of :vendor:ppocr-sdk and :vendor:docquad-sdk keep
+ * the other two as well. This pins the packages it must keep.
  */
 class KeepRulesTest {
 

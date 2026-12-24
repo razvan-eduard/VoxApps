@@ -6,33 +6,33 @@ import com.voxapps.commander.domain.intent.interpreter.AssistantEngine
 import com.voxapps.commander.domain.intent.interpreter.OpenAiInterpreter
 import com.voxapps.commander.utils.Strings
 
+sealed class RawPromptOutcome {
+    data class Success(val rawText: String) : RawPromptOutcome()
+    data class Error(val reason: String) : RawPromptOutcome()
+}
+
 /**
  * Routes a satellite's generic LLM-hook raw prompt to whichever engine is currently configured as
  * the user's primary AI processor (`aiProcessor` setting) — the same selection [IntentDecisionMap]
  * uses for its L2 step, but calling [AssistantEngine.rawPrompt] instead of `processCommand`, with no
  * L1/L3 fallback cascade (this hook always targets a single, currently-selected engine).
  */
-sealed class RawPromptOutcome {
-    data class Success(val rawText: String) : RawPromptOutcome()
-    data class Error(val reason: String) : RawPromptOutcome()
-}
-
 class LlmHookEngineSelector(
     private val openAiEngine: AssistantEngine,
     private val localLlmEngines: List<com.voxapps.commander.domain.intent.interpreter.LocalLlmEngine>,
     private val settingsRepo: SettingsRepository
 ) {
+    private val resolver = AiEngineResolver(
+        openAiEngine = openAiEngine,
+        localLlmEngines = localLlmEngines
+    )
+
     /**
      * [imageUri] is forwarded as-is to whichever engine is selected — only engines that report
      * multimodal support (see [RemoteModelRegistry.isMultimodal]) do anything with it; the caller is
      * expected to have already checked capability before setting this (e.g. via the
      * [com.voxapps.ipc.VoxCapabilityClient] query), not rely on this call to gate it.
      */
-    private val resolver = AiEngineResolver(
-        openAiEngine = openAiEngine,
-        localLlmEngines = localLlmEngines
-    )
-
     suspend fun run(promptText: String, imageUri: String? = null): RawPromptOutcome {
         val snapshot = settingsRepo.getSettingsSnapshot()
         val processor = snapshot.aiProcessor

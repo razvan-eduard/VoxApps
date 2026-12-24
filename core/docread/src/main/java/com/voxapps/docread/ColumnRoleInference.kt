@@ -18,8 +18,8 @@ import kotlin.math.abs
  *  - **A constant ratio.** Where one column divided by another is the same figure on every row, the
  *    divisor is a value and the dividend is the tax charged on it, that figure being the rate. This
  *    is the only thing that reliably separates the two, and without it a tax column is a value column
- *    that happens to be smaller — a real invoice's tax column sums to its own printed tax total, so
- *    it proves itself just as convincingly as the wrong answer.
+ *    that happens to be smaller — it sums to the printed tax total, so it proves itself just as
+ *    convincingly as the wrong answer.
  *  - **A printed sum.** Where a column adds up to a figure the document prints, it is a column the
  *    document itself totalled, which is what a value column is.
  *
@@ -33,7 +33,7 @@ object ColumnRoleInference {
         val unitPrice: Int? = null,
         val value: Int? = null,
         val vat: Int? = null,
-        /** The tax rate the ratio revealed, where one was found — 0.21 for a fifth, and so on. */
+        /** The tax rate the ratio revealed, where one was found — 0.2 for a fifth, and so on. */
         val taxRate: Double? = null
     ) {
         fun isEmpty() = quantity == null && unitPrice == null && value == null && vat == null

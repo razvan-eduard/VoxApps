@@ -25,12 +25,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * The satellite's entry point for Commander's command bus — NO NLU here either, just a `when(op)`
- * (mirrors vox-expenses' VoxCommandReceiver). `export`/`import` land in Phase 6; PING, READ, and CREATE
- * are wired up. `create` never inserts synchronously: a raw utterance needs real structured extraction
- * (date/time/type), so it only fires the generic-LLM-hook parse request (see
- * [CalendarEventParseRequestSender]) — the actual insert happens later in [LlmResultReceiver] once the
- * async reply arrives.
+ * The satellite's entry point for the Vox command bus, Commander's and Hub's — NO NLU here either,
+ * just a `when(op)` (mirrors vox-expenses' VoxCommandReceiver). `create` never inserts an entry
+ * itself: a raw utterance needs real structured extraction (date/time/type), so [CalendarVoiceFlow]
+ * takes the words. Where the voice level asks a model, it only fires the generic-LLM-hook parse
+ * request (see [CalendarEventParseRequestSender]) — the actual insert happens later in
+ * [LlmResultReceiver] once the async reply arrives. At the offline level it files the words as a
+ * to-do for review.
  *
  * Guarded by the shared `com.voxapps.vox.permission.COMMAND` custom permission (declared once in
  * `:core:ipc`'s manifest).

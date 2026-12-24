@@ -32,16 +32,17 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Vox Hub's export/import for this app, extracted from the BroadcastReceiver so it's unit-testable
- * without Android (mirrors vox-expenses' `ExpensesExportImportHandler`). Respects the same
- * biometric-lock gate as reads — an export/import request while the app is locked never touches the
- * DB. Fully independent of the ICS import/export screen (Phase 5) — different format, different path.
+ * Backup export/import for this app, asked for by Vox Hub and by the app's own backup settings, kept
+ * out of the BroadcastReceiver so it's unit-testable without Android (mirrors vox-expenses'
+ * `ExpensesExportImportHandler`). Respects the same biometric-lock gate as reads — an export/import
+ * request while the app is locked never touches the DB. Fully independent of the ICS import/export
+ * — different format, different path.
  *
  * [toDoListDao] is injected directly (same convention as [attachmentDao]) rather than routed through
  * [com.voxapps.calendarapp.data.ToDoRepository] — this handler already calls [calendarRepo]'s
- * low-level methods directly rather than any UI-facing wrapper, and a to-do item is restored through
- * [CalendarRepository.addEntry] (the single write point for entries/tags/reminders) exactly like a
- * plain event, just with its to-do fields populated.
+ * low-level methods directly rather than any UI-facing wrapper, and a to-do item is restored exactly
+ * like a plain event, through [CalendarRepository.addEntry] or, when its uid is already here,
+ * [CalendarRepository.updateSyncedEntry], just with its to-do fields populated.
  */
 class CalendarExportImportHandler(
     context: Context,
@@ -70,9 +71,8 @@ class CalendarExportImportHandler(
             val toDoLists = toDoListDao.getAll()
             val allEntries = calendarRepo.entriesSnapshot()
             // A to-do checklist item (CalendarEntry.listId != null) is exported separately as
-            // "todoItems" rather than folded into "events" — its listId needs its own id-remapping
-            // pass against "todoLists" on import (see import()'s doc comment), same reasoning
-            // "events" already remaps layerId against "layers".
+            // "todoItems" rather than folded into "events" — on import its listId is remapped against
+            // "todoLists" (see importData()), the way layerId is remapped against "layers".
             val events = allEntries.filter { it.entry.listId == null }
             val todoItems = allEntries.filter { it.entry.listId != null }
             json.put("layers", JSONArray(layers.map { it.toJson() }))
@@ -192,8 +192,8 @@ class CalendarExportImportHandler(
                 position = e.optInt("position", 0),
                 colorArgb = if (e.has("colorArgb") && !e.isNull("colorArgb")) e.optLong("colorArgb") else null,
                 comments = e.optStringOrNull("comments"),
-                // Identity and provenance survive the round trip — a backup from before they
-                // existed reads as edited when it was created, which is the truest value it has.
+                // Identity and provenance survive the round trip. A backup that holds no updatedAt
+                // reads as edited when it was created, which is the truest value it has.
                 updatedAtOverride = e.optLong("updatedAt").takeIf { e.has("updatedAt") },
                 originDeviceId = e.optStringOrNull("originDeviceId"),
                 originDeviceName = e.optStringOrNull("originDeviceName")
@@ -257,8 +257,8 @@ class CalendarExportImportHandler(
         // snapshot pre-existing entries, insert every imported one, then reconcile pre-existing rows.
         var entriesCreated = 0
         if (root.has("events")) {
-            // Same to-do exclusion as export — a to-do-flavored entry was never part of this backup,
-            // so it must never be wiped by this import's reconciliation pass either.
+            // Same to-do exclusion as export — a to-do-flavored entry is never in "events", so it must
+            // never be wiped by this reconciliation pass either.
             val preExistingEvents = calendarRepo.entriesSnapshot().filter { it.entry.listId == null }
             val preExistingByUid = preExistingEvents.associateBy { it.entry.uid }
             val importedEntries = root.optJSONArray("events") ?: JSONArray()
@@ -332,20 +332,19 @@ class CalendarExportImportHandler(
 }
 
 // Gson reflection over the whole data class, not a hand-maintained field list — a manual allowlist
-// silently falls behind every time a new setting is added (this one was 8 of 25 fields before this
-// fix). onboardingCompleted is the one deliberate exclusion (device-local UI state, not portable
-// user data — see its own doc comment); reset to false on export rather than omitted from the JSON
-// so import's Gson.fromJson always has every field present. Mirrors vox-commander's
-// CommanderExportHandler, the only handler in this codebase that didn't suffer this drift.
+// silently falls behind every time a new setting is added. onboardingCompleted is the one deliberate
+// exclusion (device-local UI state, not portable user data — see its own doc comment): the export
+// always says false, and restoreSettings does not write it. Mirrors vox-commander's
+// CommanderExportHandler.
 private fun CalendarSettings.toJson(): JSONObject =
     JSONObject(VoxSettingsRoundTrip.toJson(copy(onboardingCompleted = false)))
 
-/** Returns Room/DataStore defaults for [CalendarSettings] if [this] isn't valid JSON for it (e.g. a
- *  corrupt/foreign import file) — Gson's reflection deserializer can't throw its way past a
- *  structurally-valid-but-wrong-shape JSON object, so this fails safe to the all-defaults instance
- *  rather than a partially-null one. [scanLlmLevel]/[voiceLlmLevel] get an extra null-coalesce —
- *  Gson leaves them genuinely null when an older payload is missing the key entirely (see
- *  [VoxSettingsRoundTrip]'s doc), and restore writes them into DataStore non-null. */
+/** Returns the defaults of [CalendarSettings] where [this] doesn't parse as one: a value that Gson
+ *  can't read into its field throws there, and [VoxSettingsRoundTrip] catches it. A missing key
+ *  keeps its default and an unknown one is skipped, so a foreign object gives the defaults as well.
+ *  A null under the key of a non-null String setting arrives as null, past Kotlin's types (see
+ *  [VoxSettingsRoundTrip]'s doc): [scanLlmLevel]/[voiceLlmLevel] alone are coalesced back to their
+ *  default, and for any other one copy() throws. */
 private fun JSONObject.toCalendarSettings(): CalendarSettings =
     VoxSettingsRoundTrip.parseOrDefault(toString(), CalendarSettings::class.java, CalendarSettings()) { parsed ->
         parsed.copy(

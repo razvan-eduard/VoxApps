@@ -3,6 +3,8 @@
 
     ./scripts/vox check pairing <apk> [<apk> ...]
 
+A folder can stand in the place of an APK, for the libraries in it.
+
 Every shared library records the libraries it needs (DT_NEEDED) and, for each, the symbol *versions*
 it was compiled against (.gnu.version_r). The library on the other side records the versions it
 exports (.gnu.version_d). An APK is only coherent if, for each needed library that the APK itself
@@ -25,15 +27,19 @@ import sys
 import zipfile
 from collections import defaultdict
 
-# Needed libraries the platform provides. Absent from the APK by design, not a finding.
+# Needed libraries the platform provides. Absent from the APK by design, not a finding. Of the NDK's
+# libraries these are the ones its sysroot has at API 29, the apps' minSdk: one that a later level
+# adds, such as libicu.so, is absent from a device the apps support.
 PLATFORM = {
     "libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libz.so",
     "libGLESv2.so", "libGLESv3.so", "libEGL.so", "libOpenSLES.so", "libvulkan.so",
-    # The vendor OpenCL driver: the GPU backends link it, the manifest declares it
-    # (uses-native-library, optional), and the device provides it or the engine stays on CPU.
+    # The vendor OpenCL driver: the engines open it at runtime, through the static shim linked into
+    # each (vox-commander/src/main/cpp/opencl-shim), the manifest declares it (uses-native-library,
+    # optional), and the device provides it or the engine stays on CPU.
     "libOpenCL.so",
     "libnativewindow.so", "libjnigraphics.so", "libmediandk.so", "libcamera2ndk.so",
     "libaaudio.so", "libneuralnetworks.so", "ld-android.so", "libstdc++.so",
+    "libGLESv1_CM.so", "libOpenMAXAL.so", "libamidi.so", "libbinder_ndk.so", "libsync.so",
 }
 
 SHT_GNU_VERDEF, SHT_GNU_VERNEED = 0x6FFFFFFD, 0x6FFFFFFE
@@ -180,31 +186,39 @@ def platform_symbols(min_api=29):
     return set()
 
 
+def _libraries_under(folder):
+    """The path of every library in the folder, at any depth."""
+    return sorted(glob.glob(os.path.join(folder, "**", "*.so"), recursive=True))
+
+
 def check(apk_path, platform=None, extra_dirs=()):
     """extra_dirs holds libraries that are not in the APK but will be present at run time.
 
     A `full`-mode build excludes its DLC libraries and downloads them at first launch, so the APK on
-    its own shows a bridge with no provider. Checking it that way would be weaker than checking a
-    `minimal` build, which is backwards: `full` is the mode where the runtime arrives separately and
-    can be stale against an APK built later.
+    its own shows a bridge with no provider, and the check fails on it though a device will have the
+    library. With the folder given, what arrives separately is checked against the APK as well.
     """
     blobs = {}
-    with zipfile.ZipFile(apk_path) as apk:
-        entries = [n for n in apk.namelist() if n.startswith("lib/") and n.endswith(".so")]
+    if os.path.isdir(apk_path):
+        entries = _libraries_under(apk_path)
         for name in entries:
-            blobs[name] = apk.read(name)
+            blobs[name] = open(name, "rb").read()
+    else:
+        with zipfile.ZipFile(apk_path) as apk:
+            entries = [n for n in apk.namelist() if n.startswith("lib/") and n.endswith(".so")]
+            for name in entries:
+                blobs[name] = apk.read(name)
     for d in extra_dirs:
-        for name in sorted(glob.glob(os.path.join(d, "**", "*.so"), recursive=True)):
+        for name in _libraries_under(d):
             blobs.setdefault(name, open(name, "rb").read())
 
-    if True:
-        packaged, symbols = {}, {}
-        for name, data in blobs.items():
-            soname, needs, exports = read_elf(data)
-            short = name.rsplit("/", 1)[-1]
-            key = soname or short
-            packaged[key] = (short, needs, exports)
-            symbols[key] = read_symbols(data)
+    packaged, symbols = {}, {}
+    for name, data in blobs.items():
+        soname, needs, exports = read_elf(data)
+        short = name.rsplit("/", 1)[-1]
+        key = soname or short
+        packaged[key] = (short, needs, exports)
+        symbols[key] = read_symbols(data)
 
     problems, unresolved = [], []
     for _, (short, needs, _) in sorted(packaged.items()):
@@ -237,7 +251,7 @@ def check(apk_path, platform=None, extra_dirs=()):
     extra = f" (+{len(blobs) - len(entries)} staged)" if len(blobs) > len(entries) else ""
     print(f"  {name}: {len(entries)} native libraries{extra} — {mode}")
     for consumer, lib in unresolved:
-        print(f"    ? {consumer} needs {lib}, which is neither packaged nor a platform library")
+        print(f"    ✗ {consumer} needs {lib}, which is neither packaged nor a platform library")
     for consumer, lib, wanted, provided, missing in problems:
         print(f"    ✗ {consumer} requires {', '.join(missing)} from {lib}")
         print(f"        it asks for : {', '.join(wanted) or '(unversioned)'}")
@@ -246,9 +260,10 @@ def check(apk_path, platform=None, extra_dirs=()):
         shown = ", ".join(missing[:4]) + (f" (+{len(missing) - 4} more)" if len(missing) > 4 else "")
         print(f"    ✗ {consumer}: {len(missing)} symbol(s) nothing in the APK or the platform defines")
         print(f"        {shown}")
-    if not problems and not unsatisfied:
+    failures = len(unresolved) + len(problems) + len(unsatisfied)
+    if not failures:
         print("    ✓ every packaged library satisfies what its dependants were built against")
-    return len(problems) + len(unsatisfied)
+    return failures
 
 
 if __name__ == "__main__":
@@ -258,9 +273,12 @@ if __name__ == "__main__":
         i = args.index("--with-libs")
         extra_dirs.append(args[i + 1])
         del args[i:i + 2]
-    apks = [a for a in args if os.path.isfile(a)]
-    if not apks:
-        print("usage: check_native_pairing.py <apk> [<apk> ...] [--with-libs <dir>]", file=sys.stderr)
+    apks = [a for a in args if os.path.exists(a)]
+    empty = [a for a in apks if os.path.isdir(a) and not _libraries_under(a)]
+    if empty:
+        print(f"no library in {', '.join(empty)}", file=sys.stderr)
+    if empty or not apks:
+        print("usage: check_native_pairing.py <apk or folder> [...] [--with-libs <dir>]", file=sys.stderr)
         sys.exit(2)
     plat = platform_symbols()
     sys.exit(1 if sum(check(a, plat, extra_dirs) for a in apks) else 0)

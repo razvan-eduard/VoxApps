@@ -46,11 +46,9 @@ class LlmResultReceiver : BroadcastReceiver() {
 
         when {
             task.startsWith("${LlmTasks.TODO_SCAN_CLEANUP}:") -> {
-                // The target list is already known (baked into the task string by the scan button in
-                // ToDoListCard.kt), so this bypasses CalendarEventParseResultParser.Parsed.listName
-                // fuzzy-matching entirely and calls ToDoRepository's primitives directly — same
-                // precedent LlmTasks.CALENDAR_ATTACHMENT_CAPTURE already sets for direct-primitive
-                // handling in this receiver rather than always going through a "parsed" wrapper.
+                // The target list is already known (its id is baked into the task string), so this
+                // bypasses CalendarEventParseResultParser.Parsed.listName fuzzy-matching entirely and
+                // calls ToDoRepository's primitives directly rather than going through routeParsed().
                 val listId = task.substringAfter(":").toLongOrNull()
                 val rawJson = result.rawJson
                 val parsed = if (listId != null && result.status == VoxLlmResult.STATUS_SUCCESS && rawJson != null) {
@@ -84,10 +82,11 @@ class LlmResultReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        // The utterance this reply is about, from whichever side still has it: the
-                        // reply itself when Commander composed the request from a cached template,
-                        // and this app's own queue when it composed the request. Read before
-                        // markFulfilled, which deletes the row that holds it.
+                        // The text that the model was asked about, from whichever side still has it:
+                        // the reply itself when Commander filled a cached template with its
+                        // decomposition of the sentence, and this app's own queue when it composed
+                        // the request from the text of the command. Read before markFulfilled, which
+                        // deletes the row that holds it.
                         val spokenInput = result.input?.takeIf { it.isNotBlank() }
                             ?: container.pendingLlmRequestQueue.originalInput(requestId)
                         if (requestId != null) container.pendingLlmRequestQueue.markFulfilled(requestId)
@@ -108,8 +107,9 @@ class LlmResultReceiver : BroadcastReceiver() {
                                 reply = rawJson!!
                             )
                         } else {
-                            // The reply could not be used; what was spoken still lands where a
-                            // person decides — a dateless to-do in the review list.
+                            // The reply could not be used; the text that the model was asked about
+                            // still lands where a person decides — a dateless to-do in the review
+                            // list.
                             spec.queueForReview(spokenInput?.let { spec.read(it) }, null)
                         }
                     } finally {
@@ -152,7 +152,7 @@ class LlmResultReceiver : BroadcastReceiver() {
             else -> {
                 Logger.d(TAG, "Ignoring unknown LLM task: ${result.task}")
                 // Still a definitive reply even though this task type isn't recognized — clear its
-                // queue row so it isn't retried forever for no reason.
+                // queue row so it isn't retried for no reason.
                 if (requestId != null) {
                     val pending = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {
@@ -168,11 +168,11 @@ class LlmResultReceiver : BroadcastReceiver() {
     }
 
     /** Dispatches on [CalendarEventParseResultParser.Parsed.kind]: EVENT/TASK go to the plain
-     *  calendar-entry path (unchanged); TODO goes to the to-do item path instead — see
-     *  [ParsedKind]'s doc comment for why this is a routing decision, not a stored field value. */
-    /** Also the write point for [com.voxapps.calendarapp.domain.llm.CalendarScanFlow], so a scanned
-     *  entry is created the one way whether or not a model answered — same arrangement expenses uses
-     *  for its own createExpenseFromParsed. */
+     *  calendar-entry path; TODO goes to the to-do item path instead — see [ParsedKind]'s doc
+     *  comment for why this is a routing decision, not a stored field value. The write point for a
+     *  model's answer in both [com.voxapps.calendarapp.domain.llm.CalendarVoiceFlow] and
+     *  [com.voxapps.calendarapp.domain.llm.CalendarScanFlow] — same arrangement expenses uses for its
+     *  own createExpenseFromParsed. */
     internal suspend fun routeParsed(
         container: CalendarContainer,
         parsed: CalendarEventParseResultParser.Parsed,

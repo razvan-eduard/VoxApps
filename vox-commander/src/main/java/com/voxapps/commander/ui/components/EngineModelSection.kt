@@ -25,7 +25,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Universal component for managing ANY engine model (Whisper, Vosk, NLU).
- * Handles: Dropdown selection, IMMEDIATE Download (No Popups), Delete confirmation, and Categorized Fallback.
+ * Handles: Dropdown selection and Categorized Fallback. A download or delete request goes to the
+ * caller at once, with no popup here: a metered-network check or a confirmation is the caller's.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,8 +37,7 @@ fun <T> EngineModelSection(
     showHeaderTitle: Boolean = true,
     settingsRepo: SettingsRepository,
     appStateManager: AppStateManager,
-    /** The caption above the rows, and the rows. There was a list of sections here and every caller
-     *  passed exactly one, so the grouping was a shape nothing used. */
+    /** The caption above the rows of the selection sheet; null draws none. */
     header: String?,
     items: List<T>,
     selectedItem: T?,
@@ -65,8 +65,9 @@ fun <T> EngineModelSection(
     // Preselection priority: stored id -> first on-device model -> first item.
     val allItems = items
     // An import is on the device by definition — it was copied there. It is in no downloaded-ids
-    // set, so asking that alone offered a download arrow for a file already on disk and no way to
-    // delete it.
+    // set, so asking that alone would pass it over as the first on-device model. The two pickers
+    // below test for an import as well: without that they would offer a download arrow for a file
+    // already on disk and no way to delete it.
     val isOnDevice: (T) -> Boolean = {
         it is ImportedModel || (it as? AppModel)?.isBuiltIn == true || uiState.isModelDownloaded(modelIdProvider(it))
     }
@@ -192,11 +193,11 @@ fun <T> EngineModelSection(
     //
     // A fallback is what answers when the primary could not, and the commonest reason it could not
     // is that the network was the problem — so an engine that needs the network is not offered as
-    // one. Only a *declared* cloud runtime is excluded: an engine the schema does not describe is
-    // left exactly as it is rather than quietly losing its checkbox. The enablement below is
-    // `isBuiltIn || isModelDownloaded`, and a virtual model is built-in by definition, so without
-    // this every cloud service would offer itself as the offline fallback the moment virtual
-    // engines join the registry.
+    // one. Only a runtime known to be cloud is excluded: an engine whose runtime is unknown is left
+    // exactly as it is rather than quietly losing its checkbox. The enablement below is
+    // `isBuiltIn || isModelDownloaded`, and a declared model counts as built-in unless it says
+    // `is_remote`, so with showFallback at its default a cloud engine that lists a model would
+    // offer itself as the offline fallback without this.
     val servesWithoutNetwork =
         RemoteModelRegistry.runtimeOf(currentProcessor) != EngineRuntime.CLOUD
 

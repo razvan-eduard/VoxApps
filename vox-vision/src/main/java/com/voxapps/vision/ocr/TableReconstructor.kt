@@ -6,10 +6,10 @@ import kotlin.math.abs
  * Table-aware reassembly for [com.voxapps.ipc.VoxOcrRequest.tableMode] documents (invoices, tariff
  * sheets — anything whose payload is rows x columns of numbers).
  *
- * [RowClusterer] alone loses tables two ways, both observed on real invoices: a dense block of
- * short rows chain-merges (each added cell grows the row's span, which then swallows the next
- * row — five items emitted as one line, column-major), and a wrapped description cell lands as its
- * own printed row between two data rows, tearing the item apart from its numbers.
+ * [RowClusterer] alone can lose a table two ways: a dense block of short rows chain-merges (each
+ * added cell grows the row's span, which then swallows the next row — several items emitted as one
+ * line, column-major), and a wrapped description cell lands as its own printed row between two data
+ * rows, tearing the item apart from its numbers.
  *
  * This reconstruction is geometry-first and self-distrusting:
  *  1. Printed rows form around NON-expanding anchors (a row's reference y never moves), so dense
@@ -17,13 +17,13 @@ import kotlin.math.abs
  *  2. Money-shaped cells cluster into vertical COLUMN BANDS by x-center; only bands with three or
  *     more members count — real columns repeat, stray numbers don't.
  *  3. Printed rows holding numbers in two or more distinct bands are DATA rows (one logical item
- *     each); number-free printed rows inside the table's span are wrapped descriptions and attach
- *     to the nearest data row.
+ *     each); every other printed row inside the table's span counts as a wrapped description and
+ *     attaches to the nearest data row.
  *  4. Each logical row is emitted as `description | col | col | ...` (bands left to right, `-` for
  *     an empty cell); everything above and below the table passes through in reading order.
  *
  * Anything short of a confident table — under two qualifying bands, under two data rows — returns
- * null and the caller falls back to [RowClusterer]'s plain reading order.
+ * null, and the caller ships the plain reading-order text alone.
  */
 object TableReconstructor {
 
@@ -33,14 +33,13 @@ object TableReconstructor {
     /**
      * The three regions of a reconstructed document, named in the output.
      *
-     * The split itself is not new — rows above the first data row and below the last one have always
-     * been separated from the table body — but it was thrown away at emission, leaving a consumer to
-     * re-derive from text what geometry already knew. A supplier address printed above a table and a
-     * product line inside one are indistinguishable once flattened, which is exactly the confusion
-     * that put "Bucuresti" in an item list.
+     * Geometry separates the rows above the first data row and below the last one from the table
+     * body. Without the names, a consumer would have to re-derive from text what geometry already
+     * knows: an address printed above a table and a product line inside one are indistinguishable
+     * once flattened.
      *
-     * Mirrored literally by consumers rather than shared through a module, the same convention as
-     * [OcrEngine.TABLE_SECTION_MARKER] and the stitch seam. Markers can appear more than once in a
+     * :core:docread's ReceiptSections, which splits the text at these markers, holds its own literal
+     * copy of them, so a change here has to reach that copy too. Markers can appear more than once in a
      * single text: a stitched capture recognises each shot separately and concatenates the results,
      * so a reader must handle repeats rather than cutting at the first one.
      */

@@ -13,12 +13,12 @@ import com.voxapps.ipc.VoxLlmRequest
 import java.io.File
 
 /** WorkManager `Data` (used for [androidx.work.WorkRequest.Builder.setInputData]) has a hard,
- *  non-configurable 10 KB serialized-size cap — a multi-photo scan's combined OCR text can exceed that
- *  on its own well before the rest of the [VoxLlmRequest] JSON is even counted. [Data.Builder.build]
- *  throws when it's over, uncaught here, which used to crash this receiver (and the whole process)
- *  outright the moment a request's prompt text got large enough. The payload is staged to a small
- *  cache file instead, with only its path (always tiny) going through `Data` — see
- *  [LlmHookWorker.doWork], which reads and deletes it. */
+ *  non-configurable serialized-size cap (`Data.MAX_DATA_BYTES`) — a multi-photo scan's combined
+ *  OCR text can exceed that on its own well before the rest of the [VoxLlmRequest] JSON is even
+ *  counted. [Data.Builder.build] throws when it's over, uncaught here, which would crash this
+ *  receiver (and the whole process) outright. So the payload is staged to a cache file, with only
+ *  its path (always tiny) going through `Data` — see [LlmHookWorker.doWork], which reads and
+ *  deletes it. */
 internal const val EXTRA_LLM_PAYLOAD_FILE = "llm_payload_file"
 
 /**
@@ -26,10 +26,11 @@ internal const val EXTRA_LLM_PAYLOAD_FILE = "llm_payload_file"
  * signature-level `com.voxapps.vox.permission.LLM_PROCESS` permission, declared once in `:core:ipc`'s
  * manifest) can broadcast
  * [VoxIpc.ACTION_LLM_PROCESS] with a [VoxLlmRequest] JSON in [VoxIpc.EXTRA_LLM_PAYLOAD] and get a
- * [com.voxapps.ipc.VoxLlmResult] back later via [VoxIpc.ACTION_LLM_RESULT]. Only fast parse/validate
- * work happens here — the actual LLM call (which can take seconds) is delegated to a one-time
- * [LlmHookWorker] WorkManager job so this receiver never risks an ANR. Uses an expedited
- * WorkRequest to signal high priority to OEM background managers (like Honor's "HN_USER_EXPERIENCE").
+ * [com.voxapps.ipc.VoxLlmResult] back later via [VoxIpc.ACTION_LLM_RESULT]. Only fast work happens
+ * here, parsing the request and staging it to a file — the actual LLM call (which can take seconds)
+ * is delegated to a one-time [LlmHookWorker] WorkManager job so this receiver never risks an ANR.
+ * Uses an expedited WorkRequest to signal high priority to OEM background managers (like Honor's
+ * "HN_USER_EXPERIENCE").
  */
 class LlmHookReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -39,8 +40,9 @@ class LlmHookReceiver : BroadcastReceiver() {
 
         Logger.log("LLM hook request from ${request.sourcePackage} [${request.task}]", "LlmHookReceiver")
 
-        // Use a unique work name based on the task payload (which includes unique image names for scans)
-        // to allow parallel execution of multiple scan requests without them being merged or dropped.
+        // Only a tag, based on the task payload (which includes unique image names for scans). Each
+        // request is enqueued below as work of its own, so parallel scan requests are not merged or
+        // dropped, whatever the tag says.
         val workName = "LLM_WORK_${request.task.hashCode()}"
 
         // See EXTRA_LLM_PAYLOAD_FILE's doc comment — the actual payload never goes through Data.

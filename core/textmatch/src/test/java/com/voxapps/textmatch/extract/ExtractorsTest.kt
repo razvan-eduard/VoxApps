@@ -102,9 +102,9 @@ class LabelledAmountExtractorTest {
 
     @Test
     fun `prose between a label and its value is not a value cell`() {
-        // The exact shape a real scan produced: OCR interleaved legal boilerplate between the
-        // label and its figure, and the statute number in it ("Legii 225/2016") was harvested as
-        // the amount — outscoring the genuine total. A look-ahead line must be a bare figure.
+        // OCR can interleave legal boilerplate between a label and its figure, and a statute number
+        // in it can outscore the genuine total. A look-ahead line must be a bare figure, a
+        // currency marker aside.
         val text = """
             Total Factura
             intarziere. Serviciul poate fi suspendat. Conform Legii 225/2016,
@@ -195,9 +195,10 @@ class VocabularyClassifierTest {
 
     /**
      * Recognition runs a stray figure into the one beside it, and a rule that reads a space as a
-     * thousands separator is then free to begin part way through a number: "7295 170.91" offers
-     * "688 170.91" as a reading. That is a figure the page never printed, and on a scanned invoice it
-     * then competes to be somebody's total. Every reading must begin where a number begins.
+     * thousands separator is then free to begin part way through a number: the last three digits of
+     * the first figure open a thousands run with the second. That is a figure the page never
+     * printed, and on a scanned invoice it then competes to be somebody's total. Every reading must
+     * begin where a number begins.
      */
     @Test
     fun `no amount is read from part way through a number`() {

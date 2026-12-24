@@ -19,11 +19,11 @@ private const val ANNOTATION_QUALIFIED_NAME = "com.voxapps.schema.VoxExtractionS
 
 /**
  * Generates a structural field schema (names, types, nullability — recursing into nested data
- * classes and `List<T>` item types) from any class annotated `@VoxExtractionSchema`. See the
- * annotation's own doc comment and the collapsed voice-command plan's section 4 for why: the
- * annotated class (e.g. `ExpenseParseResultParser.Parsed`) is already the ground truth for what
- * fields a satellite's extraction parser expects, so the schema should be generated from it rather
- * than hand-typed prose that can silently drift out of sync.
+ * classes and `List<T>` item types) from any class annotated `@VoxExtractionSchema`. Where that class
+ * is what a satellite's extraction parser returns (e.g. `ExpenseParseResultParser.Parsed`), it is the
+ * ground truth for the fields that the parser expects, so the schema is generated from it rather than
+ * hand-typed, which could silently drift out of sync. See the annotation's own doc comment for what
+ * reads it.
  */
 class VoxSchemaProcessor(
     private val codeGenerator: CodeGenerator,
@@ -99,7 +99,7 @@ class VoxSchemaProcessor(
             if (qualified.isNotEmpty() && visited.add(qualified)) {
                 describeProperties(decl, visited)
             } else {
-                "[]" // already visited on this path — avoid infinite recursion on self-referential shapes
+                "[]" // already described in this schema — avoid infinite recursion on self-referential shapes
             }
         }
 
@@ -110,9 +110,10 @@ class VoxSchemaProcessor(
         }
     }
 
-    /** If [type] is (or is a `List` of) a user-defined data class, returns that class declaration —
-     *  used to recurse into e.g. `items: List<ParsedItem>` without needing a separate annotation on
-     *  `ParsedItem`. Returns null for stdlib/primitive types. */
+    /** If [type] is (or is a `List` of) a plain class outside the `kotlin.` and `java.` packages,
+     *  returns that class declaration — used to recurse into e.g. `items: List<ParsedItem>` without
+     *  needing a separate annotation on `ParsedItem`. It need not be marked `data`. Returns null for
+     *  stdlib/primitive types, and for an enum, an interface or an object. */
     private fun resolveNestedDataClass(type: KSType): KSClassDeclaration? {
         val decl = type.declaration as? KSClassDeclaration ?: return null
         val qualified = decl.qualifiedName?.asString().orEmpty()

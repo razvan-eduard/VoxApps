@@ -80,8 +80,9 @@ private data class ImportPreview(
     val summaries: Map<String, Map<String, Int>>,
     /** Apps that were selected when this archive was written but contributed nothing to it — read
      *  back from the document's `missing_apps`. Surfaced before the import runs so a partial backup
-     *  isn't silently restored as if it were complete. Empty for a complete archive, and for any
-     *  archive written before the field existed. */
+     *  isn't silently restored as if it were complete. Empty for any archive without the key, which
+     *  does not prove it complete: an export from this screen does not name an app that answered the
+     *  ping and then failed (see finalizeExport). */
     val missingApps: List<String> = emptyList()
 )
 
@@ -119,8 +120,9 @@ fun HubScreen(
     var exportStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var exportOk by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
 
-    // Populated when an export attempt finds apps that never responded even to a ping — offers to
-    // flash just those (not the whole selection) rather than blanket-prompting every time.
+    // Populated when an export attempt finds apps that did not answer the ping, and again with those
+    // whose export still fails after a flash — offers to flash just those (not the whole selection)
+    // rather than blanket-prompting every time.
     var showFlashRetryDialog by remember { mutableStateOf(false) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingUnreachable by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -134,15 +136,17 @@ fun HubScreen(
     var isImporting by remember { mutableStateOf(false) }
     var importPreview by remember { mutableStateOf<ImportPreview?>(null) }
     var selectedForImport by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // Distinguishes the first prompt ("these were never opened") from a repeat one ("still not
-    // responding after we opened them"), so the second offer doesn't repeat a now-false reason.
+    // Set once a flash has left an app without its export. The dialog then says "still not
+    // responding after we opened them" and not "these were never opened", a reason that is false by
+    // then. Nothing resets it while this screen shows, so the first offer of a later export there
+    // says the same.
     var hasRetriedFlash by remember { mutableStateOf(false) }
     var importStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var importError by remember { mutableStateOf<String?>(null) }
 
-    // Same flash-retry mechanism as export (see showFlashRetryDialog below) — a domain's app that's
-    // never been opened or was Force Stopped won't even answer a ping, so import for it needs the
-    // same "open it once to clear Android's stopped state, then retry" offer.
+    // Same flash-retry mechanism as export (see showFlashRetryDialog above) — a domain's app that
+    // doesn't even answer a ping gets no import request, but the same "open it once, then retry"
+    // offer.
     var showImportFlashRetryDialog by remember { mutableStateOf(false) }
     var pendingImportUnreachable by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingImportTargets by remember { mutableStateOf<Map<String, JSONObject>>(emptyMap()) }
@@ -157,8 +161,8 @@ fun HubScreen(
     // Any app that got flashed to clear its "stopped" flag (see retryUnreachableThenFinalize/
     // retryImportUnreachableThenFinalize below) leaves its own activity briefly in front of Hub's.
     // Those functions already try to return to Hub mid-flow, but that call can get BAL-blocked (see
-    // their own comment) — this is the final, always-runs safety net so the user actually lands
-    // back on Hub once the whole backup/restore is done, not on whichever app was flashed last.
+    // BalGraceFlash) — this is one more try at the very end, so the user lands back on Hub once the
+    // whole backup/restore is done, not on whichever app was flashed last.
     fun bringHubToForeground() {
         context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { intent ->
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -167,10 +171,11 @@ fun HubScreen(
     }
 
     /**
-     * @param missingApps labels of apps that were selected but contributed nothing. Written into
-     *   export.json rather than only shown on screen: once this dialog is dismissed there is
-     *   otherwise no way — now or months later, on another device — to tell a partial archive from
-     *   a complete one. Mirrors what BackupWorker already records for scheduled runs.
+     * @param missingApps labels of apps that were selected but contributed nothing, as far as the
+     *   flash-retry dialog names them: an app that answered the ping and then failed its export is
+     *   not among them. Written into export.json rather than only shown on screen: once this dialog
+     *   is dismissed there is otherwise no way — now or months later, on another device — to tell a
+     *   partial archive from a complete one.
      */
     fun finalizeExport(
         uri: Uri,
@@ -190,8 +195,8 @@ fun HubScreen(
 
     /**
      * Flashes only [targetPackages] (not the whole selection) — briefly starts each one's own
-     * launcher activity to clear Android's "stopped" component state (the only way to do so; no
-     * broadcast, including a ping, can), brings Hub back to front, then retries export for just
+     * launcher activity to wake an app that the ping could not, and to clear Android's "stopped"
+     * state with it (see BalGraceFlash), brings Hub back to front, then retries export for just
      * those apps and merges the result into the export already collected for everyone else.
      */
     fun retryUnreachableThenFinalize(
@@ -204,7 +209,9 @@ fun HubScreen(
     ) {
         isExporting = true
         scope.launch {
-            // Clearing Android's "stopped" flag requires the target app's activity to genuinely
+            // A launch clears Android's "stopped" flag once the target app's activity genuinely
+            // resumes, not when it has merely started, so each one is launched on its own and given
+            // time.
             BalGraceFlash.flashThenRefocus(context, targetPackages)
 
             val results = priorResults.toMutableMap()
@@ -231,7 +238,7 @@ fun HubScreen(
             // activity actually reaches RESUMED, and with several stopped apps the later launches
             // in the chain can fall outside Hub's background-activity-launch grace window (see
             // BalGraceFlash) — so a retry can legitimately still come up short. Writing the zip
-            // here regardless is what made a partial backup look like a successful one.
+            // here regardless would make a partial backup look like a complete one.
             val stillMissing = targetPackages.filter { okFlags[it] != true }.toSet()
             if (stillMissing.isNotEmpty()) {
                 pendingUnreachable = stillMissing
@@ -302,11 +309,12 @@ fun HubScreen(
             val unreachable = mutableSetOf<String>()
             for (app in targets) {
                 val domain = app.domain ?: app.packageName
-                // Ping first, cheaply, with a cold-start-friendly timeout: a process that's simply
-                // been backgrounded/memory-reclaimed (not explicitly stopped) will wake up and
-                // answer here. If it DOESN'T — genuinely unreachable, e.g. never launched or Force
-                // Stopped — skip the heavier export request entirely (it would just time out too)
-                // and flag it for the flash-retry dialog instead of burning another ~10s on it.
+                // Ping first, cheaply, with a cold-start-friendly timeout: an app that isn't running
+                // — memory-reclaimed, never launched or Force Stopped — is started by the ping and
+                // answers here (see VoxAppsDiscovery.ping). If it DOESN'T — genuinely unreachable,
+                // e.g. frozen by the OEM — skip the heavier export request entirely (it would just
+                // time out too) and flag it for the flash-retry dialog instead of burning that
+                // request's longer timeout on it.
                 val reachable = VoxAppsDiscovery.ping(context, app.packageName, timeoutMs = 8_000L)
                 if (!reachable) {
                     results[app.packageName] = languageManager.getString("hub_status_timeout")
@@ -326,7 +334,7 @@ fun HubScreen(
                     }
                 }
                 // Update per-app as each one finishes, not just at the very end, so the green
-                // checkmark appears progressively while later apps are still exporting.
+                // status appears progressively while later apps are still exporting.
                 exportStatus = results.toMap()
                 exportOk = okFlags.toMap()
             }
@@ -348,7 +356,7 @@ fun HubScreen(
     fun startExportFlow() {
         // Includes time-of-day, not just the date — otherwise multiple exports on the same day
         // collide on filename and the system file picker silently appends "(1)", "(2)", etc.,
-        // which made past backups easy to mix up.
+        // which makes them easy to mix up.
         val fileName = "vox-export-${SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())}.zip"
         createDocumentLauncher.launch(fileName)
     }
@@ -356,14 +364,13 @@ fun HubScreen(
     /**
      * Tries reading [uri] as a zip containing "export.json" (+ optionally per-domain attachment
      * zips); falls back to treating the whole file as raw JSON text if it's not a valid zip, or is a
-     * zip with no "export.json" entry — this is what makes old (pre-zip) plain-JSON export files
-     * still importable. Every staged attachment zip's bytes are copied into Hub's own cache and the
-     * owning domain's app is granted read access immediately, so the returned URIs are usable as
-     * soon as that domain's import request is sent later in the flow. Recognizes both the legacy
-     * exact entry name `"expenses-receipts.zip"` (kept for backward compatibility with already-created
-     * backup files, injected as the `receiptsZipUri` field Expenses' import() already reads) and the
-     * newer `"$domain-attachments.zip"` pattern for any domain (injected as `attachmentsZipUri`,
-     * see :core:attachments).
+     * zip with no "export.json" entry — this is what makes a plain-JSON export file, with no zip
+     * around it, importable. Every staged attachment zip's bytes are copied into Hub's own cache and
+     * the owning domain's app is granted read access immediately, so the returned URIs are usable as
+     * soon as that domain's import request is sent later in the flow. Recognizes the entry names that
+     * zipEntriesFor gives: `"expenses-receipts.zip"` (injected as the `receiptsZipUri` field
+     * Expenses' import() reads) and the `"$domain-attachments.zip"` pattern for any domain (injected
+     * as `attachmentsZipUri`, see :core:attachments).
      */
     suspend fun readExportDocument(uri: Uri): Pair<String, List<StagedZipAttachment>> = withContext(Dispatchers.IO) {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -444,8 +451,9 @@ fun HubScreen(
 
     // Set by HubActivity right before switching from Settings back to this screen, when the user
     // tapped "Restore" on one of the Past backups entries — this is the trigger, not a picker
-    // result, so it's consumed via LaunchedEffect instead of an ActivityResult callback. Only
-    // fires again if a *different* backup's Uri is set next (LaunchedEffect keys on the value).
+    // result, so it's consumed via LaunchedEffect instead of an ActivityResult callback. Fires on
+    // each entry to this screen while HubActivity holds a Uri, and when a *different* backup's Uri
+    // is set (LaunchedEffect keys on the value).
     LaunchedEffect(restoreFileUri) {
         restoreFileUri?.let { startImportFrom(it) }
     }
@@ -670,16 +678,19 @@ fun HubScreen(
 
     importPreview?.let { preview ->
         // The mode is chosen HERE, at the moment of restore, defaulting to the safe one on every
-        // open — a destructive semantic must never ride in silently from a setting picked weeks ago.
+        // open, so a destructive semantic doesn't ride in silently from a setting picked weeks ago.
+        // An import that is sent after a flash goes by that setting, not by this choice (see
+        // retryImportUnreachableThenFinalize).
         var selectedImportMode by remember(preview) { mutableStateOf(HubSettings.IMPORT_MODE_MERGE) }
         AlertDialog(
             onDismissRequest = { importPreview = null },
             title = { Text(languageManager.getString("hub_import_confirm_title")) },
             text = {
                 Column {
-                    // Shown before anything is restored: the archive records which selected apps
-                    // produced nothing when it was written, and restoring a partial backup while
-                    // believing it complete is exactly the mistake that record exists to prevent.
+                    // Shown before anything is restored: the archive names selected apps that
+                    // produced nothing when it was written, though one exported from this screen can
+                    // miss some (see finalizeExport). Restoring a partial backup while believing it
+                    // complete is exactly the mistake that record exists to prevent.
                     if (preview.missingApps.isNotEmpty()) {
                         Text(
                             String.format(

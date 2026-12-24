@@ -12,14 +12,12 @@ import com.voxapps.logging.Logger
  * schema can be served from a `modelRepoBaseUrl` the user controls. JSON selects among the
  * implementations compiled in; it cannot introduce one.
  *
- * Keyed by the `models.json` engine key itself, not by an invented indirection: two engines that
+ * Keyed by the registry's engine key itself, not by an invented indirection: two engines that
  * share an implementation simply write two entries pointing at the same constructor.
  *
- * This replaces `TtsEngineType`, an enum whose only real job was `when (type) -> Engine()` — a
- * dispatch table wearing a type's clothes, and one that had to be kept in sync with the registry key
- * by hand. It was not: it carried `"piper"` while settings stored `"piper_tts"`, so selecting Piper
- * silently did nothing. The legacy spelling now normalises with every other engine alias in
- * `SettingsRepositoryImpl.normalizeEngineKey`.
+ * A key stored in an older spelling matches no entry here: every engine alias stands in
+ * `SettingsRepositoryImpl.normalizeEngineKey`, which turns such a key into the registry's when the
+ * settings are read.
  */
 object TtsEngines {
 

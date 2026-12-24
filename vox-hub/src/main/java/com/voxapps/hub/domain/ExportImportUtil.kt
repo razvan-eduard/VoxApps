@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Pure JSON assembly/parsing for the combined export document, extracted from the UI so it's
+ * Pure JSON assembly/parsing for the combined export document, kept out of the UI so it's
  * unit-testable without Android. Document shape:
  * `{ "exported_at": <millis>, "schema_version": 1, "missing_apps": [...], "apps": { "<domain>": {...} } }`
  * — `<domain>` matches the same string each satellite advertises via `com.voxapps.vox.domain`
@@ -18,14 +18,15 @@ object ExportImportUtil {
 
     /**
      * @param appsData domain -> that app's raw [com.voxapps.ipc.VoxResult.text] JSON from OP_EXPORT.
-     * @param missingApps labels of apps that were *selected* for this backup but produced nothing —
-     *   unreachable, or their export failed. Recorded in the document itself, not just in the UI of
-     *   the moment: a backup missing an app is otherwise indistinguishable from a complete one once
-     *   the screen is dismissed, and the file may be restored months later on another device. Read
-     *   back by [missingAppsIn] and shown before an import runs.
+     * @param missingApps labels of apps that were *selected* for this backup but produced nothing, as
+     *   the caller names them: BackupWorker those that were unreachable or whose export failed,
+     *   HubScreen those in its flash-retry dialog. Recorded in the document itself, not just in the
+     *   UI of the moment: a backup missing an app is otherwise indistinguishable from a complete one
+     *   once the screen is dismissed, and the file may be restored months later on another device.
+     *   Read back by [missingAppsIn] and shown before an import runs.
      *
-     * Additive and optional — a document written before this field existed simply has no
-     * `missing_apps` key and reads back as an empty list, so [SCHEMA_VERSION] is unchanged.
+     * Additive and optional — with no labels the document has no `missing_apps` key, and a document
+     * without the key reads back as an empty list, so the field takes no [SCHEMA_VERSION] of its own.
      */
     fun buildExportDocument(appsData: Map<String, String>, missingApps: List<String> = emptyList()): String {
         val root = JSONObject()
@@ -56,7 +57,7 @@ object ExportImportUtil {
     }
 
     /** Labels recorded by [buildExportDocument] for apps that were selected but contributed nothing.
-     *  Empty for a complete backup, and for any document written before the field existed. */
+     *  Empty for any document without the key, a complete backup among them. */
     fun missingAppsIn(text: String): List<String> {
         val arr = JSONObject(text).optJSONArray(KEY_MISSING_APPS) ?: return emptyList()
         return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }

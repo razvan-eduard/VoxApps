@@ -22,7 +22,7 @@ object LabelledAmountExtractor {
 
     /**
      * [labels] are matched case-insensitively as substrings, so a caller's "total" also admits the
-     * qualified forms documents print ("Total de plată", "TOTAL LEI", "Gesamtbetrag").
+     * qualified forms documents print ("Total de plată", "TOTAL LEI").
      *
      * [lookAhead] is how many following lines may be consulted when a label's own line carries no
      * figure. OCR of a tabular document routinely breaks the column between a label and its value,
@@ -51,8 +51,8 @@ object LabelledAmountExtractor {
                 if (lines[foundAt].isBlank()) continue
                 // A look-ahead line must be a value cell, not prose that happens to contain
                 // digits. A tabular column break puts the label's figure alone on the next line;
-                // a sentence between them ("…conform Legii 225/2016…") is running text whose
-                // numbers are citations, dates and durations — none of them the label's value.
+                // a sentence between them is running text whose numbers are citations, dates and
+                // durations — none of them the label's value.
                 // The label's own line is exempt: it names the value, so prose around it is
                 // expected.
                 if (!isValueCell(lines[foundAt])) break
@@ -68,8 +68,8 @@ object LabelledAmountExtractor {
 
     /**
      * True when a line is essentially a figure and nothing else — what a column break leaves
-     * behind. Judged by residue: with every amount, separator and currency marker removed, a
-     * value cell has almost no letters left, while a sentence keeps its words.
+     * behind. Judged by residue: with every rate and amount removed, a value cell has almost no
+     * letters left, no more than a currency marker takes, while a sentence keeps its words.
      */
     private fun isValueCell(line: String): Boolean {
         val withoutRates = percentRegex.replace(line, " ")

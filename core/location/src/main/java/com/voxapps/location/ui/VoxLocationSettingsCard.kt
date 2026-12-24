@@ -165,8 +165,8 @@ private fun CacheTtlSelector(
                         Text(
                             strings.labelFor(ttl),
                             // Material3's FilterChip has no public content-padding override, so a
-                            // touch smaller label is the only safe lever to narrow the chip itself
-                            // without risking the 2-line wrap this size (maxLines/softWrap) fixed.
+                            // touch smaller label is the lever that narrows the chip itself;
+                            // maxLines/softWrap keep that label on one line.
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             maxLines = 1,
                             softWrap = false
@@ -195,6 +195,8 @@ private fun HomeTownEditor(
     // commits on its own. A text field can't commit per-keystroke the way a Switch/FilterChip
     // does (a half-typed number is usually invalid), so this commits once, when the card leaves
     // composition (i.e. the user navigates back), same moment "auto-save on back" means elsewhere.
+    // The effect reads the two fields that the card was first drawn with: a new [homeTown], which
+    // Clear brings, gives the card new ones, and what is typed into those is not committed.
     val currentOnHomeTownChange by rememberUpdatedState(onHomeTownChange)
     DisposableEffect(Unit) {
         onDispose {

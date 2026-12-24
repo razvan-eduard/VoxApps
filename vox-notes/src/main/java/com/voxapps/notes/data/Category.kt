@@ -14,7 +14,8 @@ data class Category(
     val colorArgb: Long,
     val position: Int = 0,
     val createdAt: Long,
-    /** The one category notes fall back to — see [com.voxapps.datahygiene.CategoryFallback].
-     *  Exactly one row carries it, and that row cannot be deleted. */
+    /** The one category notes fall back to — see [com.voxapps.datahygiene.CategoryFallback]. The
+     *  seed sets it, and NotesRepository.setDefaultCategory moves it to another row. deleteCategory
+     *  refuses the row that carries it; mergeCategories does not check, so a merge can delete it. */
     val isDefault: Boolean = false
 )

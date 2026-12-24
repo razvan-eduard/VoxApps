@@ -3,12 +3,13 @@ package com.voxapps.hub.domain.backup
 import org.json.JSONObject
 
 /**
- * Per-app backup configuration — replaces the old global 3-way scope radio + 2 global checkboxes +
- * app include/exclude checklist with one persisted, per-package setting shared by both the manual
- * Export button and [BackupWorker]. [includeSettings]/[includeData] both false means "skip this app
- * entirely" (subsumes the old checklist — no separate master toggle). [includeApiKeys] only matters
- * with [includeSettings] on (secrets live inside the settings blob); [includeAttachments] only
- * matters with [includeData] on (attachments are part of an app's record data).
+ * Per-app backup configuration — one persisted, per-package setting shared by both the manual Export
+ * button and [BackupWorker]. [includeSettings]/[includeData] both false means "skip this app
+ * entirely" (no app has a master toggle of its own). For a satellite [includeApiKeys] adds nothing
+ * without [includeSettings] (it hands out secrets only along with its settings), nor does
+ * [includeAttachments] without [includeData] (attachments are part of an app's record data).
+ * Commander does not read the scope: its export holds its settings with either of the two on, and
+ * its API keys with [includeApiKeys] on.
  */
 data class AppBackupConfig(
     val includeSettings: Boolean = true,
@@ -51,7 +52,7 @@ data class AppBackupConfig(
     }
 }
 
-/** An app not yet in the map (newly installed, or before this feature existed) gets [AppBackupConfig.DEFAULT]
- *  — matches the pre-this-feature defaults (scope BOTH, secrets off, photos off, every app included). */
+/** An app with no entry in the map gets [AppBackupConfig.DEFAULT]: Settings and Data on, API keys and
+ *  Attachments off. */
 fun Map<String, AppBackupConfig>.configFor(packageName: String): AppBackupConfig =
     this[packageName] ?: AppBackupConfig.DEFAULT

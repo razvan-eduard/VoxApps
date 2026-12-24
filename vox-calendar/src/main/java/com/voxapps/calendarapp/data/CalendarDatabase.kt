@@ -36,9 +36,9 @@ abstract class CalendarDatabase : RoomDatabase() {
     companion object {
         @Volatile private var instance: CalendarDatabase? = null
 
-        // Backs the peer-to-peer sync merge — CalendarEntry already had a stable uid/updatedAt pair
-        // (unlike Expense/Note, which needed those added), so this migration is just the new
-        // tombstone table, no column backfill needed.
+        // The tombstone table of the peer-to-peer sync merge. The merge also matches rows by uid and
+        // compares their updatedAt; calendar_entries has both columns from version 1 on, so nothing
+        // is added to it here.
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -93,8 +93,8 @@ abstract class CalendarDatabase : RoomDatabase() {
         }
 
         // Lets several photos captured/picked in one burst/selection be tied together as a single
-        // multi-page attachment group (see AttachmentEntity's doc comment) — null groupId (every
-        // pre-existing row) means "a group of one", unchanged behavior.
+        // multi-page attachment group (see AttachmentEntity's doc comment) — a null groupId, which
+        // every row already in the table gets, means "a group of one".
         private val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE attachments ADD COLUMN groupId TEXT")
@@ -103,9 +103,9 @@ abstract class CalendarDatabase : RoomDatabase() {
         }
 
         // Adds recurrenceInterval (the "every N ___" step count for recurring entries/reminders — see
-        // RecurrenceExpander) and the checklist to-do list tables (see ToDoList/ToDoItem's doc
-        // comments). todo_items uses a real FK+CASCADE since it's a brand-new table (unlike reminders/
-        // calendar_entries.layerId, which stay plain non-FK columns from earlier ALTER TABLEs).
+        // RecurrenceExpander) and the checklist to-do list tables (see ToDoList's doc comment).
+        // todo_items uses a real FK+CASCADE, unlike reminders.entryId and calendar_entries.layerId,
+        // which are plain non-FK columns. MIGRATION_9_10 folds todo_items into calendar_entries.
         private val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE calendar_entries ADD COLUMN recurrenceInterval INTEGER NOT NULL DEFAULT 1")
@@ -137,12 +137,9 @@ abstract class CalendarDatabase : RoomDatabase() {
             }
         }
 
-        // Adds per-list/per-item colorArgb (see ToDoList/ToDoItem's doc comments) for the node-timeline
-        // UI redesign. Default backfills pre-existing rows to the palette's hue=0 preset — a real color
-        // gets assigned going forward by ToDoRepository; existing rows just don't retroactively look
-        // "randomly" colored relative to each other, same tradeoff every other ALTER-TABLE-added color
-        // column in this codebase already makes (there is no way to run VoxColorPalette logic from raw
-        // migration SQL).
+        // Adds per-list/per-item colorArgb (see ToDoList/ToDoItem's doc comments). There is no way to
+        // run VoxColorPalette logic from raw migration SQL, so the default gives every row already in
+        // the tables the same red; ToDoRepository picks a color for each row it creates.
         private val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE todo_lists ADD COLUMN colorArgb INTEGER NOT NULL DEFAULT 4292436578")
@@ -151,22 +148,21 @@ abstract class CalendarDatabase : RoomDatabase() {
         }
 
         // Adds ToDoItem.isImportant — a user-settable flag independent of dueMillis/done, surfaced as a
-        // toggle in TaskEditDialog.
+        // toggle in the item's editor (ToDoListCard's TaskEditInlineCard).
         private val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE todo_items ADD COLUMN isImportant INTEGER NOT NULL DEFAULT 0")
             }
         }
 
-        // Unifies ToDoItem into CalendarEntry: a to-do checklist item is now just a CalendarEntry row
-        // with listId set, rather than its own table linked via an optional "shadow" CalendarEntry
-        // (see ToDoRepository's prior doc comments) — one row, one source of truth, no more sync glue.
-        // SQLite can't relax startMillis' NOT NULL via plain ALTER TABLE (a to-do item frequently has
-        // no due date), so this rebuilds calendar_entries with the new nullable startMillis plus the
-        // to-do fields (listId/position/isImportant/comments/colorArgb) folded in, then retires
-        // todo_items entirely. The actual statements live in [Migration9to10Sql] (framework-agnostic —
-        // plain strings, no Room/Android types) so a JVM test can replay them against a real SQLite
-        // connection without needing Robolectric.
+        // Folds todo_items into calendar_entries, where a to-do checklist item is a CalendarEntry row
+        // with listId set. An item with a linkedEntryId goes into the calendar entry it names, one
+        // without becomes a row of its own. SQLite can't relax startMillis' NOT NULL via plain ALTER
+        // TABLE (a to-do item frequently has no due date), so this rebuilds calendar_entries with a
+        // nullable startMillis plus the to-do fields (listId/position/isImportant/comments/colorArgb),
+        // then drops todo_items. The actual statements live in [Migration9to10Sql]
+        // (framework-agnostic — plain strings, no Room/Android types) so a JVM test can replay them
+        // against a real SQLite connection without needing Robolectric.
         private val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 Migration9to10Sql.STATEMENTS.forEach { db.execSQL(it) }
@@ -219,9 +215,9 @@ abstract class CalendarDatabase : RoomDatabase() {
             }
         }
 
-        // Record provenance — see CalendarEntry.originDeviceId. Existing rows backfill to null
-        // origin ("made here"), which is true of every row written before a sync merge could
-        // insert one.
+        // Record provenance — see CalendarEntry.originDeviceId. The rows already in the table get a
+        // null origin, which reads as "made here", also where an earlier merge inserted the row
+        // without a stamp.
         private val MIGRATION_13_14 = object : Migration(13, 14) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE calendar_entries ADD COLUMN originDeviceId TEXT")

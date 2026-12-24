@@ -13,10 +13,9 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!--
-        Both declarations are load-bearing: QUERY_ALL_PACKAGES above feeds the target-app pickers
-        (which must offer everything installed), while these narrow queries are what chip-time
-        resolveActivity checks ride on — the exact five ways recognised text can leave: dial,
-        mail, map, browse/search, share.
+        QUERY_ALL_PACKAGES above feeds the target-app pickers (which must offer everything
+        installed), while these narrow queries name the ways recognised text can leave, as
+        :core:design's EntityActions launches them: dial, message, mail, map, browse/search, share.
     -->
     <queries>
         <intent>
@@ -46,8 +45,8 @@
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="text/plain" />
         </intent>
-        <!-- Named apps with schemes of their own: the WhatsApp chip (either flavour) hides when
-             WhatsApp is absent, and Waze is one of navigate's carriers. -->
+        <!-- Named apps: WhatsApp (either flavour) takes a number through its wa.me link, and Waze has
+             a scheme of its own, for EntityActions.navigate, which Vision does not call. -->
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
         <package android:name="com.waze" />
@@ -77,7 +76,8 @@
             android:launchMode="singleTask"
             android:screenOrientation="portrait">
 
-            <!-- Standalone launcher: works fully without VoxCommander -->
+            <!-- Standalone launcher: no other app has to ask for the scan. Sending one to an app
+                 still needs VoxCommander, see VisionScreen's target picker. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -104,8 +104,8 @@
         </activity-alias>
 
         <!--
-            Discovery handshake only for now — Vision doesn't consume commands yet (it's a producer
-            of notes, not a consumer of voice commands). Commander's "Vox Apps" scan pings this to
+            Discovery handshake only — Vision doesn't consume commands (it's a producer of scanned
+            text, not a consumer of voice commands). Commander's "Vox Apps" scan pings this to
             confirm Vision is installed and responding.
         -->
         <receiver

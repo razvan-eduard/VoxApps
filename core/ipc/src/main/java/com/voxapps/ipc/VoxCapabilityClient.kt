@@ -12,10 +12,10 @@ import kotlin.coroutines.resume
 /**
  * Queries Commander's currently-configured LLM engine for its capabilities — global engine state, not
  * per-satellite data, which is why this is kept separate from [VoxSatelliteSchema]/[VoxIpc.OP_GET_SCHEMA]
- * on purpose. Callable directly by any first-party app (e.g. Vision, before deciding whether to attach
- * a scanned photo to its extraction request). No caching here: it's a cheap, purely local read on
- * Commander's side, not a cross-process fetch with a staleness problem, so a fresh query per call is
- * fine and simpler than inventing an invalidation story for it.
+ * on purpose. Callable directly by any first-party app (e.g. Expenses, Notes and Calendar, before
+ * deciding whether to attach a scanned photo to an LLM request). No caching here: Commander answers
+ * with a cheap, purely local read, so a fresh query per call is fine and simpler than inventing an
+ * invalidation story for it.
  */
 object VoxCapabilityClient {
 
@@ -29,8 +29,7 @@ object VoxCapabilityClient {
      * inconclusive probe should make a caller pick the more defensive, small-model-tuned behavior
      * (e.g. [com.voxapps.expenses.domain.llm.NotificationExpenseParsePromptBuilder]'s local-engine
      * prompt variant) rather than assume a capable remote model that may not actually be there.
-     */
-    /**
+     *
      * [longPrompt] says the configured engine can take a task prompt whole — every section of it,
      * including the parts a small model abandons. It fails safe to `false` for the same reason
      * [local] fails safe to `true`: an inconclusive probe should pick the behaviour that a weak

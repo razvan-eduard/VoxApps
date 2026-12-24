@@ -25,7 +25,7 @@ object BudgetMath {
      * A payment is filed against the card it was made with, and a card is a way of reaching an
      * account rather than a pot of its own — so the account's budget is what it comes out of. [held]
      * is the account's family (see [BankAccountTree.familyOf]); a caller that has no tree passes the
-     * account alone and gets exactly the old behaviour.
+     * account alone, and a payment filed against one of its cards then does not count.
      */
     fun applies(budget: AccountBudget, expense: Expense, windowStart: Long, held: Set<Long>): Boolean =
         expense.bankAccountId != null && expense.bankAccountId in held &&
@@ -75,7 +75,8 @@ object BudgetMath {
         return openingBalance(budget) + movement
     }
 
-    /** What went out of it, as a positive figure — for a screen saying "480 of 1500 spent". */
+    /** [openingBalance] less [remaining]: what went out of it in the window, less what came in. No
+     *  screen calls it, they show [remaining]. */
     fun spent(
         budget: AccountBudget,
         expenses: List<Expense>,

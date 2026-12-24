@@ -161,9 +161,9 @@ fun ToDoListsScreen(
             )
         },
         floatingActionButton = {
-            // While a card is flipped to its edit face the FAB shrinks out of the way — the big
-            // centered button was overlapping the card being edited; the list also gains bottom
-            // padding (below) so the card can always scroll fully clear of it.
+            // While a card is flipped to its edit face the FAB shrinks, so the centered button covers
+            // less of the card being edited; the list's bottom padding (below) lets the card always
+            // scroll fully clear of it.
             val editingOpen = editingListId != null
             FloatingActionButton(
                 modifier = Modifier.size(if (editingOpen) 40.dp else 64.dp),

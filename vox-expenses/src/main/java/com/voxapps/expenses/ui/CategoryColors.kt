@@ -7,11 +7,10 @@ import com.voxapps.design.category.VoxCategoryFieldStrings
 import com.voxapps.design.color.VoxColorPalette
 
 /**
- * Preset palette offered when creating a category.
+ * A category's colors: the preset palette, and the encoding they are stored in.
  *
- * The palette and its storage encoding both live in [VoxColorPalette] — this names them in the
- * language of this screen. The encoding in particular was written out here three times, once per
- * app, each with the same comment explaining the same sign-extension trap.
+ * Both live in [VoxColorPalette] — this names them for the category. A plain `Int.toLong()` would
+ * not do as the encoding: see [VoxColorPalette.toStored].
  */
 object CategoryColors {
     val palette: List<Color> get() = VoxColorPalette.paletteColors
@@ -34,7 +33,8 @@ fun com.voxapps.expenses.data.Category.labelled(): String =
     icon?.let { "$it $name" } ?: name
 
 /**
- * This app's words for the shared category fields — see [VoxCategoryFields].
+ * This app's words for the shared category fields — see
+ * [com.voxapps.design.category.VoxCategoryFields].
  *
  * Assembled once rather than at each call site, so the two places a category can be made cannot
  * end up labelling the same field differently.

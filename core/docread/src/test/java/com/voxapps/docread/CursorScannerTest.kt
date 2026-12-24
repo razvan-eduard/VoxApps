@@ -7,12 +7,11 @@ import org.junit.Test
 /**
  * The cursors, on the document that defeats everything else.
  *
- * The fixture is the verbatim text of one real photograph of a pre-printed supply form. Nothing in
- * it is a row: recognition returned the captions of the totals block as one run — "Total de plata:
- * Sold precedent: Data scadenta:" — and their figures as another, further down, with values from
- * different table rows merged into single stretches of text. The table reconstruction declined
- * outright, so there are no sections and no columns, and every line-based reading has nothing to
- * work with.
+ * The fixture is the recognition text of a pre-printed supply form: its layout and OCR errors are
+ * kept, the names, addresses and numbers of persons in it invented. Nothing in it is a row: the
+ * captions of the totals block stand as one run and their figures as another, further down, with
+ * values from different table rows merged into single stretches of text. It has no reconstruction,
+ * so no sections and no columns, and every line-based reading has nothing to work with.
  *
  * What the page still has is order, and the figures on it do reconcile once paired correctly. This
  * pins that the pairing is found by rank rather than by proximity, which is the only thing that can

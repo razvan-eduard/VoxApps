@@ -4,34 +4,37 @@ OpenWakeWord Android Kotlin Library
 Copyright 2024 Rementia
 https://github.com/Re-MENTIA/openwakeword-android-kt (Apache License, Version 2.0)
 
-Forked at tag v0.1.5 (commit 24a3517e1e97670daae1ab3e76cb4b2bc48cbd17) into
-core/wakeword/src/main/kotlin. Local patches (see the "VoxCommander patch" markers in each file):
-- audio/AudioRecorder.kt: an RMS silence gate that drops buffers below an energy floor before they
-  are ever converted or emitted, so WakeWordEngine's ONNX inference (mel-spectrogram + embedding +
-  classifier) never runs on silence — the dominant CPU/battery cost of always-on wake word
-  detection — plus an adaptive noise-floor margin (AdaptiveNoiseGate, from :core:audio) so that gate
-  keeps working in a sustained noisy environment instead of degrading to "always open" once ambient
-  RMS sits above a fixed floor.
+core/wakeword/src/main is upstream's wakeword/src/main at the commit that the submodule
+vendor/openwakeword-android-kt pins, with local patches on top. A sync takes that folder whole and
+regenerates the patches. The patches, most of them marked "VoxCommander patch" in the file:
+- audio/AudioRecorder.kt: an RMS silence gate that holds back buffers below an energy floor. For a
+  short tail after speech, and at the start of a session, it emits zeros in their place, and after
+  that nothing, so WakeWordEngine's ONNX inference (mel-spectrogram + embedding + classifier, the
+  dominant CPU/battery cost of always-on wake word detection) does not run on lasting silence. An
+  adaptive noise-floor margin (AdaptiveNoiseGate, from :core:audio) keeps that gate working in a
+  sustained noisy environment instead of degrading to "always open" once ambient RMS sits above a
+  fixed floor. The audio source is a parameter (AEC).
 - WakeWordEngine.kt: forwards the RMS gate floor, adaptive-margin, and configurable audio source
   (AEC) constructor parameters through to AudioRecorder, and a comment noting the gate's invariant.
 - audio/AudioProcessor.kt: logs a prediction score only above 0.05, so the log shows near misses
   rather than a line per inference, and formats it with Locale.US.
+- ParallelWakeWordEngine.kt: two comments, on the worker limit and on the window step. Its code is
+  upstream's.
 
 The pristine upstream source is kept as a git submodule at vendor/openwakeword-android-kt.
 
 Each patch is maintained as a real, storable diff under core/wakeword/patches/ — one per patched
 file, regenerated with scripts/regen_openwakeword_patch.sh whenever a patch changes. Which file a
 patch covers is read out of the patch itself, so adding one to that folder is the whole of adding a
-patch; nothing else lists them. scripts/verify_vendored_patches.sh asserts that src/main is exactly
-upstream plus these patches, and .github/workflows/verify-vendor-patches.yml runs it whenever the
-vendored tree or a patch changes — the 0.05 logging change above had been sitting in the vendored
-copy unrecorded, which means the next re-vendor would have dropped it without failing a build. On an
+patch; no script lists them. scripts/verify_vendored_patches.sh asserts that src/main is exactly
+upstream plus these patches, and the scripts job of .github/workflows/ci.yml runs it, through
+./scripts/vox test, on every push to main and every pull request against main. On an
 upstream release, the scheduled sync-openwakeword.yml workflow re-vendors the sources and
 auto-applies every patch file — opening a PR that's already merged + compiled + tested in the
 common case. It only needs a manual merge if a patch genuinely conflicts (upstream changed the same
 lines), in which case the PR says so explicitly with the reject details attached, for that patch
-specifically — the other one still applies independently. scripts/check_openwakeword_version.sh
-runs the same "would it still apply?" check locally, non-destructively.
+specifically — the others still apply independently. scripts/check_openwakeword_version.sh runs the
+same "would it still apply?" check locally, non-destructively.
 
 That library in turn includes software developed by:
 

@@ -21,11 +21,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * The rule every domain has to apply before asking the registry where a model is.
- *
- * It lives here because it was written per domain and one domain forgot: the wake-word service
- * resolved the registry's model and never looked at what the user had imported, so an import there
- * was stored, shown in settings as configured, and never loaded by anything.
+ * What an import resolves to: it is found by engine and language, offered only while its file
+ * exists, and loaded when it is the selection. The registry knows nothing about an imported file,
+ * so a domain that asked the registry alone would load another model, or none.
  */
 class EngineSpecsTest {
 

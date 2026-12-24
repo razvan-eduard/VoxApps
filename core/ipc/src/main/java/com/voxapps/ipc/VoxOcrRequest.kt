@@ -26,9 +26,9 @@ data class VoxOcrRequest(
     // record well after it was created) and just needs text out of it, with no user-facing camera UI
     // at all. The caller must grantUriPermission(VoxIpc.VISION_PACKAGE, uri, FLAG_GRANT_READ_URI_PERMISSION)
     // before sending — this field is a plain string extra, not Intent data/ClipData, so Android's
-    // permission system never sees it (mirrors why VoxOcrResult.imageUri/aiImageUri need their own
-    // explicit grant on the reply side — see OcrResultSender). Null (the default) is today's
-    // camera-capture behavior, unchanged.
+    // permission system never sees it (mirrors why VoxOcrResult.imageUris/aiImageUri need their own
+    // explicit grant on the reply side — see OcrResultSender). Null (the default) asks for a live
+    // camera capture, unless [imageUris] names sources.
     val imageUri: String? = null,
     // The multi-source form of [imageUri]: Vision runs the same no-camera OCR over every listed
     // content:// URI in order and replies ONCE, batch-shaped — [VoxOcrResult.rawText] null,
@@ -45,36 +45,37 @@ data class VoxOcrRequest(
     // this; their crop remains Vision's own decision.
     val skipCrop: Boolean = false,
     // When false, Vision still captures/crops/stages a photo (live or headless) but skips running it
-    // through the OCR engine entirely — VoxOcrResult.rawText comes back null. For a caller that only
-    // wants Vision's camera quality (flash/auto-capture/document-crop) on a photo it has no use for
-    // text from. Defaults true so every existing caller's behavior is unchanged. Only meaningful for
-    // [CAPTURE_MODE_SINGLE] — [captureMode]'s own doc comment covers OCR timing for the other two.
+    // through the OCR engine entirely — VoxOcrResult.rawText then holds no recognized text: null
+    // for a headless request, a fixed placeholder for a live shot. For a caller that only wants
+    // Vision's camera quality (flash/auto-capture/document-crop) on a photo it has no use for text
+    // from. A payload without the field asks for OCR. Only meaningful for [CAPTURE_MODE_SINGLE] —
+    // [captureMode]'s own doc comment covers OCR timing for the other two.
     val produceOCR: Boolean = true,
     // One of [CAPTURE_MODE_SINGLE] (default)/[CAPTURE_MODE_BATCH]/[CAPTURE_MODE_STITCH] — which of
     // Vision's three live-camera capture loops to run:
-    // - SINGLE: today's plain one-shot capture, [produceOCR] applies as documented above.
+    // - SINGLE: a plain one-shot capture, [produceOCR] applies as documented above.
     // - BATCH: capture-only loop — crop each shot, hold it, offer "add another/done" entirely inside
     //   Vision, OCR forced off for every shot (a live capture loop should be a fast tap-tap-tap
-    //   session, not paced by an OCR pass after every photo). Replies once, on "done", with every
-    //   captured photo in [VoxOcrResult.imageUris] and no text — OCR, if wanted, is the caller's own
-    //   separate headless-request step afterward (see [imageUri]), and each photo is meant to become
-    //   its own independent record, never combined with the others.
+    //   session, not paced by an OCR pass after every photo). On "done" Vision runs OCR on every
+    //   captured photo and replies once, with the photos in [VoxOcrResult.imageUris] and one text
+    //   for each in the parallel [VoxOcrResult.rawTexts]. Each photo is meant to become its own
+    //   independent record, never combined with the others.
     // - STITCH: several shots meant to become ONE record (e.g. a long document photographed in
     //   overlapping segments) — OCR runs live after every shot, and each shot after the first is
     //   checked for plausible text continuity against the previous *accepted* shot (fuzzy word-overlap,
     //   strictness is a Vision-side setting) before being accepted; a failed check prompts an explicit
     //   retake-or-use-anyway choice, never a silent drop. Replies once, on "done", with every accepted
-    //   photo's URI in [VoxOcrResult.imageUris] and its already-OCR'd, already-verified text in the
-    //   parallel [VoxOcrResult.rawTexts] — no further OCR needed by the caller.
+    //   photo's URI in [VoxOcrResult.imageUris] and the already-OCR'd texts joined into one
+    //   [VoxOcrResult.rawText] — no further OCR needed by the caller.
     // Meaningless combined with [imageUri] (the headless, no-camera path) — only applies to a live
-    // camera session. Defaults to [CAPTURE_MODE_SINGLE] so every existing caller is unaffected.
+    // camera session. A payload without the field asks for [CAPTURE_MODE_SINGLE].
     val captureMode: String = CAPTURE_MODE_SINGLE,
     // The caller declares that its documents are tabular and it wants the recognized text
     // organized as table rows when Vision can manage it. A request property rather than a
     // per-satellite rule inside Vision: Vision serves any satellite, so what kind of document a
-    // scan is about is the caller's knowledge, not the hub's. Advisory — a Vision without the
-    // table models, or a document with no recognizable table, still answers with plain
-    // reading-order text. Defaults false so every existing caller is unaffected.
+    // scan is about is the caller's knowledge, not the hub's. Advisory — a document with no
+    // recognizable table answers with plain reading-order text alone. A payload without the field
+    // leaves the mode off.
     val tableMode: Boolean = false
 ) {
     fun toJson(): String {

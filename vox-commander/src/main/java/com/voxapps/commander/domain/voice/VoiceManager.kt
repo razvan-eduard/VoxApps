@@ -23,22 +23,22 @@ import java.nio.ByteOrder
 
 /**
  * Singleton VoiceManager to handle real audio capture and STT lifecycle.
- * Serializes access to native resources via AppStateManager's Mutex.
+ * Transcribes captured audio under AppStateManager's Mutex, which the Vosk wake-word engine takes
+ * for its own model too; the selected engine is loaded and released outside it.
  * Reactively manages engine instances based on AppStateManager settings.
  */
 object VoiceManager {
     private const val TAG = Strings.Tags.VOICE_MANAGER
 
     // Safety net for a listening session whose SpeechRecognizer never delivers a terminal callback
-    // at all (confirmed to happen: a dropped/raced AOSP SpeechRecognizer binder callback left
-    // _isListeningFlow stranded at true forever, with the overlay stuck visible, on-device). Sized
-    // comfortably above the largest configured silence timeout (completeSilence maxes out at 5000ms
-    // on "high" STT sensitivity, see startGoogleSpeechRecognizer) so it never fires during a real,
-    // still-in-progress recognition attempt.
+    // at all: _isListeningFlow would stay true, with the overlay up, until the user stops it. It
+    // runs from the start of the session, so it is also the longest that such a recognition can
+    // take. Sized comfortably above the largest silence timeout that startGoogleSpeechRecognizer
+    // sets.
     private const val LISTENING_WATCHDOG_MS = 15_000L
 
-    /** The engine for the currently selected processor — one, not one of four. Swapped on Main by
-     *  reinitializeEngines, read from Dispatchers.IO while transcribing. */
+    /** The engine that serves the currently selected processor. Swapped on Main by
+     *  reinitializeEngines, read when a listening session starts. */
     @Volatile private var sttEngine: com.voxapps.commander.domain.engine.SttEngine? = null
 
     /** The user's configured voice fallback, built only once the primary has actually failed.
@@ -131,9 +131,9 @@ object VoiceManager {
     }
 
     /**
-     * Abandons audio focus after command listening is done.
-     * If the command was "stop/pause", the handler already sent the media key,
-     * so music won't resume even after focus is abandoned.
+     * Abandons audio focus after command listening is done, so paused music can resume. Every
+     * caller does this before it hands the text on, so a "stop/pause" command reaches the player
+     * afterwards.
      */
     private fun abandonListeningAudioFocus() {
         val am = audioManager ?: return
@@ -151,8 +151,8 @@ object VoiceManager {
         listeningWatchdog = scope.launch {
             delay(LISTENING_WATCHDOG_MS)
             // Only fires if nothing else (onError/onResults/manual stop) already cleared listening
-            // state in the meantime — otherwise this would be stale and could wrongly cut off a
-            // brand-new listening session that happened to start right after this one ended.
+            // state in the meantime. Those paths cancel this job too, and have to: a brand-new
+            // session sets the flow again, so this check alone would let a stale job cut it off.
             if (_isListeningFlow.value) {
                 Logger.log("Listening watchdog fired — no terminal SpeechRecognizer callback after ${LISTENING_WATCHDOG_MS}ms, forcing cleanup", TAG)
                 updateListeningState(false)
@@ -224,8 +224,7 @@ object VoiceManager {
         val snapshot = settings.getSettingsSnapshot()
         val voiceLang = snapshot.voiceLanguage
         
-        // Build only the engine this processor actually uses. All four used to be constructed on
-        // every processor change, so three of them held native handles nothing was going to ask for.
+        // Build only the engine this processor uses; the fallback is built when it is needed.
         var built = SttEngines.create(processor, ctx, settings)
         var builtKey = processor
         if (built == null) {
@@ -252,7 +251,7 @@ object VoiceManager {
             else -> snapshot.engineModelSelections[builtKey]
         }
 
-        // Load the model for it. Engines no longer load themselves on first transcribe: locating a
+        // Load the model for it. An engine does not load itself on first transcribe: locating a
         // model — including honouring a custom import — happens here, where the selection is known.
         loadSelectedEngine(ctx, settings, builtKey, builtModelId, voiceLang)
 
@@ -328,7 +327,7 @@ object VoiceManager {
                 val (completeSilence, possiblyCompleteSilence, minLength) = when (cachedSttSensitivity) {
                     "low" -> Triple(1000L, 1000L, 2000L)   // Faster cut-off
                     "high" -> Triple(5000L, 5000L, 8000L)  // waits longer — more sensitive
-                    else -> Triple(2000L, 2000L, 3000L)    // Medium (Reduced from 3s/5s)
+                    else -> Triple(2000L, 2000L, 3000L)    // Medium
                 }
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, completeSilence)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, possiblyCompleteSilence)
@@ -453,9 +452,8 @@ object VoiceManager {
     /**
      * The fallback engine, built and loaded the first time it is actually needed.
      *
-     * Not built alongside the primary: holding a second loaded model permanently to serve a path
-     * that may never run is what the single-engine rewrite deliberately stopped doing. The load cost
-     * is paid on the failure it exists for.
+     * Not built alongside the primary: that would hold a second loaded model permanently to serve a
+     * path that may never run. The load cost is paid on the failure it exists for.
      */
     private suspend fun ensureFallbackEngine(): SttEngine? {
         val ctx = context ?: return null
@@ -472,9 +470,8 @@ object VoiceManager {
 
         fallbackEngine?.takeIf { fallbackProcessor == processor }?.let { return it }
 
-        // Keyed by the processor the user chose rather than by the engine's own key: two processors
-        // can share one implementation (Whisper on CPU and on Vulkan), so the engine key cannot tell
-        // them apart.
+        // The engine of another fallback processor goes before the new one is built, so that two
+        // fallback models are not held at once.
         releaseFallbackEngine()
         val built = SttEngines.create(processor, ctx, settings) ?: run {
             Logger.log("Voice fallback '$processor' cannot be built as configured", TAG)
@@ -507,9 +504,9 @@ object VoiceManager {
 
     /**
      * Releases heavy native models (Whisper context, Vosk model, etc.) on system
-     * memory pressure across all currently instantiated STT engines. Each engine
-     * transparently reloads its resources on next use; guarded internally against
-     * releasing mid-transcription.
+     * memory pressure across all currently instantiated STT engines. Guarded internally
+     * against releasing mid-transcription. An STT engine does not reload itself: its model
+     * comes back with the next load().
      */
     fun releaseForMemoryPressure() {
         listOfNotNull(sttEngine, fallbackEngine)
@@ -519,10 +516,8 @@ object VoiceManager {
     /**
      * The engine currently built for the selected processor.
      *
-     * There is nothing left to select. This used to be a `when` over processor names falling
-     * through to a `when` over file extensions, choosing among four live instances with `?:` chains
-     * that quietly substituted a different engine when one was missing. The choice now happens once,
-     * in reinitializeEngines, where it is made explicitly and logged.
+     * There is nothing to select here: the choice is made once, in reinitializeEngines, where it is
+     * explicit and logged. [userPreference] changes nothing.
      */
     private fun selectEngine(userPreference: String): SttEngine? = sttEngine
 
@@ -576,7 +571,7 @@ object VoiceManager {
                 val bufferSize = AudioRecord.getMinBufferSize(currentQuality.sampleRate, CHANNEL_CONFIG, AUDIO_FORMAT) * 2
 
                 // Declared before acquisition so they survive the recording block below
-                // (which now releases the AudioRecord in a finally) for transcription.
+                // (which releases the AudioRecord in a finally) for transcription.
                 val audioChunks = mutableListOf<ShortArray>() // Use chunks to avoid boxing into Short objects
                 var totalShorts = 0
                 var maxRmsDetected = 0f
@@ -664,9 +659,8 @@ object VoiceManager {
                         .array()
 
                     val result = appStateManager?.executeSecureVoiceAction {
-                        // Pass language code to engine if it supports it
-                        // Engines that cannot be told a language ignore it, so there is no longer
-                        // a type test here deciding whether passing one is possible.
+                        // The language goes to every engine: one that cannot be told a language
+                        // ignores it.
                         val rawResult = transcribeWithFallback(engine, byteArray, effectiveLangCode)
 
                         // Clean up transcription to remove trailing noise/formatting that kills regex matches
@@ -678,11 +672,9 @@ object VoiceManager {
                     }
                 } else {
                     // Both on Main: abandonListeningAudioFocus() is a read-then-write of
-                    // audioFocusRequest, and every other one of its eight call sites already runs on
-                    // Main. This one sat bare in the Dispatchers.IO body — the only place the field
-                    // was mutated off-main — while the very next line hopped to Main anyway, so the
-                    // omission looks accidental. Confining the mutation is the actual fix; @Volatile
-                    // would have given visibility without making the pair atomic.
+                    // audioFocusRequest, and its other callers run on Main as well, so none of them
+                    // can come between the two steps. @Volatile would give visibility without
+                    // making the pair atomic.
                     withContext(Dispatchers.Main) {
                         abandonListeningAudioFocus()
                         onResult("")
@@ -697,7 +689,8 @@ object VoiceManager {
             } finally {
                 withContext(Dispatchers.Main) { 
                     if (appStateManager?.uiState?.value?.voiceState == VoiceState.PROCESSING) {
-                        // Callback already set PROCESSING — don't override with IDLE
+                        // PROCESSING stands from the transcription on, and the callback may be
+                        // handling the text — don't override with IDLE
                         isListeningFlag.set(false)
                         _isListeningFlow.value = false
                         _volumeFlow.value = 0f
@@ -721,10 +714,10 @@ object VoiceManager {
     fun stopListening() {
         Logger.log("Manual stop requested", TAG)
         cancelListeningWatchdog()
-        // Must clear _isListeningFlow/VoiceState the same way every other cleanup path does
-        // (onError/onResults/the catch block below all call this) — a bare isListeningFlag.set(false)
-        // here left the overlay (which reads isListeningFlow directly) stranded visible even after
-        // this function ran, since tapping the overlay's own Stop button called exactly this method.
+        // Clears _isListeningFlow and VoiceState, as onError and onResults do. With a bare
+        // isListeningFlag.set(false) the overlay, which reads isListeningFlow directly, would stay
+        // visible when its own Stop button calls this while the platform recogniser listens: no
+        // capture loop runs then whose end clears the flow.
         updateListeningState(false)
         // Stop Google SpeechRecognizer if active
         speechRecognizer?.let {
@@ -749,8 +742,7 @@ object VoiceManager {
         }
         // Read from the field, not from `ui` directly: when uiState is unavailable this has to fall
         // back to the last profile seen, or the else-branch below would wipe a working calibration
-        // to zero. (An earlier pass made this a local on the grounds that it was written and read
-        // two lines apart — true within one call, but the retention across calls is the point.)
+        // to zero. That is why it is a field and not a local.
         val profileJson = cachedWakeWordProfileJson
         val profile = profileJson?.let { WakeWordProfile.fromJson(it) }
         if (profile != null && profile.noiseFloorRms > 0f) {

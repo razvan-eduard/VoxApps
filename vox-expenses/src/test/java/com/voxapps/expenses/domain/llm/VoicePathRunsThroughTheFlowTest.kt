@@ -86,11 +86,11 @@ class VoicePathRunsThroughTheFlowTest {
     /**
      * Two rungs, and the offline one only queues.
      *
-     * The sentence survives the round trip, but no rule may prove it: the one field a rule could
-     * settle is the amount, and a single currency-marked figure may be a per-unit price rather than
-     * a total. So the offline rung lands the words in review instead of writing a record — the
-     * policy's own reading of a usable, unproven sentence — and the fullest rung stays the default
-     * an untouched install keeps.
+     * The text that was asked about survives the round trip, but no rule may prove it: the one
+     * field a rule could settle is the amount, and a single currency-marked figure may be a
+     * per-unit price rather than a total. So the offline rung lands the words in review instead of
+     * writing a record — the policy's own reading of a usable, unproven sentence — and the fullest
+     * rung stays the default an untouched install keeps.
      */
     @Test
     fun `voice offers two rungs and the offline one only queues`() {

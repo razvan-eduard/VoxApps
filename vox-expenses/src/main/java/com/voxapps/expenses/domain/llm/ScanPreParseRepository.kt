@@ -24,8 +24,8 @@ data class ScanPreParse(
     /** A direction inherited from the template memory ("outgoing"/"incoming"), suppressed from
      *  the prompt the same way — see TemplateDirectionMemory. */
     val direction: String? = null,
-    /** The notification's template identity, carried so the reply side can seed the memory's
-     *  record links — transport, not a resolved field. */
+    /** The notification's template identity — transport, not a resolved field. Nothing on the reply
+     *  side reads it. */
     val templateHash: String? = null,
     /** True when the template is confirmed to produce real transactions — the reply is then
      *  parsed without the isPayment gate, which was suppressed from the prompt. */

@@ -7,12 +7,10 @@ import java.io.File
  * What every engine is, independently of what it does.
  *
  * The three engine interfaces — [SttEngine], [ITtsEngine], [com.voxapps.commander.service.IWakeWordEngine]
- * — describe what an engine *does*: transcribe, speak, listen for a wake word. None of them
- * described how it *lives*, so each one acquired its model by a different route: the wake-word engine
- * was handed a path, TTS got a language plus a mutable property set from outside, and STT was handed
- * nothing at all and went to read global settings itself. An engine that finds its own files is how
- * knowledge about where a model lives leaks out of the download layer and into three more places,
- * each free to be wrong about it.
+ * — describe what an engine *does*: transcribe, speak, listen for a wake word. How it *lives* is
+ * described here, once for all of them. The [ModelSpec] that [load] takes is meant to bring the
+ * model along: an engine that finds its own files is how knowledge about where a model lives leaks
+ * out of the download layer and into three more places, each free to be wrong about it.
  *
  * Implementations extend [BaseVoxEngine] rather than implementing this directly: the parts that must
  * not differ between engines — the load mutex, the state transitions, refusing to unload mid-use —
@@ -37,7 +35,9 @@ interface VoxEngine : MemoryManagedComponent {
 
     /**
      * Releases the model but keeps the engine usable — the next [load] will bring it back.
-     * This is what memory pressure wants; platform resources are kept.
+     * This is what memory pressure wants; platform resources beyond the model are kept. Android TTS
+     * has no model of its own: it gives up its service connection here, and the next [load] makes a
+     * new one.
      */
     fun unload()
 
@@ -101,11 +101,10 @@ sealed interface ModelSpec {
 /**
  * Where an engine is in its lifecycle, carrying the detail that goes with each position.
  *
- * Sealed with data so illegal combinations cannot be written down. The flat alternative is what
- * engines carry today — `PiperTtsEngine` alone has `ready`, `modelDir`, `currentLanguage`, `stopped`
- * and `isSpeakingNow`, five independent fields that can contradict each other (`ready = true` while
- * the native handle is null). Here [Ready] necessarily has a spec and [Failed] necessarily has a
- * reason.
+ * Sealed with data so illegal combinations cannot be written down. The flat alternative, with a
+ * field each for readiness, for the loaded model and for the last failure, can contradict itself
+ * (`ready = true` while the native handle is null). Here [Ready] necessarily has a spec and
+ * [Failed] necessarily has a reason.
  *
  * Deliberately says nothing about whether the engine is *busy*: an engine can be [Ready] and
  * mid-inference at the same time. That is a separate axis, guarded by

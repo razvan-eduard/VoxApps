@@ -18,8 +18,8 @@ interface CalendarLayerDao {
     @Query("SELECT * FROM calendar_layers ORDER BY position ASC, createdAt ASC")
     suspend fun getAll(): List<CalendarLayer>
 
-    /** Single-row lookup, replacing the several call sites that loaded the whole table just
-     *  to `firstOrNull { it.id == layerId }` it away. */
+    /** Single-row lookup, so a caller doesn't load the whole table just to
+     *  `firstOrNull { it.id == layerId }` it away. */
     @Query("SELECT * FROM calendar_layers WHERE id = :id")
     suspend fun getById(id: Long): CalendarLayer?
 

@@ -8,9 +8,9 @@ import java.io.File
  * with Gson kept from R8?
  *
  * A stripped field is invisible where it is cheap to look. The code compiles, unit tests pass —
- * they run without R8 — and only the release build reads an object with no fields in it. vox-expenses
- * hit exactly that: a schema served correctly, refused on the device with "did not parse, or arrived
- * empty", because a hand-rolled org.json reader had been replaced with Gson and nobody added a rule.
+ * they run without R8 — and only the release build reads an object with no fields in it. A schema
+ * that the repository serves whole is then refused on the device, as one that did not parse or
+ * arrived empty.
  *
  * So this asserts *coverage* rather than the presence of some rules: it reads the module's own
  * source for the types handed to Gson, then checks the module's proguard file keeps each one.
@@ -23,7 +23,7 @@ object GsonKeepRules {
      * Deliberately not trying to recognise *which* call is a Gson call: the shapes vary
      * (`fromJson`, a `RemoteSchema` constructor argument, a round-trip helper), and a pattern that
      * misses one is worse than useless — it reports a clean bill of health for a module it never
-     * looked at properly, which is what a narrower version of this did.
+     * looked at properly.
      *
      * The filter is applied afterwards, on what the type *is* rather than where it appears.
      */
@@ -35,7 +35,7 @@ object GsonKeepRules {
     private val DATA_CLASS = Regex("""data class (\w+)""")
     private val ENCLOSING = Regex("""^(?:internal |private )?(?:object|class) (\w+)""", RegexOption.MULTILINE)
 
-    /** Types the JVM and Kotlin provide, which R8 is not about to strip out from under us. */
+    /** Types of the JVM, Kotlin and Gson, and a type parameter: none is the module's own. */
     private val BUILT_IN = setOf(
         "Map", "List", "Set", "String", "Int", "Long", "Float", "Double", "Boolean", "Array", "Any",
         "MutableMap", "MutableList", "JsonObject", "JsonElement", "T"
@@ -70,8 +70,8 @@ object GsonKeepRules {
         if (parsed.isEmpty()) return
 
         // Fully qualified, because a keep rule matches a package too — and a rule for one package
-        // says nothing about a class in another. An earlier version of this checked whether the
-        // rules file merely *contained* a wildcard anywhere, which passed every module for free.
+        // says nothing about a class in another. That the rules file holds a wildcard somewhere is
+        // no proof either.
         val packageOf = sources.associate { file ->
             file to PACKAGE.find(file.readText())?.groupValues?.get(1).orEmpty()
         }
@@ -108,7 +108,8 @@ object GsonKeepRules {
 
     private fun DATA_CLASS_OF(type: String) = Regex("""data class $type[\s(]""")
 
-    /** ProGuard's globs: `**` spans packages, `*` stops at a dot. */
+    /** ProGuard's globs: `**` spans packages. A rule with a single `*` matches no class here, so a
+     *  type that only such a rule keeps is reported as not kept. */
     private fun String.toKeepRegex(): Regex =
         Regex(
             Regex.escape(this)

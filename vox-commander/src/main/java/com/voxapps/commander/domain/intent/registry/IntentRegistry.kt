@@ -1,8 +1,9 @@
 package com.voxapps.commander.domain.intent.registry
 
 /**
- * IntentRegistry: Central source of truth for categories and actions.
- * Optimized based on MacroDroid success logic.
+ * A fixed list of categories and their actions, which nothing reads. The vocabulary of the prompt,
+ * the rules and the handlers is [com.voxapps.commander.domain.intent.taxonomy.IntentTaxonomy],
+ * which takes its lists from [IntentCatalog].
  */
 object IntentRegistry {
     private val categories: Map<String, List<String>> = mapOf(

@@ -106,16 +106,16 @@ import java.util.concurrent.Executors
  *  here while the user decides retake vs. use-anyway (see [VisionScreen]'s `submit`). */
 private data class StitchCandidate(val text: String, val imageUri: String, val aiImageUri: String?)
 
+private const val VISION_FILE_PROVIDER_AUTHORITY = "com.voxapps.vision.fileprovider"
+
+/** The cache dir scan images are staged in for FileProvider sharing — vision's own store, no
+ *  relation to the directory of the same name in expenses' filesDir. */
+private const val SHARE_CACHE_DIR = "receipts"
+
 /** BATCH never runs OCR live (a fast tap-tap-tap capture loop — see
  *  [VoxOcrRequest.CAPTURE_MODE_BATCH]'s doc comment); STITCH always does, regardless of the request's
  *  own [VoxOcrRequest.produceOCR], since the continuity check needs text after every shot. SINGLE
  *  keeps [VoxOcrRequest.produceOCR]'s own meaning unchanged. */
-
-private const val VISION_FILE_PROVIDER_AUTHORITY = "com.voxapps.vision.fileprovider"
-
-/** The cache dir scan images are staged in for FileProvider sharing — vision's own store, no
- *  relation to expenses' filesDir dir of the same historical name. */
-private const val SHARE_CACHE_DIR = "receipts"
 private fun effectiveProduceOCR(captureMode: String, requestedProduceOCR: Boolean): Boolean = when (captureMode) {
     VoxOcrRequest.CAPTURE_MODE_BATCH -> false
     VoxOcrRequest.CAPTURE_MODE_STITCH -> true
@@ -123,34 +123,29 @@ private fun effectiveProduceOCR(captureMode: String, requestedProduceOCR: Boolea
 }
 
 /** Joins a stitch session's per-shot texts into the one combined string that goes out as
- *  [VoxOcrResult.rawText] — same `--- Page N ---` separator convention this codebase's other
- *  page-combining call sites use (see e.g. `LineItemsRescanCombiner.combineGroupText` in
- *  vox-expenses), so the LLM on the receiving end sees one clearly-segmented text and produces
- *  exactly one JSON result, never per-shot fragments. */
+ *  [VoxOcrResult.rawText], with [ContinuityMatcher.STITCH_SEAM_MARKER] at every join, so the LLM on
+ *  the receiving end sees one text that tells where its seams are, never per-shot fragments. */
 private fun combineStitchText(texts: List<String>): String =
     texts.joinToString(ContinuityMatcher.STITCH_SEAM_MARKER)
 
 /**
- * Camera capture -> on-device OCR (PaddleOCR via [VisionContainer.ocrEngineForZone]) -> editable text
- * field, then either a reply to whichever satellite asked Vision to scan on its behalf (when
- * [pendingRequest] is set), or — standalone use — one "send to X" button per installed satellite that
- * can receive a scan (see [ScanTargetDiscovery]), routing through that satellite's own scan-cleanup
- * LLM pipeline exactly like the pendingRequest reply does.
+ * Camera capture -> on-device OCR (PaddleOCR via [VisionContainer.ocrEngineForZone]) -> a reply
+ * through [OcrResultSender], either to whichever satellite asked Vision to scan on its behalf (when
+ * [pendingRequest] is set), or — standalone use — to the installed satellite the user picks before the
+ * first shot, out of those that can receive a scan (see [ScanTargetDiscovery]).
  *
- * Capture can be triggered manually (the FAB, always available whenever a target is chosen) or
- * automatically: an [ImageAnalysis] pass reuses [DocumentCropper.detectLiveBounds] on live preview
- * frames, and once a document is framed continuously for the user's configured
+ * Capture can be triggered manually (the FAB, shown once a target is chosen) or automatically: an
+ * [ImageAnalysis] pass reuses [DocumentCropper.detectLiveBounds] on live preview frames, and once a
+ * document is framed continuously for the user's configured
  * [VisionSettingsRepository.autoCaptureDelaySecondsFlow] (Manual disables this entirely — only the FAB
- * captures), capture fires on its own. Auto-capture only refills the recognized-text field, same as a
- * manual tap — sending/saving the note is still a deliberate final action, so a document left in frame
- * after a successful auto-scan can't cause a runaway loop of auto-submits (it can still re-trigger a
- * harmless re-scan; the framing timer requires the frame to first go bounds-less, or jump to a
- * different blob, before restarting the countdown). Both the live rectangle and auto-capture are
- * skipped entirely for [VoxOcrRequest.CAPTURE_MODE_STITCH] — each stitch shot is a deliberate
- * close-up of one segment of a larger document, not a whole framed page, so there's no full-page quad
- * to detect; stitch is manual-FAB-only. [DocumentCropper.crop] itself still runs for stitch shots same
- * as any other mode — its quad+perspective-warp path just finds nothing (safely) for a close-up and
- * falls through to its own bounding-rect-around-the-largest-blob fallback.
+ * captures), capture fires on its own. Whichever way it was triggered, a
+ * [VoxOcrRequest.CAPTURE_MODE_SINGLE] shot that yields a photo or a text goes out at once and ends the
+ * session, so a document left in frame after an auto-scan can't cause a runaway loop of auto-submits.
+ * [VoxOcrRequest.CAPTURE_MODE_BATCH] shows the live rectangle but leaves every shot to the FAB. Both
+ * the live rectangle and auto-capture are skipped entirely for [VoxOcrRequest.CAPTURE_MODE_STITCH] —
+ * each stitch shot is a deliberate close-up of one segment of a larger document, not a whole framed
+ * page, so there's no full-page quad to detect; stitch is manual-FAB-only, and its shots skip
+ * [DocumentCropper.crop] too (see `finishRecognition`).
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -191,13 +186,13 @@ fun VisionScreen(
     // the whole list goes out in one VoxOcrResult when the user taps Done.
     var batchUris by remember { mutableStateOf<List<String>>(emptyList()) }
     // STITCH: accumulates accepted shots' URIs and their already-OCR'd text in parallel (same index
-    // meaning in both lists) — see VoxOcrRequest.CAPTURE_MODE_STITCH's doc comment. stitchTexts holds
-    // each shot's FULL raw text — needed as-is so the NEXT shot's continuity/overlap check always
-    // compares against the true tail of what was actually photographed, not an already-trimmed
-    // version. stitchTrimmedTexts holds what actually goes into the final combined result: shot 0's
-    // full text, then each later shot with its physically-overlapping lead-in cut (see
-    // ContinuityMatcher.trimOverlap) so the rows the user deliberately re-photographed for overlap
-    // aren't duplicated in the output.
+    // meaning in all three lists) — see VoxOcrRequest.CAPTURE_MODE_STITCH's doc comment. stitchTexts
+    // holds each shot's FULL raw text; only the first-shot check in `submit` looks at it.
+    // stitchTrimmedTexts holds what actually goes into the final combined result, and its last entry is
+    // what the NEXT shot's continuity/overlap check compares against. Where that check finds the seam,
+    // the new shot goes in without its physically-overlapping lead-in and the shot before it loses its
+    // trailing noise (see ContinuityMatcher.alignForStitch), so the rows the user deliberately
+    // re-photographed for overlap aren't duplicated in the output.
     var stitchUris by remember { mutableStateOf<List<String>>(emptyList()) }
     var stitchTexts by remember { mutableStateOf<List<String>>(emptyList()) }
     var stitchTrimmedTexts by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -206,13 +201,13 @@ fun VisionScreen(
     var stitchRetakeCandidate by remember { mutableStateOf<StitchCandidate?>(null) }
     // Standalone mode's per-target speed dial (see the target-picker Row further down) synthesizes a
     // fake PendingScanRequest here once the user picks a target+mode, instead of duplicating the
-    // whole capture/batch/stitch state machine above for the "no real caller" case — every existing
-    // pendingRequest-driven branch below reads `effectivePendingRequest` instead of the raw parameter,
+    // whole capture/batch/stitch state machine above for the "no real caller" case — the
+    // pendingRequest-driven branches below read `effectivePendingRequest` instead of the raw parameter,
     // so a standalone target selection gets the exact same single/batch/stitch behavior a real
-    // satellite request would. The one place this still needs special-casing is the finish-vs-stay
-    // decision in LaunchedEffect(showScanSuccess), which checks the raw `pendingRequest` parameter —
-    // there's no real caller to hand control back to for a synthesized session, so it resets back to
-    // the target picker instead of finishing the Activity.
+    // satellite request would. The finish-vs-stay decisions in LaunchedEffect(showScanSuccess) and in
+    // cancelMultiShot check the raw `pendingRequest` parameter — there's no real caller to hand control
+    // back to for a synthesized session, so it resets back to the target picker instead of finishing the
+    // Activity.
     var standaloneTarget by remember { mutableStateOf<PendingScanRequest?>(null) }
     val effectivePendingRequest = pendingRequest ?: standaloneTarget
 
@@ -231,8 +226,8 @@ fun VisionScreen(
     // processing spinner below — set the instant capture succeeds (see captureAndRecognize's
     // onCaptured), well before crop/OCR finish, and cleared once isRecognizing flips back off.
     var capturedFrameBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    // Each shown frame is ~5MB; hand the previous one back as soon as the state has moved on —
-    // one frame later, so no draw that composed against it can still be in flight.
+    // Each shown frame is a full decoded capture; hand the previous one back as soon as the state has
+    // moved on — one frame later, so no draw that composed against it can still be in flight.
     var lastShownFrame by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(capturedFrameBitmap) {
         val previous = lastShownFrame
@@ -245,35 +240,30 @@ fun VisionScreen(
     var liveBounds by remember { mutableStateOf<DocumentCropper.LiveBounds?>(null) }
     // Pixel size of the camera preview box as actually laid out on screen — needed to correct
     // detectLiveBounds' normalized coordinates (0..1 of the *analysis* frame) for PreviewView's
-    // default FILL_CENTER crop. Confirmed on-device (logged both sides): the analysis frame is
-    // 1280x960 (rotated 90°, so 960x1280 upright — aspect 0.75), while the actual preview box
-    // measured 1184x2022 (aspect 0.586) — a real, sustained mismatch, not a one-off. FILL_CENTER
-    // crops ~11% off each side of the wider analysis frame to fill the narrower box, so drawing
-    // bounds as raw fractions of the full analysis frame (as if the whole frame were visible) placed
-    // the live rectangle wherever the *uncropped* frame's coordinates fell — visibly wrong, and
-    // increasingly wrong the further a detection was from center. See remapForPreviewCrop.
+    // FIT_CENTER letterboxing. The analysis frame's aspect ratio need not match this box's, and the
+    // letterbox bars take up the difference, so bounds drawn as raw fractions of the box would miss the
+    // document, the more so the further a detection is from center. See remapForPreviewCrop.
     var previewBoxSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     // Whole seconds remaining before auto-capture fires, or null when not counting down (Manual mode,
-    // or no document currently framed) — drives the small countdown label near the live rectangle
-    // overlay (see the Canvas block below) so a multi-second auto-capture delay doesn't read as Vision
-    // silently doing nothing.
+    // a batch or stitch session, no target picked yet, or no document currently framed) — drives the
+    // small countdown label near the live rectangle overlay (see the Canvas block below) so a
+    // multi-second auto-capture delay doesn't read as Vision silently doing nothing.
     var autoCaptureCountdownSeconds by remember { mutableStateOf<Int?>(null) }
     var engineReady by remember { mutableStateOf(false) }
-    // Shown right before finishing for any pendingRequest-driven scan (see `submit` below) — without
-    // this, the app just vanishes the instant a scan succeeds, with zero feedback that anything
-    // happened, especially jarring when the scan was triggered from a widget or another app.
+    // Shown once the reply of a camera scan is sent, by `submit` or by a batch/stitch Done tap (see both
+    // below) — without this, the app just vanishes the instant a caller's scan succeeds, with zero
+    // feedback that anything happened, especially jarring when the scan was triggered from a widget or
+    // another app.
     var showScanSuccess by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (!cameraGranted) requestCameraPermission { cameraGranted = it }
     }
 
-    // Clears any leftover recognized text from a previous scan (standalone or a different caller's
-    // request) as soon as a new/different pending request comes in via onNewIntent — without this,
-    // stale text from before sat in the field looking like it had already scanned something, and
-    // the auto-capture analyzer below (a stale-closure bug, fixed alongside this) never re-armed a
-    // fresh auto-submit for the new caller either. Runs on first composition too (a no-op, rawText
-    // already starts empty).
+    // Clears what the previous session left (its shots, their texts, the drawn rectangle, the countdown)
+    // whenever the request changes: a new one comes in via onNewIntent, or a standalone target is picked
+    // or dropped. Without this, the batch or stitch shots taken for one caller would go out in the reply
+    // to the next. Runs on first composition too (a no-op, all of these already start empty).
     LaunchedEffect(effectivePendingRequest) {
         rawText = ""
         lastScannedUri = null
@@ -286,15 +276,15 @@ fun VisionScreen(
         autoCaptureCountdownSeconds = null
     }
 
-    // Pre-warms the OCR engine (and, as a side effect, the OpenCV native lib) as soon as the camera
-    // is available, so the auto-capture analyzer below isn't racing an uninitialized native lib on
-    // its very first frames — the same ordering bug hit earlier with DocumentCropper.
+    // Pre-warms the OCR engine and the document corner detector as soon as the camera is available. The
+    // auto-capture analyzer and the capture button below both wait for engineReady, so neither reaches
+    // an engine that is still loading.
     LaunchedEffect(cameraGranted) {
         if (cameraGranted) {
             try {
                 container.ocrEngineForZone(currentZoneOrDefault(container))
-                // Best-effort; DocumentCropper.crop() falls back to classical detection on its own
-                // if this hasn't finished (or failed) by the time a photo is captured.
+                // Best-effort: init() logs a failed load and returns, and DocumentCropper then works with
+                // classical detection alone.
                 withContext(Dispatchers.IO) { DocumentCropper.init(context) }
                 engineReady = true
                 Logger.d("VisionScreen", "Engine pre-warm succeeded")
@@ -308,10 +298,9 @@ fun VisionScreen(
         LifecycleCameraController(context).apply {
             setEnabledUseCases(CameraController.IMAGE_CAPTURE or CameraController.IMAGE_ANALYSIS)
             imageCaptureFlashMode = flashMode
-            // Default analysis resolution (640x480) is too coarse for the document edges to form one
-            // continuous contour against a cluttered background — confirmed on-device: the largest
-            // contour found topped out around 3-4% of the frame, well under the detection threshold,
-            // versus a clean single-quad match at full capture resolution.
+            // The default analysis resolution is too coarse for the classical detection: against a
+            // cluttered background the document edges break up into contours that can each stay under
+            // the detection threshold (see DocumentCropper.DetectionSensitivity).
             imageAnalysisResolutionSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                 .setResolutionStrategy(
                     androidx.camera.core.resolutionselector.ResolutionStrategy(
@@ -323,26 +312,24 @@ fun VisionScreen(
         }
     }
 
-    // Discovered once — installed apps don't change within a single Activity lifetime. Every scan
-    // target's OcrResultReceiver unconditionally forwards to Commander's LLM hook for cleanup (no
-    // direct-save fallback), so without Commander installed there's nothing a "send to X" tap could
-    // actually accomplish — the targets themselves (Notes/Expenses/Calendar) are still discovered
-    // and shown, just dimmed with an explanatory toast on tap, rather than force-emptying the whole
-    // list with no explanation for why every button vanished.
+    // Discovered once each time this screen opens. Without Commander installed, the OcrResultReceivers
+    // of Notes, Expenses and Calendar turn away a scan sent from here, whatever the app's own scan
+    // level, so there's nothing a "send to X" tap could actually accomplish — the targets themselves
+    // are still discovered and shown, and picking a mode shows an explanatory toast, rather than
+    // force-emptying the whole list with no explanation for why every button vanished.
     val scanTargets = remember { ScanTargetDiscovery.discover(context) }
     val commanderInstalled = remember { VoxAppsDiscovery.isCommanderInstalled(context) }
 
     val stitchStrictnessSetting by container.settingsRepository.stitchContinuityStrictnessFlow.collectAsStateWithLifecycle(
         initialValue = VisionSettingsRepository.DEFAULT_STITCH_STRICTNESS
     )
-    // rememberUpdatedState since `submit` may be invoked from the auto-capture analyzer's closure
-    // below (registered once, never rebuilt) via `submitState` — see that closure's own doc comment
-    // for why a bare capture of a Compose-state-derived value would go stale there.
+    // Read by the stitch check at the moment it runs: in `submit` for a fresh shot, and in the
+    // use-anyway button further down.
     val stitchStrictnessState = rememberUpdatedState(ContinuityMatcher.strictnessFromSetting(stitchStrictnessSetting))
 
-    // Shared by the manual final button (pendingRequest case) and auto-capture's hands-free
-    // completion below. Standalone mode has no single "submit" action anymore — the user picks a
-    // destination button instead (see the Column of per-target buttons further down).
+    // Takes the result of every shot, from the capture button and from auto-capture alike: batch and
+    // stitch keep it for the session, a single shot goes out as the reply. Standalone shots come through
+    // here too, since the user picks a target before the first one (see the target picker further down).
     val submit: (String, String?, String?) -> Unit = { text, imageUri, aiImageUri ->
         when (effectivePendingRequest?.captureMode) {
             VoxOcrRequest.CAPTURE_MODE_BATCH -> {
@@ -355,7 +342,7 @@ fun VisionScreen(
                 if (imageUri != null) {
                     if (stitchTexts.isEmpty()) {
                         // First shot has nothing to compare against yet — always accepted, and nothing
-                        // to trim (it's the anchor every later shot's overlap gets measured against).
+                        // to trim (the second shot's overlap gets measured against it).
                         stitchUris = stitchUris + imageUri
                         stitchTexts = stitchTexts + text
                         stitchTrimmedTexts = stitchTrimmedTexts + text
@@ -387,10 +374,10 @@ fun VisionScreen(
             }
             else -> {
                 val trimmed = text.trim()
-                // showScanSuccess now gates finishActivity() by ~1.2s (see LaunchedEffect below)
-                // instead of it happening synchronously right here — without this guard, the
-                // still-live auto-capture analyzer can re-arm and fire again during that window,
-                // sending a second (or third...) OcrResultSender.send for the same scan.
+                // The session ends only after the confirmation has been on screen for a moment (see
+                // LaunchedEffect(showScanSuccess) below) — without this guard, another capture still
+                // under way when the reply goes out would deliver its result within that window and
+                // send a second reply for the same scan.
                 if (!showScanSuccess && (trimmed.isNotEmpty() || imageUri != null) && effectivePendingRequest != null) {
                     OcrResultSender.send(
                         context,
@@ -411,37 +398,27 @@ fun VisionScreen(
     val submitState = rememberUpdatedState(submit)
 
     // The batch/stitch session's single reply, fired once the user taps Done — reuses the same
-    // showScanSuccess/relaunch/finish sequence below unchanged. Batch never has text (see
-    // VoxOcrRequest.CAPTURE_MODE_BATCH); stitch joins every accepted shot's already-verified,
-    // already-overlap-trimmed text (stitchTrimmedTexts, not the raw stitchTexts — see
-    // ContinuityMatcher.trimOverlap) into one combined rawText (see combineStitchText) — the caller
-    // only ever sees one string, same as a plain single-shot reply, regardless of how many shots it
-    // took to build it.
+    // showScanSuccess/relaunch/finish sequence below. Batch sends one text for each photo (see
+    // VoxOcrResult.rawTexts); stitch joins every accepted shot's overlap-trimmed text
+    // (stitchTrimmedTexts, not the raw stitchTexts — see ContinuityMatcher.alignForStitch) into one
+    // combined rawText (see combineStitchText) — the caller only ever sees one string, same as a plain
+    // single-shot reply, regardless of how many shots it took to build it.
     val completeMultiShot: () -> Unit = {
         if (effectivePendingRequest != null && !showScanSuccess) {
             when (effectivePendingRequest.captureMode) {
                 // Batch capture itself never runs OCR live (effectiveProduceOCR forces it off, so the
                 // capture loop above stays fast) — instead every accepted photo gets OCR'd right here,
-                // once, the moment the user taps Done. This still runs inside Vision's own foreground
-                // Activity (the tap that triggered it), so it can't hit the background-execution walls
-                // a caller-side headless relaunch does (see VoxOcrResult.rawTexts' doc comment) — the
-                // old design sent imageUris only and made every caller relaunch Vision once per photo
-                // afterward, which is exactly what those walls block.
+                // once, the moment the user taps Done. That tap happens in Vision's own foreground
+                // Activity, so the work doesn't meet the background-execution limits that a caller would
+                // meet if it relaunched Vision once per photo (see VoxOcrResult.rawTexts' doc comment).
                 VoxOcrRequest.CAPTURE_MODE_BATCH -> if (batchUris.isNotEmpty()) {
                     isRecognizing = true
                     scope.launch {
                         val texts = batchUris.map { uriString ->
                             try {
-                                // skipCrop deliberately left false (the default) here, unlike stitch
-                                // below. An earlier attempt set this true on the theory that re-cropping
-                                // an already-cropped image was triggering a native OpenCV SIGSEGV —
-                                // wrong theory: the actual crash (confirmed via on-device tombstones) is
-                                // inside PaddleOCR's own preprocessing resize step, which runs either
-                                // way, and skipCrop=true made it *more* likely to hit by feeding that
-                                // resize step the larger near-full-resolution image instead of crop()'s
-                                // smaller, normalized output. Batch sessions completed successfully
-                                // (notes created) with skipCrop=false before that change; keep this
-                                // path as it was confirmed working.
+                                // The staged photo is what crop() made of the shot at capture. skipCrop
+                                // is left at its default, false, so the text is read off a second crop()
+                                // of it, while the reply carries the staged photo itself.
                                 val (text, _, _) = recognizeExistingImage(context, container, android.net.Uri.parse(uriString), produceOCR = true)
                                 text
                             } catch (t: Throwable) {
@@ -464,8 +441,8 @@ fun VisionScreen(
                     }
                 }
                 VoxOcrRequest.CAPTURE_MODE_STITCH -> if (stitchUris.isNotEmpty()) {
-                    // Stitch's text is already fully assembled live (combined on every accepted shot),
-                    // so sending the reply is near-instant — without a deliberate pause here, the live
+                    // Stitch's text is already recognized and trimmed, shot by shot, and is only joined
+                    // here, so sending the reply is near-instant — without a deliberate pause, the live
                     // camera preview would jump straight to the success overlay with no processing cue
                     // at all, unlike batch (which visibly freezes for as long as its OCR loop takes).
                     // This gives both modes the same "camera froze, something happened" moment.
@@ -489,13 +466,11 @@ fun VisionScreen(
             }
         }
     }
-    // Discards the in-progress session without ever sending a reply — nothing was staged
-    // caller-side yet (unlike the old per-shot-round-trip design), so there's nothing for the
-    // caller to clean up; the already-cropped cache files are simply left for the OS to reclaim,
-    // same acceptable-risk tradeoff already made elsewhere for an abandoned in-flight scan. A real
-    // caller's session finishes the Activity same as before; a synthesized standalone target
-    // selection just returns to the target picker instead — there's no caller to hand control back
-    // to, and the user likely wants to try a different target or mode.
+    // Discards the in-progress session without ever sending a reply — the photos reach the caller with
+    // the reply alone, so there's nothing for the caller to clean up; the staged cache files are simply
+    // left for the OS to reclaim. A real caller's session finishes the Activity; a synthesized
+    // standalone target selection just returns to the target picker instead — there's no caller to
+    // hand control back to, and the user likely wants to try a different target or mode.
     val cancelMultiShot: () -> Unit = {
         batchUris = emptyList()
         stitchUris = emptyList()
@@ -545,14 +520,13 @@ fun VisionScreen(
     val flashModeState = rememberUpdatedState(flashMode)
     // The analyzer callback below is registered once inside LaunchedEffect(cameraController), which
     // never re-runs (cameraController's identity never changes) — a bare `pendingRequest` reference
-    // in that closure would freeze at whatever it was on the *first* composition. If Vision started
-    // standalone (null) and a satellite's request arrived later via onNewIntent, or a second request
-    // from a different caller arrived while Vision was already open, the stale closure either never
-    // auto-submitted at all, or would have submitted back to the wrong caller. rememberUpdatedState
-    // keeps this read live.
+    // in that closure would freeze at whatever it was on the *first* composition. A satellite's request
+    // that arrives later via onNewIntent would then never auto-capture after a standalone start (null),
+    // or would be captured with the mode and options of the request that came before it.
+    // rememberUpdatedState keeps this read live.
     val pendingRequestState = rememberUpdatedState(effectivePendingRequest)
-    // Blocks the analyzer from auto-firing another shot while a stitch retake decision is pending —
-    // same reasoning as showScanSuccessState below, just for a different "camera should pause" state.
+    // Keeps the analyzer still while a stitch retake decision is pending, as showScanSuccessState above
+    // does once a reply is sent.
     val stitchRetakeCandidateState = rememberUpdatedState(stitchRetakeCandidate)
     val sensitivitySetting by container.settingsRepository.autoTriggerSensitivityFlow.collectAsStateWithLifecycle(
         initialValue = VisionSettingsRepository.DEFAULT_SENSITIVITY
@@ -573,11 +547,11 @@ fun VisionScreen(
         cameraController.imageCaptureFlashMode = flashMode
     }
 
-    // Runs the analyzer off the main thread — Canny+findContours on a 1280x960 frame is heavy enough
-    // that doing it on the main executor (the old setup) caused a periodic hitch every analysis tick,
-    // capping how often it was safe to run detection. CameraX's ImageAnalysis defaults to
-    // STRATEGY_KEEP_ONLY_LATEST, so a background executor naturally self-paces to whatever this device
-    // can actually process — no manual throttle needed to avoid queueing up stale frames.
+    // Runs the analyzer off the main thread — Canny+findContours on an ANALYSIS_RESOLUTION frame is heavy
+    // enough that on the main executor it would hitch the UI on every analysis tick. CameraX's
+    // ImageAnalysis defaults to STRATEGY_KEEP_ONLY_LATEST, so a background executor naturally self-paces
+    // to whatever this device can actually process — no manual throttle needed to avoid queueing up
+    // stale frames.
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(analysisExecutor) {
         onDispose { analysisExecutor.shutdown() }
@@ -585,22 +559,20 @@ fun VisionScreen(
 
     LaunchedEffect(cameraController) {
         // Wall-clock timestamp (millis) of the moment a document was first detected in the current
-        // continuous framing — 0L means "not currently counting down" (no document framed, or it was
-        // just reset because the framing jumped to a different blob). Replaces the old tick-counter
-        // (`stability[0]`/`armed[0]`) now that the delay is a user-facing number of seconds rather than
-        // an implicit analyzer-tick count — see VisionSettingsRepository.autoCaptureDelaySecondsFlow.
+        // continuous framing — 0L means "not currently counting down" (no document framed, no request
+        // to capture for yet, or auto-capture just fired). A jump of the framing to a different blob
+        // starts it over at the current time. The user's delay counts from here — see
+        // VisionSettingsRepository.autoCaptureDelaySecondsFlow.
         val framedSinceMs = longArrayOf(0L)
         val lastAnalysisAt = longArrayOf(0L)
         var lastBounds: DocumentCropper.LiveBounds? = null
         // Raw-detection-vs-raw-detection agreement gate for what's actually drawn — separate from
-        // [lastBounds]'s auto-capture-countdown bookkeeping below. Confirmed on-device (screen
-        // recording + per-frame pixel analysis of the drawn box's position): findLargestBlobRect's
-        // "biggest bright blob wins" heuristic can pick a *different* candidate blob almost every tick
-        // in a cluttered scene (the document one frame, a bright patch of background the next), making
-        // the displayed rectangle teleport between unrelated positions rather than tracking one object
-        // — e.g. one real recording's box left-edge jumped 1200px -> 1032px -> 56px -> 56px -> 1040px
-        // within under 2 seconds. Only accepting a new position once two consecutive raw detections
-        // agree filters out exactly that kind of one-tick fluke without needing a better detector.
+        // [lastBounds]'s auto-capture-countdown bookkeeping below. DocumentCropper's blob fallback
+        // judges each frame on its own, so in a cluttered scene it can pick a *different* candidate blob
+        // almost every tick (the document one frame, a bright patch of background the next), which would
+        // make the displayed rectangle teleport between unrelated positions rather than track one object.
+        // Only moving it once two consecutive raw detections agree filters out exactly that kind of
+        // one-tick fluke without needing a better detector.
         var lastRawBounds: DocumentCropper.LiveBounds? = null
         var consecutiveMisses = 0
         val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -630,7 +602,7 @@ fun VisionScreen(
             lastAnalysisAt[0] = now
 
             // Rotated (upright) analysis-frame aspect ratio — needed to correct for PreviewView's
-            // FILL_CENTER crop before the detected box is drawn. Captured before image.close() below.
+            // FIT_CENTER letterboxing before the detected box is drawn. Captured before image.close() below.
             val analysisAspect = if (fixedRotationDegrees == 90 || fixedRotationDegrees == 270) {
                 image.height.toFloat() / image.width.toFloat()
             } else {
@@ -650,8 +622,8 @@ fun VisionScreen(
                 // See nativeCvLock's doc comment — serializes this against finishRecognition's own
                 // OpenCV/OCR calls so no two threads are ever inside native OpenCV code at once. This
                 // callback isn't a suspend function, hence runBlocking (safe here — see the doc comment).
-                // ONNX inference itself isn't behind this lock (it's a separate native library from
-                // OpenCV, no shared state to race), only the OpenCV Mat work classical detection needs.
+                // The ML corner detector runs inside detectLiveBounds, so its ONNX inference holds this
+                // lock as well.
                 runBlocking {
                     nativeCvLock.withLock {
                         yPlaneToGrayMat(image, fixedRotationDegrees).let { mat ->
@@ -672,19 +644,15 @@ fun VisionScreen(
             }
 
             // Compose state writes and captureAndRecognize (which drives the camera + calls back into
-            // Compose state) hop back to main — only the OpenCV Mat work above runs off-thread.
+            // Compose state) hop back to main — only the frame analysis above runs off-thread.
             mainExecutor.execute {
                 // The live rectangle itself is shown regardless of pendingRequest — standalone users
-                // get the same framing feedback — but only the "scan for another satellite" flow has a
-                // single, already-known destination to auto-capture *and auto-submit* to. Standalone
-                // always needs a deliberate tap on one of the target buttons: there's no way to
-                // auto-decide which of N installed targets to send to, and auto-capturing here anyway
-                // would just mean the eventual target-button tap re-captures a second photo, discarding
-                // this one.
-                // Corrected for PreviewView's crop before anything downstream (stability tracking,
+                // get the same framing feedback before they pick a target — but auto-capture needs a
+                // request, a satellite's or the one a picked target makes: without one there's no
+                // destination to send the photo to.
+                // Corrected for PreviewView's letterboxing before anything downstream (stability tracking,
                 // auto-capture countdown, drawing) touches it — see previewBoxSize's doc comment and
-                // remapForPreviewCrop. null here means the raw detection, once cropped to what's
-                // actually visible, doesn't survive at all (entirely outside the visible region).
+                // remapForPreviewCrop. null here means this frame gave no detection.
                 val correctedBounds = bounds?.let { remapForPreviewCrop(it, analysisAspect, previewBoxSize) }
                 if (correctedBounds == null) {
                     // A few consecutive misses (not just one) before clearing the drawn box — a
@@ -750,13 +718,11 @@ fun VisionScreen(
                             if (recognizing) {
                                 isRecognizing = true
                             } else {
-                                // Not cleared immediately — confirmed via screen recording that
-                                // CameraX's Preview briefly renders an unrotated (raw sensor
-                                // orientation) frame right as it resumes after a capture on this
-                                // device, regardless of PreviewView's implementation mode. Keeping the
-                                // opaque freeze overlay up a little longer than strictly needed hides
-                                // that resume glitch instead of exposing it the instant recognition
-                                // finishes.
+                                // Not cleared immediately — CameraX's Preview can briefly render an unrotated
+                                // (raw sensor orientation) frame right as it resumes after a capture,
+                                // regardless of PreviewView's implementation mode. Keeping the opaque freeze
+                                // overlay up a little longer than strictly needed hides that resume glitch
+                                // instead of exposing it the instant recognition finishes.
                                 scope.launch {
                                     delay(350)
                                     capturedFrameBitmap = null
@@ -902,19 +868,17 @@ fun VisionScreen(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             PreviewView(ctx).apply {
-                                // PERFORMANCE (the default) renders via TextureView, which on some
-                                // devices briefly shows a single unrotated (raw sensor orientation)
-                                // frame while the Preview use case rebinds after a capture — visible as
-                                // the live feed flashing sideways for an instant. COMPATIBLE renders via
-                                // SurfaceView instead, which doesn't hit this — confirmed via a screen
-                                // recording showing the sideways flash mid-batch-session, between shots.
+                                // With PERFORMANCE (the default, SurfaceView where the device supports it)
+                                // some devices briefly show a single unrotated (raw sensor orientation)
+                                // frame while the Preview use case rebinds after a capture — visible as the
+                                // live feed flashing sideways for an instant. COMPATIBLE always renders via
+                                // TextureView; auto-capture also holds its freeze overlay over the resume
+                                // (see its onRecognizing above).
                                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                                 // Default (FILL_CENTER) crops the preview to fill this box, cropping
-                                // off whatever doesn't fit its aspect ratio. Confirmed on-device that
-                                // box's measured aspect (e.g. 1184x2022) routinely differs from the
-                                // analysis stream's own aspect (e.g. 960x1280 upright) — FILL_CENTER's
-                                // crop meant the live detection box (computed against the *full*
-                                // analysis frame) didn't line up with what FILL_CENTER actually chose
+                                // off whatever doesn't fit its aspect ratio. The box's aspect need not match
+                                // the analysis stream's own, and the live detection box (computed against
+                                // the *full* analysis frame) wouldn't line up with what FILL_CENTER chose
                                 // to show. FIT_CENTER shows the whole frame letterboxed instead of
                                 // cropping it, which remapForPreviewCrop's math assumes.
                                 scaleType = PreviewView.ScaleType.FIT_CENTER
@@ -925,10 +889,9 @@ fun VisionScreen(
                     )
                     val bounds = liveBounds
                     if (bounds != null) {
-                        // Now that detection runs on a background executor (see
-                        // LaunchedEffect(cameraController) above) it updates several times a second
-                        // instead of every 400ms — animating each edge smooths those updates into
-                        // continuous motion instead of the rectangle visibly snapping each tick.
+                        // The box moves in steps, at most one per analysis tick (see
+                        // LaunchedEffect(cameraController) above) — animating each edge smooths those updates
+                        // into continuous motion instead of the rectangle visibly snapping each tick.
                         val animSpec = tween<Float>(ANALYSIS_INTERVAL_MS.toInt())
                         val animatedLeft by animateFloatAsState(bounds.left, animSpec, label = "boundsLeft")
                         val animatedTop by animateFloatAsState(bounds.top, animSpec, label = "boundsTop")
@@ -1011,9 +974,8 @@ fun VisionScreen(
                     // captureAndRecognize) — well before OCR itself finishes — so this appears
                     // immediately after the live rectangle vanishes on trigger, instead of leaving a
                     // gap where the preview just looks like it's doing nothing. Drawn last so it also
-                    // covers the FAB above. Shown for standalone target-button taps too, not just the
-                    // pendingRequest FAB/auto-capture — captureAndRecognize always drives isRecognizing
-                    // the same way regardless of caller.
+                    // covers the FAB above. A batch/stitch Done tap shows it too — completeMultiShot sets
+                    // isRecognizing itself.
                     if (isRecognizing) {
                         val frozenFrame = capturedFrameBitmap
                         Box(
@@ -1037,9 +999,9 @@ fun VisionScreen(
                                     // batch/stitch Done tap — capturedFrameBitmap gets cleared back to
                                     // null right after each shot's own OCR finishes, long before Done is
                                     // ever tapped), this scrim is the ONLY thing standing between the
-                                    // viewer and the live preview — a translucent alpha here let the
-                                    // still-moving camera feed show right through it, undermining the
-                                    // whole point of freezing on Done. Fully opaque in that case instead.
+                                    // viewer and the live preview — a translucent alpha here would let the
+                                    // still-moving camera feed show right through it, undermining the whole
+                                    // point of freezing on Done. Fully opaque in that case instead.
                                     .background(Color.Black.copy(alpha = if (frozenFrame != null) 0.35f else 1f)),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1128,9 +1090,8 @@ private fun HeadlessOcrScreen(
 
     LaunchedEffect(pendingRequest) {
         // One retry per source, because the very first detection inference after a cold engine start
-        // can fail where the identical input then succeeds — the live-camera path never sees this
-        // (it pre-warms the engine before the first real capture), and this path has no camera to
-        // hide a warm-up behind. A cancellation is not a failure and must propagate, or a superseding
+        // can fail where the identical input then succeeds, and with no camera on this path the user
+        // can't take the shot again. A cancellation is not a failure and must propagate, or a superseding
         // request's cancel would trigger a ghost retry.
         suspend fun recognizeOnceRetried(source: String): Triple<String, String?, String?> = try {
             recognizeExistingImage(
@@ -1214,9 +1175,9 @@ private fun HeadlessOcrScreen(
     }
 }
 
-/** Universal "it worked" confirmation for every pendingRequest-driven scan — shown for a beat right
- *  before [VisionScreen]'s `submit` finishes the activity, since that path otherwise gives the user
- *  zero feedback before the app disappears (especially jarring when triggered from a widget). */
+/** "It worked" confirmation for every camera scan, shown for a beat after its reply goes out and before
+ *  [VisionScreen] finishes the activity or returns to the target picker, since the user would otherwise
+ *  get zero feedback before the app disappears (especially jarring when triggered from a widget). */
 @Composable
 private fun ScanSuccessOverlay(text: String) {
     Box(
@@ -1248,23 +1209,11 @@ internal suspend fun currentZoneOrDefault(container: VisionContainer): String =
  *  produce the exact same (text, imageUri, aiImageUri) shape regardless of where the bitmap came
  *  from. Throws on failure — callers already wrap this in their own try/catch.
  *
- *  [skipCrop] bypasses [DocumentCropper.crop] entirely, using [bitmap] as-is — for
- *  [VoxOcrRequest.CAPTURE_MODE_STITCH] specifically. Two things independently point at [crop]'s own
- *  OpenCV pipeline (Canny/GaussianBlur/findContours) as the source of the native SIGSEGV crash
- *  confirmed on-device during stitch testing: (1) both crash tombstones captured so far show the
- *  *identical* 8-frame libopencv_imgproc/libopencv_core backtrace, on two different threads, one of
- *  them captured while the live-preview analyzer — the only other native-OpenCV caller — was
- *  provably disabled for the whole session (stitch mode turns it off entirely, see
- *  [VisionScreen]'s class doc comment), ruling out [nativeCvLock]'s analyzer-vs-capture race as the
- *  cause of *this* crash; (2) a close-up stitch shot is exactly the kind of image (no full document
- *  boundary, often small/oddly-proportioned after any crop) most likely to hit a degenerate case in
- *  that pipeline. Since stitch never needed document-boundary detection in the first place (each shot
- *  is a deliberate close-up of a segment, not a whole page), skipping [crop] entirely for stitch both
- *  sidesteps the crash and matches what stitch actually needs — regardless of the exact faulting
- *  instruction inside OpenCV, which the stripped release .so gives no symbols for. Single/batch still
- *  call [crop] normally; if the same crash ever surfaces there too, the fix is a defensive
- *  dimension/sanity check inside [DocumentCropper.crop] itself before it touches Canny/findContours,
- *  not another mode-specific bypass. */
+ *  [skipCrop] bypasses [DocumentCropper.crop] entirely, using [bitmap] as-is. A
+ *  [VoxOcrRequest.CAPTURE_MODE_STITCH] shot sets it: stitch never needs document-boundary detection
+ *  (each shot is a deliberate close-up of a segment, not a whole page), and [crop]'s fallback, a cut to
+ *  the bounding box of one blob in the frame, could trim text off the segment. For a headless request
+ *  the caller decides, through [VoxOcrRequest.skipCrop]. Single/batch shots go through [crop]. */
 private suspend fun finishRecognition(
     context: Context,
     container: VisionContainer,
@@ -1276,9 +1225,7 @@ private suspend fun finishRecognition(
     val zone = currentZoneOrDefault(container)
     val engine = container.ocrEngineForZone(zone)
     // See nativeCvLock's doc comment — serializes this against the live-preview analyzer's own
-    // OpenCV calls so no two threads are ever inside native OpenCV code at once. Kept even though
-    // skipCrop now removes the only known trigger for stitch specifically — batch/single still call
-    // crop() and still benefit from this serialization against the analyzer.
+    // OpenCV calls so no two threads are ever inside native OpenCV code at once.
     val cropped = if (skipCrop) {
         bitmap
     } else {
@@ -1328,16 +1275,15 @@ private suspend fun finishRecognition(
     Logger.d("VisionScreen", "Recognizing with zone=$zone")
     // Same lock as the crop step above — the OCR engine's own native OpenCV/inference work must not
     // overlap the live-preview analyzer either. Wrapped in our own withContext(Dispatchers.IO) (rather
-    // than relying on whatever dispatcher finishRecognition happens to be called from) so lock/unlock
-    // are guaranteed to run on the same thread regardless of caller — nested withContext calls on the
-    // same dispatcher instance don't redispatch, so engine.recognize()'s own internal
-    // withContext(Dispatchers.IO) stays on this exact thread too.
+    // than relying on whatever dispatcher finishRecognition happens to be called from) so the
+    // bitmap and row work around the PaddleOCR run stays off the caller's thread too:
+    // engine.recognize() switches to Dispatchers.IO for that run alone.
     val text = if (produceOCR) {
         withContext(Dispatchers.IO) {
             nativeCvLock.withLock {
                 // The lock covers the whole cascade rather than each pass: the renderings are
-                // native CV work too, and a retry only ever happens while the preview is already
-                // frozen on the captured frame.
+                // native CV work too, and a retry holds up no moving preview: it is frozen on the
+                // captured frame, and a headless request has none.
                 if (tableMode) {
                     ReadingCascade.read(cropped) { engine.recognize(it, tableMode = true) }
                 } else {
@@ -1374,12 +1320,10 @@ private suspend fun recognizeExistingImage(
     } finally {
         // Unlike captureAndRecognize's bitmap (which stays alive on screen as the frozen-frame
         // overlay), nothing outside this function ever holds a reference to this one — safe to
-        // recycle immediately rather than waiting on GC. Matters specifically for a batch/stitch
-        // Done-tap loop calling this several times in a row: each full-resolution (~4064x3048,
-        // ~48MB decoded) bitmap left for the GC to eventually reclaim accumulates real native-heap
-        // pressure across iterations. Confirmed on-device: a 4-photo batch's completion loop
-        // finished photo 1 cleanly, then the whole process died with a native (Binder-death, no
-        // Java stack trace) crash starting photo 2.
+        // recycle immediately rather than waiting on GC. Matters specifically for a batch Done tap and a
+        // multi-source headless request, which call this several times in a row: each full-resolution
+        // bitmap left for the GC to eventually reclaim accumulates real native-heap pressure across
+        // iterations, and enough of them end the process.
         if (!bitmap.isRecycled) bitmap.recycle()
     }
 }
@@ -1414,8 +1358,8 @@ private fun captureAndRecognize(
         object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
                 // fixedRotationDegrees (not image.imageInfo.rotationDegrees) drives the actual
-                // correction — logging CameraX's own live value alongside it purely to keep the
-                // mismatch visible if it ever recurs. See backCameraSensorOrientation's doc comment.
+                // correction — logging CameraX's own live value alongside it purely to keep a mismatch between
+                // the two visible. See backCameraSensorOrientation's doc comment.
                 Logger.d("VisionScreen", "Capture succeeded, size=${image.width}x${image.height} format=${image.format} cameraXRotation=${image.imageInfo.rotationDegrees} fixedRotation=$fixedRotationDegrees")
                 val bitmap = imageProxyToBitmap(image, fixedRotationDegrees)
                 image.close()

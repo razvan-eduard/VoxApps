@@ -32,9 +32,9 @@ class NotesApplication : Application(), VoxLlmQueueHost {
     override fun onCreate() {
         super.onCreate()
         container = NotesContainer(this)
-        // Re-assert the WorkManager schedule on every process start (idempotent via
-        // ExistingPeriodicWorkPolicy.UPDATE) so a setting change made while the process was dead is
-        // still honored.
+        // Re-assert the WorkManager schedules on every process start. For the auto-merge, idempotent
+        // via ExistingPeriodicWorkPolicy.UPDATE, this is also what makes a restored interval take
+        // effect: the restore writes it to the settings, and nothing else reschedules for it.
         CategoryAutoMergeScheduler.reschedule(this, container.settingsRepository.getSnapshot().scheduledMergeInterval)
         PendingLlmRequestScheduler.ensureScheduled(this)
         WidgetMidnightRefreshScheduler.ensureScheduled(this)
@@ -54,10 +54,11 @@ class NotesApplication : Application(), VoxLlmQueueHost {
             }
             .launchIn(CoroutineScope(SupervisorJob() + Dispatchers.Default))
 
-        // Push a corrected schema to Commander's cache the instant it goes stale — the same
-        // verified-event push vox-expenses does for its categories. Two things stale it here: the
-        // chosen voice rung (asksModel and the template both follow it) and the category names the
-        // full rung's template embeds. drop(1) skips the initial-load emission on both.
+        // Push a corrected schema to Commander's cache the instant one of two things stales it: the
+        // chosen voice rung (asksModel and the template both follow it), or the category names that
+        // the full rung's template embeds. vox-expenses pushes its own the same way. The language,
+        // which that template names too, is not watched. drop(1) skips the initial-load emission on
+        // both.
         container.settingsRepository.settingsFlow
             .map { it.voiceLlmLevel }
             .distinctUntilChanged()
@@ -73,9 +74,10 @@ class NotesApplication : Application(), VoxLlmQueueHost {
     }
 
     /**
-     * Composed by the flow, exactly as the on-demand fetch composes it — a pushed schema and a
-     * fetched one describing different arrangements is the failure this one declaration exists to
-     * prevent. The flow reads the current categories itself; the rung comes from the setting.
+     * Composed by the flow, exactly as the on-demand fetch in VoxCommandReceiver composes it. The
+     * composition is written out in both places, so a change to one alone leaves a pushed schema and
+     * a fetched one describing different arrangements. The flow reads the current categories itself;
+     * the rung comes from the setting.
      */
     private suspend fun pushVoiceSchema() {
         val settings = container.settingsRepository.getSnapshot()

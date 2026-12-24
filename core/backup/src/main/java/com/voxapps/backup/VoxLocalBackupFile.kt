@@ -28,14 +28,14 @@ data class VoxLocalBackupPayload(val domainJson: JSONObject, val attachmentUris:
 /**
  * Writes/reads a single-domain backup file in exactly the shape Vox Hub's own `BackupZipWriter`/
  * `HubScreen.readExportDocument` produce and consume — a file saved locally from inside one app is
- * importable via Hub, and vice versa. Deliberately a duplicate of that logic (see
- * [VoxBackupDocument]'s doc comment for why), not a shared dependency Hub is refactored onto.
+ * importable via Hub, and vice versa. A duplicate of that logic, not a shared dependency, so a
+ * change of the format goes into both (as with [VoxBackupDocument]).
  */
 object VoxLocalBackupFile {
 
     /** [attachmentZipEntries] keys are the literal nested zip-entry names (e.g.
-     *  `"$domain-attachments.zip"`, or Expenses' legacy `"expenses-receipts.zip"`) — same convention
-     *  as [com.voxapps.hub.domain.backup.BackupZipWriter], mirrored here. */
+     *  `"$domain-attachments.zip"`, or Expenses' `"expenses-receipts.zip"`) — same convention as
+     *  [com.voxapps.hub.domain.backup.BackupZipWriter], mirrored here. */
     fun write(
         outputStream: OutputStream,
         contentResolver: ContentResolver,

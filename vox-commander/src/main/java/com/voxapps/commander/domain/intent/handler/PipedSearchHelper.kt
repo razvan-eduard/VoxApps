@@ -16,8 +16,9 @@ import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 /**
- * Searches for videos using a Piped API instance and opens the first result
- * in LibreTube (which intercepts YouTube URLs and plays them).
+ * Searches for videos using a Piped API instance and opens the first result as a
+ * youtu.be URL, in the target app (LibreTube, for one, intercepts such URLs and
+ * plays them) or, without one, in whichever app Android picks for the URL.
  *
  * This enables "play direct" functionality: search → get first video → play.
  */
@@ -60,7 +61,8 @@ object PipedSearchHelper {
 
     /**
      * Searches for a query on Piped API, gets the first video ID,
-     * and opens it as a youtu.be URL that LibreTube will intercept and play.
+     * and opens it as a youtu.be URL in [targetPackage], or in the app that Android picks for the
+     * URL when that is null.
      *
      * Returns true if a video was found and the intent was launched.
      */

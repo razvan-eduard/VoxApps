@@ -12,7 +12,7 @@ import kotlin.reflect.full.memberProperties
 class CommanderExportHandlerTest {
 
     /**
-     * The secrets no longer live on [com.voxapps.commander.data.preferences.AppSettings] — they come
+     * The secrets do not live on [com.voxapps.commander.data.preferences.AppSettings] — they come
      * from the encrypted store as [Credentials]. A backup that quietly carried empty keys would look
      * exactly like a backup made without them, and would only be found out on the restore that was
      * supposed to bring them back.
@@ -39,7 +39,8 @@ class CommanderExportHandlerTest {
         assertEquals("openai-key", restored.engineApiKeys["OPENAI"])
         assertEquals(mapOf("brave" to "brave-key"), restored.searchProviderApiKeys)
 
-        // ...and the single-key fields are still written, so an older build can restore this file.
+        // ...and the single-key fields are written too, so a build that knows those alone can
+        // restore this file.
         assertEquals("openai-key", restored.apiKey)
         assertEquals("picovoice-key", restored.picovoiceAccessKey)
     }
@@ -68,8 +69,8 @@ class CommanderExportHandlerTest {
 
     @Test
     fun `a backup from a build that still carried the Gemini fields imports cleanly`() {
-        // Fields a retired engine wrote into old exports; Gson drops what AppSettings no longer
-        // declares, so the file must parse and every surviving field must come through.
+        // An export can hold fields that AppSettings does not declare, here those of a retired
+        // engine. Gson drops them, so the file must parse and every other field must come through.
         val legacyJson = """
             {"aiProcessor":"OPENAI","apiKey":"openai-key",
              "geminiApiKey":"gemini-key","geminiIncompatible":true,

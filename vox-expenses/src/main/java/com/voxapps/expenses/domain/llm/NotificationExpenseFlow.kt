@@ -33,10 +33,10 @@ private const val RENAME_MATCH_LEVEL = 2
  * What the model said, unless it said nothing.
  *
  * Blank counts as nothing, which is the whole point: a model with no answer for a field supplies an
- * empty string as readily as it omits the key, and `?:` catches only the omission. A reply carrying
- * `"vendor": ""` therefore used to overwrite a vendor the device had already read out of the
- * notification's own characters — leaving a record anonymous enough to be held back from a user who
- * had asked for it to be filed.
+ * empty string as readily as it omits the key, and `?:` catches only the omission. An empty string
+ * that passed for an answer would stand where the device read a value out of the notification's own
+ * characters. [NotificationExpenseParseResultParser] hands a blank on as null too; the check here
+ * does not lean on that.
  */
 private fun String?.orRead(fallback: String?): String? =
     this?.takeIf { it.isNotBlank() } ?: fallback
@@ -51,8 +51,9 @@ data class CapturedNotification(
     val amount: Double?,
     val vendor: String?,
     val bank: String?,
-    /** The currency the message states, read from its own characters. It outranks the model's
-     *  answer for the same reason the amount does: it was never in doubt. */
+    /** The currency the message states, read from its own characters. A record made from this
+     *  reading takes it. A reply comes without the reading, so a record made from an answer does
+     *  not. */
     val currency: String?,
     val templateHash: String?,
     val direction: TransactionDirection?,
@@ -61,8 +62,9 @@ data class CapturedNotification(
      *  app announces their own money moving. A figure arriving from it is a payment by
      *  declaration, not by inference. */
     val fromStarredBank: Boolean = false,
-    /** The system delivered this notification with its body withheld (its code-protection guard).
-     *  There was never a text to read — a different fact from a text that carried no figure. */
+    /** What reached the listener is the gutted shape: the fixed sentence of the system's
+     *  code-protection guard, or a title without a body. A missing figure then says nothing about
+     *  what was sent — a different fact from a whole message that carried no figure. */
     val redacted: Boolean = false,
     /** The source notification's key, carried so a redacted stub can point back at the shade copy
      *  it will be recovered from — and dismiss it once recovered. */
@@ -77,10 +79,14 @@ data class CapturedNotification(
  * what the sentence *means* — whether money left the account or arrived in it — is not in the
  * figures, and no rule written for it survives contact with the next bank's wording.
  *
- * So it is never guessed. The template memory answers where a person has already confirmed this
- * sentence shape, and that is the only thing that makes a reading complete here. Everything short of
- * it waits in the review queue — which is also how the memory learns, since approving an entry
- * confirms its template and the next message of that shape needs no one.
+ * So the device does not read it out of the sentence, it goes by what a person has said. A reading
+ * with a figure is complete where the template memory knows this sentence shape as money going out
+ * and, for a shape the memory does not know, where the settings say which way to assume or the
+ * source is a starred bank, which counts as money going out where the settings assume nothing. What
+ * is kept short of that waits in the review queue — which is also how the memory learns, since
+ * approving an entry confirms the template it carries. At the level that asks a model, every
+ * capture goes to it instead, and a record filed from its answer takes the direction the answer
+ * gives, unless a person has taught one for the shape.
  *
  * Both halves run through here. What stays outside is what is about the *request* rather than the
  * record: whether a failed reply is worth retrying, and marking the notification handled — both
@@ -94,8 +100,8 @@ class NotificationExpenseFlow(
     private val suppressed: ScanPreParse? = null,
     /**
      * The bank this app resolved deterministically, carried through the request rather than trusted
-     * to come back: the prompt asks the model to echo it character-for-character, which is exactly
-     * the kind of instruction a model drops or garbles.
+     * to come back: the prompt does not ask for it, since an instruction to echo a name
+     * character-for-character is exactly the kind a model drops or garbles.
      */
     private val knownBank: String? = null
 ) : RecordFlowSpec<CapturedNotification, CapturedNotification, NotificationExpenseParseResultParser.Parsed> {
@@ -124,18 +130,21 @@ class NotificationExpenseFlow(
         val assumed = ExpensesSettings.assumedDirectionOf(settings.notificationAssumedDirection)
         return DeterministicReading(
             fields = input,
-            // An amount is what tells a payment from an advertisement, so by default a message
-            // without one is nothing to keep — that, rather than a list of rules, is what makes a
-            // promotional message harmless. Some senders do announce a payment and leave the sum
-            // out, though, and for those the capture is worth keeping unfinished; it is opt-in
-            // because the cost of being wrong is every promotion landing in review.
-            // A message the system delivered gutted is also worth keeping: there is no figure to
-            // find because the OS withheld the body, and the review list is where a person supplies
-            // what the device was never shown.
+            // An amount is what tells a payment from an advertisement that names no price, so where
+            // no model is asked a message without one is by default nothing to keep — that, rather
+            // than a list of rules, is what makes such an advertisement harmless there. Some
+            // senders do announce a payment and leave the sum out, though, and for those the
+            // capture is worth keeping unfinished; it is opt-in because the cost of being wrong is
+            // every promotion landing in review.
+            // A message that came without its body is also worth keeping: a figure can have stood
+            // in what never arrived, and the review list is where a person supplies what the device
+            // was never shown.
             usable = hasAmount || input.redacted || settings.captureAmountlessPayments,
             // Proved means: how much, and which way the money went. A shape a person has taught
-            // says so itself; otherwise this flow assumes nothing and waits — unless the user has
-            // said what to assume, which is the only thing that lets an untaught shape through.
+            // says so itself, and completes the reading where it says that money went out; one
+            // taught as incoming, or both ways, waits. For any other shape this flow assumes
+            // nothing and waits — unless the source is a starred bank or the user has said what to
+            // assume. Nothing else completes it.
             // Never complete without a figure, whatever else is known: an assumption may supply a
             // direction, but nothing here may supply the sum.
             complete = hasAmount && when {
@@ -151,12 +160,13 @@ class NotificationExpenseFlow(
     }
 
     /**
-     * What to write when nothing has been taught, or null to wait for a person.
+     * What to write where nothing else names a direction, or null where the settings assume
+     * nothing.
      *
-     * Only ever consulted for a shape the memory has no verdict on: a taught template outranks it,
-     * and so does a direction the model returned. The assumption is safe to offer only because it
-     * is not final — [commit] links the record to the shape that produced it, so correcting the
-     * direction once is the confirmation that shape never had.
+     * Consulted last: the direction of an answer that the level applies outranks it, and so does
+     * the taught one that a reading carries. The assumption is safe to offer only because it is not
+     * final — [commit] links a record made from a reading to the shape that produced it, so
+     * correcting the direction once is the confirmation that shape never had.
      */
     private suspend fun assumedDirection(): TransactionDirection? =
         ExpensesSettings.assumedDirectionOf(
@@ -220,9 +230,10 @@ class NotificationExpenseFlow(
      * What the answer said and the record did not take.
      *
      * A rung that writes none of the answer still heard it, and throwing it away would make the
-     * round trip pointless — so it waits on the record as a chip somebody can accept. The amount is
-     * offered only where the message itself proved none: where it did, the answer is not a second
-     * opinion worth showing, it is a misreading of a number that was already legible.
+     * round trip pointless — so it waits on the record as a chip somebody can accept, all but the
+     * direction, for which there is no chip. The amount is offered only where the message itself
+     * proved one, since the record then holds that figure and not the answer's. Where the message
+     * proved none, the record has the answered amount.
      */
     private suspend fun offerWhatWasNotWritten(
         recordId: Long,
@@ -247,9 +258,9 @@ class NotificationExpenseFlow(
     }
 
     /**
-     * Nothing here is deliberate on anyone's part — no one pressed anything — so a record is only
-     * ever written where the person has already said what this kind of message means, and asked for
-     * those to be filed.
+     * Nothing here is deliberate on anyone's part — no one pressed anything — so this flow writes a
+     * new record only where the person has asked for captures to be filed unseen. The policy asks
+     * this of a reading, and [commit] of an answer.
      */
     override suspend fun autoAcceptWhenProven(): Boolean =
         container.settingsRepository.getSnapshot().autoAcceptNotificationExpenses
@@ -283,26 +294,17 @@ class NotificationExpenseFlow(
             date = null,
             time = null,
             items = emptyList(),
-            // Named rather than defaulted. Three sources, in order of what they are worth: a
-            // direction the model returned, then one a person taught for this shape, then the
-            // assumption — and if there is none, the type's own default stands, which is the case
-            // this flow only reaches for a shape already confirmed as outgoing.
+            // Named rather than defaulted. An answer that the level applies always has one: the
+            // direction taught for this shape, which parse puts in the place of the model's, else
+            // the model's, read as outgoing where the reply leaves it out. Without such an answer
+            // it is the taught direction that the reading carries, then the assumption. Where there
+            // is neither, the payment is filed as outgoing: the source is a starred bank, or the
+            // level does not apply the answer.
             direction = head?.direction
                 ?: f?.direction
                 ?: assumedDirection()
                 ?: TransactionDirection.OUTGOING
         )
-        // Two conditions, and the record is filed only when both hold.
-        //
-        // The parser already refuses a payment without an amount; identifiable is the other half of
-        // that gate. A reply naming neither a title nor a vendor identifies nothing, and filing it
-        // unseen leaves a record its owner can only puzzle over.
-        //
-        // And the setting decides whether an answer may be filed at all without being seen. It is
-        // asked here rather than left to the policy because only the delivery half of this flow
-        // reaches this point: the policy consults autoAcceptWhenProven when a capture is dispatched,
-        // and a reply arriving later never passes through it. Losing that made every answered
-        // notification file itself whatever the setting said.
         // Before anything is decided about this capture: it may be the second announcement of a
         // payment already filed, in which case it has nothing to create and everything to add.
         secondNoticeOf(record)?.let { foldedInto ->
@@ -310,6 +312,18 @@ class NotificationExpenseFlow(
             return foldedInto
         }
 
+        // An answer is filed only when two conditions hold. A capture that comes here without one
+        // was judged by the policy.
+        //
+        // The parser already refuses a payment without an amount; identifiable is the other half of
+        // that gate. A record with neither a title nor a vendor identifies nothing, and filing it
+        // unseen leaves its owner something to puzzle over. The title falls back to the name of the
+        // default category, so an answer that names nothing passes wherever there is a category.
+        //
+        // And the setting decides whether an answer may be filed at all without being seen. The
+        // policy asks it when a capture is dispatched, but a reply arriving later never passes
+        // through the policy: without the question here, an answered notification would file itself
+        // whatever the setting says.
         val identifiable = !record.title.isNullOrBlank() || !record.vendor.isNullOrBlank()
         if (parsed != null && !(identifiable && autoAcceptWhenProven())) {
             Logger.d(
@@ -329,8 +343,11 @@ class NotificationExpenseFlow(
             // Both halves of the message: a wallet puts the shop in the title and the card in the
             // body, and which half carries the tail is not something to assume.
             sourceText = listOfNotNull(f?.title, f?.text).joinToString(" "),
-            // The message's own characters proved the figures; a curated list recognised the names;
-            // whatever neither settled is what the model was asked for.
+            // The message's own characters proved the figures. The names count as matched: a
+            // curated list recognised them, or the shop is the field that the bank or the figure
+            // left over, or the bank is the name of the starred app. What is left is what the model
+            // was asked for. A reply comes without the reading, so there an amount or a vendor that
+            // the device settled counts as answered.
             origins = mapOf(
                 FieldOrigin.PROVED to buildSet {
                     if (f?.amount != null) add(ExpenseOrigins.FIELD_AMOUNT)
@@ -353,7 +370,8 @@ class NotificationExpenseFlow(
         kept = Kept.RECORD
         container.expensesStateManager.learnNamesFrom(record.vendor, record.bank, fromScan = false)
         offerWhatWasNotWritten(newId, parsed, headApplied, f?.amount != null)
-        // The same link the model path writes, so editing the record still teaches its template.
+        // Links the record to the template of its sentence, so editing it teaches that template. A
+        // reply comes without the reading, so a record written from one gets no link.
         f?.templateHash?.let { container.templateDirectionMemory.linkRecord(newId, it) }
         Logger.d(
             TAG,
@@ -369,8 +387,8 @@ class NotificationExpenseFlow(
     ) {
         val settings = container.settingsRepository.getSnapshot()
         val f = reading?.fields
-        // No early return on a missing amount any more: the entry is exactly what the review list
-        // is for, and the figure is the one thing a person supplies there in a second.
+        // No early return on a missing amount: the entry is exactly what the review list is for,
+        // and the figure is the one thing a person supplies there in a second.
         val amount = parsed?.totalAmount ?: f?.amount
         val category = container.expensesRepository.defaultCategory()
         // A payment already filed does not also belong in the review queue: the entry would be a
@@ -423,10 +441,11 @@ class NotificationExpenseFlow(
                 // A capture the platform delivered gutted keeps its link to the shade copy — the
                 // one place the payment still exists whole, and the place it can be recovered from.
                 redactedStub = f?.redacted == true,
-                // Kept for every entry, not only a redacted one: it is how a repeat capture of the
-                // same still-shade notification is recognised and folded instead of duplicated (see
-                // PendingNotificationExpenseRepository.mergeBySourceKey), and how approving or
-                // dismissing this entry can take its source notification out of the shade too.
+                // Kept whenever the reading is at hand, not only for a redacted entry: it is how a
+                // repeat capture of the same still-shade notification is recognised and folded
+                // instead of duplicated (see mergeBySourceKey), and how approving or dismissing
+                // this entry can take its source notification out of the shade too. An entry queued
+                // from a reply has no reading, and so no key.
                 sourceKey = f?.sourceKey
             )
         )
@@ -459,8 +478,9 @@ class NotificationExpenseFlow(
     }
 
     /**
-     * The words known to be true, in the order they identify the record. Deliberately not a sentence
-     * — a phrase would have to be composed, and composing is the one thing this path refuses to do.
+     * The first of the words known to be true, in the order they identify the record. Deliberately
+     * not a sentence — a phrase would have to be composed, and composing is the one thing this path
+     * refuses to do.
      */
     private fun title(vendor: String?, bank: String?, category: String?): String? =
         listOfNotNull(

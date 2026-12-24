@@ -6,7 +6,7 @@ import org.junit.Test
 
 /**
  * Tests for [WakeWordProfile] JSON (de)serialization. Uses real org.json
- * (see the org.json testImplementation in app/build.gradle.kts).
+ * (see the org.json testImplementation in vox-commander/build.gradle.kts).
  */
 class WakeWordProfileTest {
 

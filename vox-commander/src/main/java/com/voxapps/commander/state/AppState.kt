@@ -25,9 +25,9 @@ data class AppState(
     val modelFilterLang: String,
     val activeVoiceModelId: String?,
     val activeWakeModelId: String?,
-    /** The custom model the current voice selection would load, if one was imported for it. Was
-     *  two fields, each named after an engine that happened to accept imports — so a third such
-     *  engine had nowhere to put its path, and readers picked between them by file extension. */
+    /** The path in the single import slot of the current voice engine, or null where that is empty.
+     *  One field for whichever engine is selected, so a new engine that accepts imports needs none
+     *  of its own. A named import is stored under its own id and does not show here. */
     val customVoiceModelPath: String?,
 
     // --- INTENT SETTINGS ---
@@ -74,9 +74,9 @@ data class AppState(
     val appAliasRules: List<com.voxapps.commander.data.preferences.AppAliasRule> = emptyList(),
     
     // --- API SETTINGS ---
-    /** The encrypted store's contents, carried whole rather than unpacked into loose fields:
-     *  the UI reads credentials the same way it reads every other piece of state, through
-     *  [AppStateManager], and there is one thing to pass on when it needs them all. */
+    /** The API keys of the encrypted store, carried whole rather than unpacked into loose fields:
+     *  the UI can read a credential through [AppStateManager] like the rest of its state, and there
+     *  is one thing to pass on when it needs them all. */
     val credentials: com.voxapps.commander.data.preferences.Credentials,
     
     // --- RUNTIME STATE ---
@@ -133,8 +133,9 @@ data class AppState(
             // of the engine (the shared GPU state), never a processor key.
             val voiceEngineKey = voiceProcessor
 
-            // A directory-packaged engine keeps one custom model per language; a single-file engine
-            // keeps one. Both live under the engine's own key, so the selection resolves its own.
+            // The engine's single import slot: an engine whose models are per language has one for
+            // each language, any other engine has one in all. A named import is stored under its
+            // slugged id and is not looked up here.
             val customVoiceModelPath = settings.getCustomModelPath(
                 voiceEngineKey,
                 modelFilterLang.takeIf {
@@ -143,13 +144,12 @@ data class AppState(
             )
 
             /*
-             * Ready means "this engine has something to run with", and what that takes is declared.
+             * Ready means "this engine has something to run with", and what that takes is declared:
+             * the runtime of the engine says whether it needs a file. A chain of engine names here
+             * would judge an engine it does not list by a model that engine does not own.
              *
-             * It used to be asked as a chain of names: Google and the Whisper API answered true by
-             * being listed, Vulkan by being listed again, and everything else was sorted into
-             * "whisper-like" or "vosk-like" by file extension — which read the *whisper* custom path
-             * for any engine that was not zip-packaged, so a third local engine would have been
-             * judged by a model it does not own.
+             * One that needs a file is ready when the file of its import slot is there, or, with an
+             * empty slot, when the active model is marked as downloaded.
              */
             val voiceModelReady = when (
                 com.voxapps.commander.data.remote.RemoteModelRegistry.runtimeOf(voiceEngineKey)

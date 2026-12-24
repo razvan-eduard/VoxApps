@@ -61,10 +61,9 @@ class PorcupineWakeWordEngine(
         /**
          * The SDK's own keyword list, asked rather than restated.
          *
-         * This was thirteen hand-written lines mapping a spoken phrase to
-         * [Porcupine.BuiltInKeyword] — the same thirteen `models.json` lists as this engine's
-         * models, and the same thirteen the enum already declares. Three copies of one list, and
-         * the enum is the only one that cannot drift from what the library actually supports.
+         * `models.json` names this engine's models by these keywords, and a map written here would
+         * be one more list to keep in step. [Porcupine.BuiltInKeyword] is the only one that cannot
+         * drift from what the library actually supports.
          *
          * The enum spells a phrase `HEY_GOOGLE`; a wake word is written "hey google".
          */
@@ -101,11 +100,9 @@ class PorcupineWakeWordEngine(
             val builder = Porcupine.Builder()
                 .setAccessKey(accessKey)
 
-            // Porcupine detects a keyword compiled into the library. The engine used to fall
-            // back to a custom `.ppn` file in assets, scanning for one on every load — but none is
-            // bundled, nothing writes one, and a `.ppn` is licence-locked to the account that
-            // generated it, so that branch could never run. It is gone rather than kept as a
-            // promise the app cannot keep.
+            // Porcupine detects a keyword compiled into the library, and this engine takes no
+            // other. There is no branch for a custom `.ppn` file: none is bundled, nothing writes
+            // one, and a `.ppn` is licence-locked to the account that generated it.
             val builtInKeyword = builtInKeyword(wakeWord)
             if (builtInKeyword == null) {
                 Logger.log(

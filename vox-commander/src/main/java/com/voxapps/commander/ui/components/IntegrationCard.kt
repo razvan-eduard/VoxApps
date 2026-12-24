@@ -72,14 +72,12 @@ import com.voxapps.commander.domain.service.toOAuthConfig
 /**
  * One declared API integration: what it is, whether it is connected, and whether that is still true.
  *
- * Written once, for whatever `api_integrations.json` declares. The screen this replaces had a single
- * hand-written Spotify card — its title, its status strings and its client-id flow were all
- * Spotify's, and the registry exposed no way to enumerate anything else, so a second integration in
- * the file rendered nowhere at all.
+ * Written once, for whatever `api_integrations.json` declares: every entry with an `auth` block
+ * gets a card. An entry without one has nothing to connect, and draws nothing.
  *
- * "Connected" also meant something weaker than it looked: a token present in local storage. A
- * revoked or expired one still showed green. Here the state comes from the token *and* from asking
- * the service, which is what [probeSpec] is for.
+ * "Connected" on the button means only that the app holds a token, and a revoked or expired one can
+ * look the same. Whether the service accepts it is asked of the service itself, through a
+ * [ProbeSpec], and shown above the button; an entry that names no endpoint shows nothing there.
  */
 @Composable
 fun IntegrationCard(
@@ -276,7 +274,9 @@ fun IntegrationCard(
 }
 
 /**
- * Probes with the stored token and, if the service rejects it, refreshes once and asks again.
+ * Probes with the stored token and, if the service rejects it, asks [OAuth2Manager] for a valid one
+ * and probes once more. That one is new only when the expiry time of the stored token is near or
+ * past; a token rejected before then comes back as it is.
  *
  * An access token expiring is ordinary — that is what refresh tokens are for — so a single 401 is
  * not yet an answer. What makes it worth distinguishing is that the two failures need opposite
@@ -296,14 +296,12 @@ private suspend fun probeWithRefresh(
     val config = integration.auth?.toOAuthConfig(integration.id) ?: return false
     if (clientId.isBlank() || settingsRepo.getServiceRefreshTokenSync(integration.id).isNullOrBlank()) return false
 
-    // Two things this call gets right that doing it by hand did not.
+    // The call blocks on network I/O and picks no thread of its own, so it runs on the caller's —
+    // which here is the composition's, i.e. Main. There a refresh throws
+    // NetworkOnMainThreadException and counts as failed, hence Dispatchers.IO.
     //
-    // It blocks on network I/O and picks no thread of its own, so it runs on the caller's — which
-    // here is the composition's, i.e. Main. That threw NetworkOnMainThreadException, whose message
-    // is null, so the log read "token refresh exception: null" and named nothing.
-    //
-    // And it returns the token from memory. Persistence is fire-and-forget (`AppScope.io.launch`),
-    // so reading the store straight after a refresh hands back the *previous* token — which is
+    // It returns the token from memory. Persistence is fire-and-forget (`AppScope.io.launch`), so
+    // reading the store straight after a refresh can hand back the *previous* token — which is
     // rejected exactly as the expired one was, making a successful refresh look like a failed one.
     val token = withContext(Dispatchers.IO) { OAuth2Manager.getValidAccessToken(config, clientId) }
         ?: return false
@@ -314,10 +312,9 @@ private suspend fun probeWithRefresh(
 /**
  * Asks for the client id a service's OAuth application issues.
  *
- * Everything here is declared: the portal to create the application at, the setup steps (as
- * translation keys, so they stay translated), and the redirect URI to paste — which comes from the
- * declaration rather than being written out again, as it was, in a string the dialog could not
- * verify.
+ * The declaration supplies the portal to create the application at, the setup steps (as translation
+ * keys, so they stay translated), and the redirect URI to paste. That URI is the same field the
+ * authorisation sends, so the two cannot differ, as a copy written out in a translation could.
  */
 @Composable
 private fun ClientIdDialog(

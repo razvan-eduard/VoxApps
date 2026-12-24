@@ -42,9 +42,8 @@ data class LogViewerStrings(
     val noLogsLabel: String
 )
 
-/** The ring-buffer viewer originally embedded in Commander's Advanced settings tab — Clear/Copy/
- *  Share actions plus a chronological list, newest first (capped at [Logger]'s 100-entry buffer).
- *  Shared so every app's Logs settings tab looks identical. */
+/** The viewer of [Logger]'s ring buffer — Clear/Copy/Share actions plus the entries that the buffer
+ *  holds, newest first. Shared so every app's Logs settings tab looks identical. */
 @Composable
 fun LogViewerCard(
     logs: List<Logger.LogEntry>,

@@ -22,16 +22,18 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Standard "document scanner" technique: find the largest four-sided contour in the photo (the
- * paper's edges against the background) and perspective-warp it flat, so OCR runs on just the
- * document instead of the whole scene (background clutter otherwise gets detected as text too — see
- * the Connect Four board-game card mixed into an early test scan). Uses OpenCV's `imgproc` module,
- * already built from source and linked via `:vendor:ppocr-sdk` for the OCR pipeline itself — no new
- * native dependency.
+ * Finds the document in a photo (the paper's edges against the background) and perspective-warps it
+ * flat, so OCR runs on just the document instead of the whole scene (background clutter otherwise
+ * gets detected as text too). Uses the OpenCV build that is linked via `:vendor:ppocr-sdk` for the
+ * OCR pipeline itself — no new native dependency.
  *
- * Best-effort: if no clear four-sided document boundary is found (cluttered background, document
- * doesn't fill enough of the frame, curled/torn edges), falls back to the original, uncropped bitmap
- * rather than failing the scan — a wrong crop would be worse than no crop.
+ * [crop] tries the ML corner detector first (see [DocQuadDetector]), then the best-scoring
+ * four-sided contour ([findDocumentQuad]), then a plain crop to the bounding rect of a document-like
+ * blob ([findLargestBlobRect]).
+ *
+ * Best-effort: if none of them finds a document (cluttered background, document doesn't fill enough
+ * of the frame, curled/torn edges), falls back to the original, uncropped bitmap rather than failing
+ * the scan — a wrong crop would be worse than no crop.
  */
 object DocumentCropper {
 
@@ -40,25 +42,25 @@ object DocumentCropper {
 
     /**
      * Fallback threshold for [crop]'s bounding-rect crop, once the stricter quad+perspective-warp
-     * path below finds nothing — confirmed on-device, a real photo taken in dim/uneven lighting can
-     * fragment the paper's outer edge enough that it never closes into a clean 4-corner contour even
-     * though the document is clearly, generously framed (one such shot topped out at ~7.6% by
-     * [MIN_AREA_FRACTION]'s stricter accounting), which previously meant [crop] silently returned the
-     * *entire, uncropped* photo instead of any crop at all. Lower than [MIN_AREA_FRACTION] since a
-     * plain bounding-rect crop only trims background, it doesn't correct perspective/skew, so being
-     * looser here is lower-risk than accepting a loose quad for the perspective warp would be.
+     * path below finds nothing. Dim or uneven lighting can fragment the paper's outer edge enough
+     * that it never closes into a clean 4-corner contour, even though the document is clearly,
+     * generously framed; without this crop, OCR would then get the *entire, uncropped* photo. Lower
+     * than [MIN_AREA_FRACTION] since a plain bounding-rect crop only trims background, it doesn't
+     * correct perspective/skew, so being looser here is lower-risk than accepting a loose quad for
+     * the perspective warp would be.
      */
     private const val FALLBACK_MIN_AREA_FRACTION = 0.05
 
     /**
-     * User-adjustable trigger threshold for [hasDocumentQuad]'s live-preview check: analysis frames are
-     * lower-resolution and less sharp (no focus lock, unlike a deliberate capture) — confirmed on-device,
-     * the same scene that crops cleanly at capture resolution topped out well under 10% of the frame
-     * during live analysis, and how well-formed that contour is depends heavily on lighting/background
-     * contrast, which varies a lot per user/scene. LOW = fewer false triggers but may miss real documents
-     * in poor contrast; HIGH = catches more real documents but is more likely to fire on background
-     * clutter. A missed auto-capture just leaves the manual "Scan" button; a false trigger just fires a
-     * capture a bit early — neither is catastrophic, so this is a user preference, not a fixed constant.
+     * User-adjustable trigger threshold for the classical checks of [detectLiveBounds]; a box from the
+     * ML detector is not held to it. Analysis frames are lower-resolution and less sharp (no focus
+     * lock, unlike a deliberate capture), so a scene that crops cleanly at capture resolution can give
+     * a much smaller contour there, and how well-formed that contour is depends heavily on
+     * lighting/background contrast, which varies a lot per user/scene. LOW = fewer false triggers but
+     * may miss real documents in poor contrast; HIGH = catches more real documents but is more likely
+     * to fire on background clutter. A missed auto-capture just leaves the manual "Scan" button; a
+     * false trigger just fires a capture a bit early — neither is catastrophic, so this is a user
+     * preference, not a fixed constant.
      */
     enum class DetectionSensitivity(internal val minAreaFraction: Double) {
         LOW(0.15),
@@ -82,13 +84,13 @@ object DocumentCropper {
     @Volatile
     private var docQuadRunner: DocQuadOrtRunner? = null
 
-    /** Loads the ML corner-detection model (see [DocQuadDetector]) — best-effort, called once
-     *  during Vision's engine pre-warm alongside the OCR engine itself. [crop] falls back to the
-     *  classical quad/blob detectors below unconditionally if this hasn't been called, or failed. */
     /** Whether the ML corner detector finished loading — lets callers (the live analyzer) decide
      *  whether it's worth paying for a color bitmap conversion on this tick at all. */
     fun isMlDetectorLoaded(): Boolean = docQuadRunner != null
 
+    /** Loads the ML corner-detection model (see [DocQuadDetector]) — best-effort, called during a
+     *  camera screen's engine pre-warm alongside the OCR engine itself. [crop] falls back to the
+     *  classical quad/blob detectors below unconditionally if this hasn't been called, or failed. */
     fun init(context: Context) = synchronized(this) {
         // Both camera screens call this on their own dispatcher; without the lock two concurrent
         // first calls each build a runner and one ONNX session is never closed.
@@ -122,8 +124,9 @@ object DocumentCropper {
             }
             // Quad detection needs the full boundary to close into 4 clean corners — dim/uneven
             // lighting can fragment it even when the document is clearly, generously framed (see
-            // FALLBACK_MIN_AREA_FRACTION's doc comment). A plain axis-aligned crop to the largest
-            // blob's bounding rect is still strictly better than keeping the whole background.
+            // FALLBACK_MIN_AREA_FRACTION's doc comment). A plain axis-aligned crop to the bounding
+            // rect of a document-like blob is still strictly better than keeping the whole
+            // background.
             findLargestBlobRect(gray, FALLBACK_MIN_AREA_FRACTION)?.let { rect ->
                 // The same margin the warp keeps, here limited by the photograph's own edges since
                 // an axis-aligned crop can only take pixels that exist.
@@ -155,18 +158,18 @@ object DocumentCropper {
      * Finds the best-matching document box for the live "found it" overlay rectangle and
      * auto-capture-by-framing, in priority order: (1) the ML corner detector on [colorBitmapForMl]
      * if the caller supplied one and the model is loaded — by far the most reliable, since it isn't
-     * fooled by cluttered/low-contrast backgrounds the way classical edge detection is (confirmed
-     * on-device: classical detection matched the *entire frame* as "the document" against a busy rug
-     * background); (2) the same corner-angle-scored classical quad detection [crop] uses on [gray]
-     * (an already single-channel, *upright* frame — the caller is expected to have rotated it to
-     * match what's on-screen); (3) the looser classical blob heuristic, for a document extending past
-     * the frame's edge (a long receipt, common when the camera is held close) that never closes into
-     * a 4-cornered contour no matter the detector.
+     * fooled by cluttered/low-contrast backgrounds the way classical edge detection is, which can
+     * match the *entire frame* as "the document" against a busy background; (2) the same
+     * corner-angle-scored classical quad detection [crop] uses on [gray] (an already single-channel,
+     * *upright* frame — the caller is expected to have rotated it to match what's on-screen); (3) the
+     * looser classical blob heuristic, for a document extending past the frame's edge (a long receipt,
+     * common when the camera is held close) that never closes into a 4-cornered contour no matter the
+     * detector.
      *
-     * [colorBitmapForMl] is intentionally optional and caller-throttled (see VisionScreen's analyzer
-     * — ML inference is meaningfully heavier per-frame than the classical checks, so it's only worth
-     * building the color bitmap this needs every few ticks, not every single one) — pass `null` on
-     * ticks where the caller wants the cheap classical-only path instead.
+     * [colorBitmapForMl] is intentionally optional and caller-throttled: ML inference is meaningfully
+     * heavier per-frame than the classical checks, so once the model is loaded both camera screens
+     * analyse less often (see `ML_ANALYSIS_INTERVAL_MS`) and pass a color bitmap on each of those
+     * ticks. Pass `null` where the caller wants the cheap classical-only path instead.
      */
     fun detectLiveBounds(gray: Mat, sensitivity: DetectionSensitivity, colorBitmapForMl: Bitmap? = null): LiveBounds? {
         val width = gray.cols().toFloat()
@@ -221,10 +224,9 @@ object DocumentCropper {
 
     /** Above this fraction of the frame, a blob is more likely to be a dominant background region
      *  (wall, floor, out-of-focus clutter filling most of the shot) than a document a user is
-     *  deliberately framing — confirmed on-device: a photo of assorted cables/furniture with no
-     *  document in it produced a single near-full-frame "boxy enough" blob that passed the
-     *  rectangularity check, since a big enough contiguous same-brightness region is often roughly
-     *  rectangular in outline even when it isn't a document at all. */
+     *  deliberately framing. The rectangularity check alone lets such a blob through, since a big
+     *  enough contiguous same-brightness region is often roughly rectangular in outline even when it
+     *  isn't a document at all. */
     private const val MAX_AREA_FRACTION = 0.85
 
     /** A book/document photographed close to perpendicular has a bounded width:height ratio — never
@@ -238,15 +240,13 @@ object DocumentCropper {
      *  and [crop]'s fallback (a plain bounding-rect crop when the stricter quad detection below finds
      *  nothing).
      *
-     *  Previously picked the single largest contour by area alone — confirmed on-device (screen
-     *  recordings + per-frame analysis of the drawn live-preview box, across two separate test passes)
-     *  that in a cluttered scene this regularly won on an irregular patch of background instead of the
-     *  actual document, and that adding a rectangularity check alone still wasn't enough (a large
-     *  enough contiguous clutter region can still look "boxy"). Candidates now have to clear an area
-     *  range (not too small, not suspiciously close to filling the whole frame), an aspect-ratio bound,
-     *  and the rectangularity bar — and among survivors, the one closest to frame *center* wins rather
-     *  than the largest, since a user actively framing something keeps it roughly centered and raw
-     *  size stops being a useful tiebreaker once every survivor already looks plausibly document-shaped. */
+     *  Candidates have to clear an area range (not too small, not suspiciously close to filling the
+     *  whole frame), an aspect-ratio bound, and the rectangularity bar. The largest contour of a
+     *  cluttered scene can be an irregular patch of background instead of the actual document, and a
+     *  rectangularity check alone isn't enough (a large enough contiguous clutter region can still
+     *  look "boxy"). Among survivors, the one closest to frame *center* wins rather than the largest,
+     *  since a user actively framing something keeps it roughly centered and raw size stops being a
+     *  useful tiebreaker once every survivor already looks plausibly document-shaped. */
     private fun findLargestBlobRect(gray: Mat, minAreaFraction: Double): Rect? {
         val blurred = Mat()
         val thresholded = Mat()
@@ -300,7 +300,7 @@ object DocumentCropper {
     private const val MIN_RECT_CORNER_ANGLE_DEG = 60.0
     private const val MAX_RECT_CORNER_ANGLE_DEG = 120.0
 
-    /** A document's aspect ratio (long edge / short edge) is bounded for the same reason
+    /** A document's aspect ratio (height / width, as framed) is bounded for the same reason
      *  [MAX_ASPECT_RATIO] exists for the blob fallback — rules out thin slivers that could otherwise
      *  still pass the corner-angle check (a long, narrow, genuinely 4-cornered sliver is still not a
      *  document). */
@@ -314,18 +314,16 @@ object DocumentCropper {
      *
      * Adapted (Apache-2.0, GPLv3-compatible) from the corner-scoring approach in
      * [MakeACopy](https://github.com/egdels/makeacopy)'s `OpenCVUtils.detectDocumentCornersWithOpenCV`.
-     * Earlier version here picked the first 4-corner match among the 5 largest raw contours by area
-     * alone — confirmed on-device (screen recordings across several test passes) that this let the
-     * live rectangle latch onto whatever technically-4-cornered shape happened to be biggest, not
-     * necessarily the most document-*shaped* one. This version instead: (1) uses adaptive Canny
-     * thresholds derived from the frame's own median brightness rather than fixed constants, so the
-     * edge map isn't tuned for one lighting condition; (2) morphologically closes the threshold mask
-     * first (kernel size scaled to image size) to bridge small gaps in the paper's outer edge before
-     * edge detection, instead of dilating the edge map after; (3) scores every valid 4-corner
-     * candidate by [rectScore] (how close each corner actually is to 90°, hard-rejecting anything
-     * outside [MIN_RECT_CORNER_ANGLE_DEG]..[MAX_RECT_CORNER_ANGLE_DEG]) combined with normalized area,
-     * and picks the single *best*-scoring candidate across all contours rather than the first match
-     * among the largest few.
+     * It (1) takes the mask from Otsu's threshold and the Canny thresholds from the frame's own mean
+     * brightness rather than from fixed constants, so the edge map isn't tuned for one lighting
+     * condition; (2) morphologically closes the threshold mask first (kernel size scaled to image
+     * size) to bridge small gaps in the paper's outer edge before edge detection; (3) scores every
+     * valid 4-corner candidate by [rectScore] (how close each corner actually is to 90°,
+     * hard-rejecting anything outside [MIN_RECT_CORNER_ANGLE_DEG]..[MAX_RECT_CORNER_ANGLE_DEG])
+     * combined with normalized area, and picks the single *best*-scoring candidate across all
+     * contours. The first match among the largest few would let the live rectangle latch onto
+     * whatever technically-4-cornered shape happens to be biggest, not necessarily the most
+     * document-*shaped* one.
      */
     private fun findDocumentQuad(gray: Mat, minAreaFraction: Double): Array<Point>? {
         val blurred = Mat()
@@ -400,11 +398,10 @@ object DocumentCropper {
     }
 
     /** True if the (not necessarily ordered) 4 points form a convex quadrilateral — the cross-product
-     *  z-component of consecutive edge vectors has the same sign all the way around. This vendored
-     *  OpenCV build doesn't expose `Imgproc.isContourConvex`, hence the manual check rather than
-     *  relying on the library. A non-convex ("dart"-shaped) quad would need a reflex interior angle at
-     *  its concave vertex, which [rectScore]'s 60°..120° bound also tends to catch, but checking
-     *  convexity directly is the correct, explicit test rather than leaning on that as a side effect. */
+     *  z-component of consecutive edge vectors has the same sign all the way around. A non-convex
+     *  ("dart"-shaped) quad would need a reflex interior angle at its concave vertex, which
+     *  [rectScore]'s 60°..120° bound also tends to catch, but checking convexity directly is the
+     *  correct, explicit test rather than leaning on that as a side effect. */
     private fun isConvexQuad(points: Array<Point>): Boolean {
         if (points.size != 4) return false
         var sign = 0.0

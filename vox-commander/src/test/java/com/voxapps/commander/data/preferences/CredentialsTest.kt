@@ -30,8 +30,8 @@ class CredentialsTest {
     }
 
     /**
-     * The point of keying by engine: two services that used to read one `api_key` are now
-     * independently configurable, and one is not the other's default.
+     * The point of keying by engine: two services that are billed separately are independently
+     * configurable, and one is not the other's default.
      */
     @Test
     fun `engines billed separately hold separate credentials`() {

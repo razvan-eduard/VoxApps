@@ -80,12 +80,11 @@ import com.voxapps.widget.DaySeparatorLabel
 
 /**
  * Home-screen widget: a snapshot of upcoming entries plus quick "Add"/"Scan" actions — lives
- * entirely inside vox-calendar (not centralized in Commander, see the design discussion this
- * mirrors: each satellite hosts its own widget since it already has direct in-process access to
- * its own repository/state, no IPC needed). Reuses [com.voxapps.calendarapp.state.CalendarUiState]
- * exactly as [com.voxapps.calendarapp.ui.CalendarRoot] does, so a biometric-locked session shows
- * the same locked placeholder here as in-app — this is a plain read of the existing reactive
- * state, not new lock-bypass logic.
+ * entirely inside vox-calendar (not centralized in Commander: a satellite hosts its own widget
+ * since it already has direct in-process access to its own repository/state, no IPC needed). Reads
+ * [com.voxapps.calendarapp.state.CalendarUiState] as [com.voxapps.calendarapp.ui.CalendarRoot]
+ * does, so a biometric-locked session shows a locked placeholder here as in-app — this is a plain
+ * read of the reactive state, with no lock logic of its own.
  */
 class CalendarWidget : GlanceAppWidget() {
 
@@ -99,18 +98,18 @@ class CalendarWidget : GlanceAppWidget() {
         val scanEnabled = VoxAppsDiscovery.isAppInstalled(context, VoxIpc.VISION_PACKAGE) &&
             VoxAppsDiscovery.isCommanderInstalled(context)
 
-        // Every dynamic value is collected INSIDE the composition, never read into a val out here:
-        // provideGlance runs once per Glance session, while an updateAll() on a live session only
-        // RECOMPOSES the content lambda — data captured out here would be redrawn verbatim forever,
-        // which is exactly how the widget used to freeze one change behind until the session was
-        // rebuilt by a process death or launcher restart. As composition state, each flow emission
-        // recomposes with fresh data and Glance republishes the RemoteViews.
+        // The entries, the state and the settings are collected INSIDE the composition, never read
+        // into a val out here: provideGlance runs once per Glance session, while an updateAll() on a
+        // live session only RECOMPOSES the content lambda — data captured out here would be redrawn
+        // verbatim for as long as that session lives. As composition state, each flow emission
+        // recomposes with fresh data and Glance republishes the RemoteViews. scanEnabled above is
+        // such a captured value: the scan icons keep the look they have at the start of the session.
         //
         // Entries come from CalendarRepository rather than CalendarUiState.Unlocked.entries on
         // purpose: that field is already filtered by whatever layer-visibility/tag filter happens
         // to be active in the foreground UI (see CalendarFilter.apply in CalendarStateManager),
-        // which made the widget's "upcoming entries" snapshot silently depend on unrelated in-app
-        // filter state. Mirrors ExpensesWidget.
+        // which would make the widget's "upcoming entries" snapshot silently depend on unrelated
+        // in-app filter state. Mirrors ExpensesWidget.
         provideContent {
             val uiState by container.calendarStateManager.uiState.collectAsState()
             val entries by container.calendarRepository.entriesWithTags.collectAsState(initial = emptyList())
@@ -140,8 +139,8 @@ class CalendarWidget : GlanceAppWidget() {
                     borderColor = Color(settingsSnapshot.widgetBorderColorArgb.toInt()),
                     // todayEffectShowInWidget is a widget-only opt-out, independent of the in-app
                     // effect — collapsing it to NONE here (rather than threading a separate boolean
-                    // through CalendarWidgetContent/UpcomingEntriesList) reuses the existing
-                    // effect==NONE gate below with no signature changes.
+                    // through CalendarWidgetContent/UpcomingEntriesList) reuses the effect==NONE gate
+                    // below.
                     todayEffect = if (settingsSnapshot.todayEffectShowInWidget) {
                         settingsSnapshot.todayEffect.toEnumOr(TodayEffect.NONE)
                     } else {
@@ -309,12 +308,12 @@ private fun UpcomingEntriesList(
                 val editIntent = Intent(context, CalendarActivity::class.java).apply {
                     putExtra(CalendarActivity.EXTRA_EDIT_ENTRY_ID, item.entry.id)
                 }
-                // To-do-flavored entries (bleeding into the widget the same way they bleed
-                // into the in-app grid) get the to-do list's own bullet+pill treatment — same
-                // color/shape as CalendarScreen.kt's EntryRow — instead of the plain
-                // layer-tinted row background every other entry uses here, so they read as
-                // unmistakably a task in the widget too (Glance can't draw the star shape for
-                // isImportant the way TimelineNode does in-app — plain circle only here).
+                // To-do-flavored entries get the to-do list's bullet+pill treatment, in the
+                // item's own color, instead of the plain layer-tinted row background every
+                // other entry uses here, so they read as unmistakably a task in the widget
+                // too. They show here whether or not todoBleedToCalendar lets them into the
+                // in-app grid. An important one gets the same plain circle, where TimelineNode
+                // draws a star.
                 val isTodoFlavored = item.entry.listId != null
                 val layerColor = layerById[item.entry.layerId]?.let { LayerColors.fromStored(it.colorArgb) }
                 Column(
@@ -336,8 +335,8 @@ private fun UpcomingEntriesList(
                             Spacer(modifier = GlanceModifier.width(6.dp))
                             // Pill styling applied directly on Text's own modifier — no
                             // wrapping Box — since combining .defaultWeight() with a
-                            // background+cornerRadius Box that CONTAINS a Text rendered the
-                            // pill's color but left the text invisible in Glance's RemoteViews
+                            // background+cornerRadius Box that CONTAINS a Text renders the
+                            // pill's color but leaves the text invisible in Glance's RemoteViews
                             // translation.
                             Text(
                                 text = item.entry.title,

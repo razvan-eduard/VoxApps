@@ -65,13 +65,6 @@ object ExpenseParseResultParser {
         return null
     }
 
-    /**
-     * [requireTotalAmount] is only ever false for [LlmTasks.EXPENSE_LINEITEMS_RESCAN] (see
-     * [com.voxapps.expenses.receiver.LlmResultReceiver]) — a photo with no clear printed total
-     * shouldn't discard genuinely-found line items (or other fields) along with it. [Double.NaN] is
-     * a distinguishable "not found" sentinel in that case (never a real amount) — callers that care
-     * check `!totalAmount.isNaN()` rather than treating it as a real, suggestible value.
-     */
     /** The first balanced top-level JSON object inside [raw], or null when none completes. Local
      *  models habitually wrap their reply in markdown fences or lead-in prose, and JSONObject()
      *  rejects the whole reply over it — so the object is cut out before parsing. Brace depth is
@@ -98,6 +91,15 @@ object ExpenseParseResultParser {
         return null
     }
 
+    /**
+     * [requireTotalAmount] is false for [LlmTasks.EXPENSE_LINEITEMS_RESCAN] (see
+     * [com.voxapps.expenses.receiver.LlmResultReceiver]) — a photo with no clear printed total
+     * shouldn't discard genuinely-found line items (or other fields) along with it — and for a scan
+     * whose [ScanPreParse.total] this device read from the page, since the prompt can then have
+     * told the model to leave it out. [Double.NaN] is a distinguishable "not found" sentinel in
+     * that case (never a real amount) — callers that care check `!totalAmount.isNaN()` rather than
+     * treating it as a real, suggestible value.
+     */
     fun parse(json: String, requireTotalAmount: Boolean = true): Parsed? = try {
         val extracted = extractJsonObject(json)
         if (extracted == null) {
@@ -111,9 +113,8 @@ object ExpenseParseResultParser {
         val o = JSONObject(extracted)
         val totalAmount = o.optNullableDouble("totalAmount")
             ?: (if (requireTotalAmount) {
-                // Same head/tail the other two rejection branches print — a rejection whose reply
-                // nobody can see is undiagnosable from the field (measured: a 256-char SUCCESS
-                // reply bounced here and the log had nothing to say about what the model wrote).
+                // Same head/tail the other rejection branches print — a rejection whose reply
+                // nobody can see is undiagnosable from the field.
                 Logger.w(
                     TAG,
                     "LLM reply parsed but has no usable totalAmount — rejecting. " +

@@ -39,10 +39,9 @@ class NotificationPathHonoursTheSettingTest {
             .joinToString("\n")
 
     /**
-     * The listener composes no prompt of its own any more, which is a stronger guarantee than the
-     * one this test used to make. It used to check that the offline branch came *before* the prompt
-     * was built; now there is no prompt here to come before. The only text that can be sent is the
-     * one the flow produces, and the flow produces it only where the policy asked for it.
+     * The listener composes no prompt of its own. The only prompt that can be sent is the one the
+     * flow produces, and the flow produces it only where the policy asked for it. One built here
+     * would bypass the level entirely.
      */
     @Test
     fun `the listener never composes a prompt itself`() {
@@ -57,7 +56,8 @@ class NotificationPathHonoursTheSettingTest {
         )
     }
 
-    /** And what is sent can only be what the flow handed over. */
+    /** And the listener sends a request only in the flow's own send step, once the policy asked for
+     *  one. */
     @Test
     fun `sending happens only inside the flow's own send step`() {
         val text = source()
@@ -66,7 +66,7 @@ class NotificationPathHonoursTheSettingTest {
         assertTrue("nothing is sent before the flow has decided", dispatch in 0 until send)
     }
 
-    /** The flow's own statements, for the two rules below. */
+    /** The flow's source for the rules below, its comments and imports included. */
     private fun flowSource(): String =
         listOf(
             "src/main/java/com/voxapps/expenses/domain/llm/NotificationExpenseFlow.kt",
@@ -78,8 +78,8 @@ class NotificationPathHonoursTheSettingTest {
      *
      * The policy consults `autoAcceptWhenProven` when a capture is *dispatched*, and a reply
      * arriving later never passes through the policy at all — so a delivery half that does not ask
-     * files every answered notification whatever the setting says. That is what happened, and a
-     * behavioural test cannot catch it without a device, a database and a broadcast.
+     * files an answered notification whatever the setting says. A behavioural test cannot catch
+     * that without a device, a database and a broadcast.
      */
     @Test
     fun `the record is filed only when auto-accept allows it`() {
@@ -97,9 +97,9 @@ class NotificationPathHonoursTheSettingTest {
 
     /**
      * A model saying nothing for a field says it with an empty string as readily as by omitting it.
-     * `?:` catches only the omission, so a reply carrying "vendor": "" overwrote a vendor the device
-     * had already read from the notification's own characters, and the record then looked anonymous
-     * enough to be held back from a user who had asked for it to be filed.
+     * `?:` catches only the omission. An empty string that passed for an answer would stand where
+     * the device read a value from the notification's own characters, so the fallback itself counts
+     * a blank as absent.
      */
     @Test
     fun `a blank field from the model falls back to what the device read`() {
@@ -115,11 +115,11 @@ class NotificationPathHonoursTheSettingTest {
     }
 
     /**
-     * The source notification's key has to reach every queued entry, not only a redacted one — it
-     * is what lets a repeat capture of the same still-shade notification fold into its existing row
-     * instead of appending a duplicate, and what lets approving/dismissing it later take the
-     * notification out of the shade too. A gate here would silently drop that for every entry the
-     * gate excludes.
+     * The source notification's key has to reach every entry queued from a reading, not only a
+     * redacted one — it is what lets a repeat capture of the same still-shade notification fold
+     * into its existing row instead of appending a duplicate, and what lets approving/dismissing it
+     * later take the notification out of the shade too. A gate here would silently drop that for
+     * every entry the gate excludes.
      */
     @Test
     fun `queueForReview keeps the source key for every entry, not only a redacted one`() {
@@ -145,8 +145,9 @@ class NotificationPathHonoursTheSettingTest {
         assertFalse(LlmLevel.FULL.staysOnDevice)
     }
 
-    /** An install that never touched the setting keeps sending, which is what it did before it
-     *  existed — a default that silently stopped capturing would be a regression, not a promise. */
+    /** An install that never touched the setting asks a model: the full level is the default. A
+     *  default that kept the sentence on the device would leave its meaning to a person, on an
+     *  install where nobody chose that. */
     @Test
     fun `the default is unchanged behaviour`() {
         assertEquals(LlmLevel.FULL, ExpensesSettings.notificationLevelOf(ExpensesSettings().notificationModelUse))

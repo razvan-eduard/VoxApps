@@ -11,10 +11,9 @@ import com.voxapps.location.VoxLocationStore
 
 /**
  * Adapts [ExpensesSettingsRepository] (Home Town / cache TTL / always-use — real user preferences)
- * plus a dedicated SharedPreferences file for the cached fix itself (mirrors vox-commander's
- * `CommanderLocationStore` and the pre-unification `ExpensesLocationHelper`'s own city cache) —
- * kept out of the DataStore-backed settings snapshot since a GPS fix writes far more often than
- * the user edits actual preferences.
+ * plus a dedicated SharedPreferences file for the cached fix itself ([PrefsCachedFix], as in
+ * vox-commander's `CommanderLocationStore`) — kept out of the DataStore-backed settings snapshot
+ * since a GPS fix writes far more often than the user edits actual preferences.
  */
 class ExpensesLocationStore(
     private val context: Context,
@@ -48,10 +47,11 @@ class ExpensesLocationStore(
 }
 
 /**
- * Resolves a display city name for prefilling an expense's location field — the same role
- * `ExpensesLocationHelper.resolveCurrentCity` used to play, now backed by the shared resolver.
- * Returns null exactly when the old helper did: no permission, no fix obtainable, or reverse
- * geocoding failed — every caller treats null as "leave the field blank."
+ * Resolves a display city name for prefilling an expense's location field, through the shared
+ * [VoxLocationResolver]. Returns null wherever there is no name to give: neither a live fix (the
+ * location permission missing, for one) nor a cached one that is still fresh, a fix whose reverse
+ * geocoding failed, or the Home Town, which is stored as coordinates alone. Every caller then fills
+ * nothing in.
  */
 suspend fun resolveCurrentCityName(context: Context, settingsRepo: ExpensesSettingsRepository): String? =
     VoxLocationResolver.create(context, ExpensesLocationStore(context, settingsRepo), needsReverseGeocode = true)

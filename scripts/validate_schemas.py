@@ -37,30 +37,46 @@ def warn(where: str, message: str) -> None:
 
 
 def load(path: Path):
+    """The document at `path`, or None once its failure is reported."""
     try:
-        return json.loads(path.read_text())
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as e:
+        fail(path.name, f"not valid UTF-8 — {e}")
+        return None
     except json.JSONDecodeError as e:
         fail(path.name, f"not valid JSON — {e}")
         return None
+    if not isinstance(doc, dict):
+        fail(path.name, "the top level is not an object")
+        return None
+    return doc
 
 
-def probe_url(endpoint: str, probe: str | None, where: str, field: str = "probe_url") -> str | None:
-    """Resolve a probe the way ProbeSpec.from does, or report why it cannot be resolved.
+def host(url: str) -> str | None:
+    """The host `url` names, or None when it cannot be parsed."""
+    try:
+        return urlsplit(url).netloc.lower()
+    except ValueError:
+        return None
+
+
+def probe_url(endpoint: str, probe: str | None, where: str, field: str = "probe_url") -> str:
+    """Resolve a probe the way ProbeSpec.resolve does.
 
     A probe is always a path, never a URL: it can only ever reach the host the endpoint already
-    names, because the request carries that service's credential.
+    names, because the request carries that service's credential. An absolute URL, in any letter
+    case, is reported and returned as it is, so that the caller sees which host it names.
     """
     if probe is None or probe == "":
         return endpoint
-    if probe.startswith("http://") or probe.startswith("https://"):
+    if probe.lower().startswith(("http://", "https://")):
         fail(where, f"{field} must be a path, not an absolute URL: {probe}")
-        return None
+        return probe
     base = endpoint.rstrip("/")
     if probe.startswith("?"):
         return base + probe
     if probe.startswith("/"):
-        parts = urlsplit(base)
-        return f"{parts.scheme}://{parts.netloc}{probe}"
+        return "/".join(base.split("/")[:3]) + probe
     return f"{base}/{probe}"
 
 
@@ -68,13 +84,13 @@ def check_endpoint(url: str, where: str, field: str = "endpoint") -> None:
     resolved = url.replace("{lang}", "en")
     if not resolved.startswith("https://"):
         fail(where, f"{field} is not https: {url}")
+    elif not host(resolved):
+        fail(where, f"{field} names no valid host: {url}")
 
 
 def check_probe(endpoint: str, probe: str | None, where: str, field: str = "probe_url") -> None:
     resolved = probe_url(endpoint.replace("{lang}", "en"), probe, where, field)
-    if resolved is None:
-        return
-    if urlsplit(resolved).netloc != urlsplit(endpoint.replace("{lang}", "en")).netloc:
+    if host(resolved) != host(endpoint.replace("{lang}", "en")):
         fail(where, f"{field} leaves the service's own host: {resolved}")
 
 
@@ -220,6 +236,18 @@ def check_external_services(doc, name):
             warn(where, "needs an API key but does not say where to get one")
 
 
+def has_section(doc, key: str, name: str, kind: type = list) -> bool:
+    """Whether `doc` holds a section `key` to check; one that is no `kind` of objects is reported."""
+    if key not in doc:
+        return False
+    section = doc[key]
+    members = section.values() if isinstance(section, dict) else section
+    if isinstance(section, kind) and all(isinstance(member, dict) for member in members):
+        return True
+    fail(name, f"'{key}' is not {'a list' if kind is list else 'an object'} of objects")
+    return False
+
+
 def main(root: Path) -> int:
     files = sorted(root.rglob("*.json"))
     if not files:
@@ -232,18 +260,18 @@ def main(root: Path) -> int:
     # Engine keys first: a search provider may borrow a credential from one of them.
     engine_keys: set[str] = set()
     for path, doc in docs.items():
-        if "engines" in doc:
+        if has_section(doc, "engines", path.name, dict):
             engine_keys |= check_engines(doc, path.name)
 
     for path, doc in docs.items():
         name = path.name
-        if "categories" in doc:
+        if has_section(doc, "categories", name):
             check_search_definitions(doc, name, engine_keys)
-        elif "integrations" in doc:
+        if has_section(doc, "integrations", name):
             check_api_integrations(doc, name)
-        elif "backends" in doc:
+        if has_section(doc, "backends", name):
             check_media_services(doc, name)
-        elif "services" in doc:
+        if has_section(doc, "services", name):
             check_external_services(doc, name)
 
     for message in warnings:
@@ -256,5 +284,7 @@ def main(root: Path) -> int:
 
 
 if __name__ == "__main__":
+    # A finding holds characters the locale's encoding may lack; those are printed escaped.
+    sys.stdout.reconfigure(errors="backslashreplace")
     target = Path(sys.argv[1] if len(sys.argv) > 1 else "remote-schemas")
     sys.exit(main(target))

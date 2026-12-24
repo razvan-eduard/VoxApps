@@ -1,10 +1,10 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
 }
 
 android {
     namespace = "com.voxapps.voxconnect"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
@@ -22,7 +22,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     // Paired-device store: Keystore-backed EncryptedSharedPreferences, same pattern as vox-hub's
-    // SyncPeerStore / each satellite's DbKey.
+    // SyncPeerStore and :core:preferences' VoxDbKey.
     implementation(libs.androidx.security.crypto)
 
     // Embedded HTTP+WebSocket server the bridge runs inside vox-hub's process. CIO over Netty for a
@@ -42,9 +42,5 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
 
-    // org.json ships in android.jar at compile time; unit tests need the real implementation
-    // (the android.jar stub throws "Stub!"), mirroring core/ipc's own test setup.
     testImplementation(libs.junit)
-    testImplementation("org.json:json:20260719")
-    testImplementation(libs.kotlinx.coroutines.test)
 }

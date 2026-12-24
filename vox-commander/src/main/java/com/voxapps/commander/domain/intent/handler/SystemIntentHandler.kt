@@ -31,12 +31,11 @@ class SystemIntentHandler : IntentHandler {
 
     override fun canHandle(intent: NluIntent): Boolean {
         // Also accept "system"/"home" — intents.json declares those as a second, generic
-        // toggle/status bucket that no handler implements, and the small on-device LLM isn't
-        // perfectly consistent about which of the two "system-ish" domains it assigns to the
-        // same toggle action (confirmed on-device: "turn off flashlight" landed as domain="system"
-        // right after an identical "turn on flashlight" landed as domain="settings"). execute()
-        // dispatches purely on intent.action, not domain, so accepting all three is free and
-        // removes the dependency on the model picking one specific domain string reliably.
+        // toggle/status bucket that no handler implements, and a model isn't perfectly consistent
+        // about which "system-ish" domain it assigns to the same toggle action, unless something
+        // ties the two together, as the llama.cpp grammar does. execute() dispatches purely on
+        // intent.action, not domain, so accepting all three is free and removes the dependency on
+        // the model picking one specific domain string reliably.
         return intent.domain == IntentTaxonomy.Domains.SETTINGS ||
             intent.domain == IntentTaxonomy.Domains.SYSTEM ||
             intent.domain == IntentTaxonomy.Domains.HOME

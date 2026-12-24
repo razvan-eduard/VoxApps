@@ -35,8 +35,8 @@ import kotlinx.coroutines.launch
 private data class PendingScrollTarget(val month: YearMonth, val date: LocalDate)
 
 /**
- * The single entry point apps call — a horizontally month-paged, vertically per-day agenda list.
- * Can optionally show a hybrid grid view if [isGridView] is true.
+ * The calendar view that the apps share — a horizontally month-paged, vertically per-day agenda
+ * list, or a hybrid grid view in its place if [isGridView] is true and [onToggleGridView] is given.
  *
  * With a [selection], the agenda list carries the shared multi-select grammar (see
  * [CalendarSelection]): `itemContent` receives each item's [CalendarItemSelection] handles to bind
@@ -64,16 +64,18 @@ fun <T : CalendarItem> CalendarView(
     itemContent: @Composable (T, CalendarItemSelection?) -> Unit,
     emptyDayContent: (@Composable (LocalDate) -> Unit)? = null
 ) {
-    // The month/grid plumbing below predates the selection contract and hands cards a plain
-    // one-argument slot; the contract is bound here, once, so neither inner view repeats it.
+    // The month and grid views below hand cards a plain one-argument slot; the selection contract
+    // is bound here, once, so neither inner view repeats it.
     val boundItemContent: @Composable (T) -> Unit = { item ->
         itemContent(item, selection?.handlesFor(item))
     }
     val scope = rememberCoroutineScope()
     var pendingScroll by remember { mutableStateOf<PendingScrollTarget?>(null) }
-    // The pager opens at the SELECTED month, not today's: this composable unmounts whenever a
-    // record editor covers it, and a today-anchored fresh pager made the month sync below reset
-    // the user's selection to the current month on every return.
+    // The pager opens at the SELECTED month, not today's: this composable unmounts whenever its app
+    // shows another screen in its place (Settings, or the record editor of Calendar and Expenses),
+    // and each return builds a fresh pager. One that opened at today's month would show that month
+    // whatever the selection is, and in the grid the month sync of [HybridMonthView] would move the
+    // selection there too.
     @Suppress("NAME_SHADOWING") val pagerState = pagerState ?: rememberCalendarPagerState(
         initialMonth = remember { YearMonth.from(CalendarDateUtils.millisToLocalDate(selectedDateMillis)) }
     )
@@ -98,7 +100,8 @@ fun <T : CalendarItem> CalendarView(
 
     // Sync Pager Page -> Global Selected Date (Month level). Skips its very first run: it exists
     // to mirror a USER month-swipe into the selection, and on first composition the page change is
-    // just the pager being created — letting that run would overwrite a restored selection.
+    // just the pager being created — with a caller's own [pagerState] at another month, letting
+    // that run would overwrite the selection.
     var lastSyncedPage by remember { mutableStateOf(pagerState.pagerState.currentPage) }
     LaunchedEffect(pagerState.pagerState.currentPage) {
         val page = pagerState.pagerState.currentPage

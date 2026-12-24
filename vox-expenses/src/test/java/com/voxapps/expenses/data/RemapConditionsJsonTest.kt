@@ -6,7 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
-/** What a stored trigger says, across the shapes rules have been written in. */
+/** What a stored trigger says, across the shapes that are read. */
 class RemapConditionsJsonTest {
 
     @Test
@@ -28,7 +28,7 @@ class RemapConditionsJsonTest {
             RemapConditionsJson.decode(json).flatten().map { it.fieldId to it.value })
     }
 
-    /** Rules written before a field could repeat: a flat object, everything required. */
+    /** A flat object of field and value: everything required. */
     @Test
     fun `the original flat shape reads as one group`() {
         val decoded = RemapConditionsJson.decode("""{"vendor":"lidl","location":"cluj"}""")
@@ -58,7 +58,7 @@ class RemapConditionsJsonTest {
         assertEquals("10000", decoded.value)
     }
 
-    /** Every rule written before comparisons existed asked whether a field *is* something. */
+    /** A condition that names no comparison asks whether a field *is* something. */
     @Test
     fun `a stored condition with no operator is equality`() {
         assertEquals(RemapOp.EQ, RemapConditionsJson.decode("""[[{"field":"vendor","value":"lidl"}]]""").first().first().op)

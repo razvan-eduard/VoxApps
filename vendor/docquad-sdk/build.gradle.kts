@@ -1,13 +1,13 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
 }
-// Kotlin sources compile without a separate kotlin-android plugin alias — mirrors
-// vendor/ppocr-sdk's build.gradle.kts (also plain android.library, also has .kt sources), whatever
-// implicitly applies Kotlin support at the root level.
+// Kotlin sources compile without a separate kotlin-android plugin alias: the Android Gradle plugin
+// has Kotlin support built in, and fails a build that applies that plugin as well. Mirrors
+// vendor/ppocr-sdk's build.gradle.kts (also plain android.library, also has .kt sources).
 
 android {
     namespace = "com.voxapps.vision.ml.docquad"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29

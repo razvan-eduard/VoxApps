@@ -5,12 +5,12 @@ import org.json.JSONObject
 
 /**
  * Deterministic line-item extraction from Vision's table-mode text (rows shaped
- * `description | col | col | ...` — see vox-vision's TableReconstructor), accepted ONLY when the
- * items it reads add up to the document's own printed total. That gate is what makes this pure
- * transcription rather than a guess: any misread column, merged row, or stray figure breaks the
- * sum, the parse rejects itself, and the LLM does the items as before. A win means the LLM can be
- * told not to touch the items at all — printed digits, checked against the document's own
- * arithmetic, beat any model's reading of the same text.
+ * `description | col | col | ...` — see vox-vision's TableReconstructor), accepted ONLY when its
+ * value column adds up to a figure the document prints: the table's own subtotal, or the total,
+ * alone or together with a second column. That gate is what makes this pure transcription rather
+ * than a guess: a misread column, a merged row or a stray figure breaks the sum, the parse rejects
+ * itself, and the text patterns of [LineItemBattery] are left to read the rows. Printed digits,
+ * checked against the document's own arithmetic, beat any model's reading of the same text.
  */
 object TableItemsPreParse {
 
@@ -31,31 +31,33 @@ object TableItemsPreParse {
      *  deliberately the same figure: both judge printed money against arithmetic on it. */
     private const val TOLERANCE = 0.02
 
-    /** Mirrors vox-vision's OcrEngine.TABLE_SECTION_MARKER — the reconstruction rides appended
-     *  behind it; everything before is the plain reading-order text every other consumer uses. */
+    /** Vision's OcrEngine takes this marker from here — the reconstruction rides appended behind
+     *  it; everything before is the plain reading-order text every other consumer uses. */
     const val TABLE_SECTION_MARKER = "--- [table reconstruction] ---"
 
-    /** The text with any appended table section removed — what prompts and regex parsers see. */
+    /** The text ahead of the first table section, or all of it where there is none — what prompts
+     *  and regex parsers see. In a stitched capture the shots after the first one with a table
+     *  stand behind its section, so their text is not in here. */
     fun plainText(rawText: String): String =
         rawText.substringBefore(TABLE_SECTION_MARKER).trimEnd()
 
     /**
      * The items, or null unless the value column proves itself — against the subtotal the table
-     * prints for it, or failing that against [expectedTotal].
+     * prints for it, or failing that against [expectedTotal], alone or with a second column added.
      *
-     * Two properties of real scanned tables shape this. **Cells go missing**: a description long
-     * enough to wrap occupies a line of its own, and the figures that belong beside it stay on the
-     * line the row started on, so almost every column has gaps. A column is therefore read as
-     * amounts *and empties*, never as amounts alone — the older rule, that every row must carry an
-     * amount, disqualified every column of a wrapped table and gave up on documents whose value
-     * column was perfect. **And the table states its own answer**: a subtotal row carries no
-     * description, and the column its figure sits in is the value column, said by the document
-     * rather than inferred. Matching a column's sum to that figure is the strongest evidence
-     * available here, so it is tried before the search against a total read out of the foot.
+     * Two properties of scanned tables shape this. **Cells go missing**: a description long enough
+     * to wrap occupies a line of its own, and the figures that belong beside it stay on the line
+     * the row started on, so almost every column has gaps. A column is therefore read as amounts
+     * *and empties*, never as amounts alone: a rule that every row must carry an amount would
+     * disqualify each column with a gap, and with it a table whose values are all there. **And the
+     * table states its own answer**: a subtotal row carries no description, and the figure it
+     * prints under the value column is what that column comes to, said by the document rather than
+     * inferred. Matching a column's sum to that figure is the strongest evidence available here, so
+     * it is tried before the search against a total read out of the foot.
      */
     fun parse(rawText: String, expectedTotal: Double?): List<Item>? {
-        // Prefer the appended reconstruction; a text without one may still BE table-shaped (tests,
-        // future senders), so fall back to scanning the whole input.
+        // The appended reconstruction where the text carries its marker. A text without one is
+        // scanned whole: the items sections that ReceiptSections cuts out carry none and are tables.
         val tableText = if (rawText.contains(TABLE_SECTION_MARKER)) {
             rawText.substringAfter(TABLE_SECTION_MARKER)
         } else {
@@ -91,8 +93,9 @@ object TableItemsPreParse {
                 c < totals.size && parseAmount(totals[c])?.let { matches(columnSum(c), it) } == true
             }
         }.maxByOrNull { columnSum(it) }
-        // Otherwise the older search: the value column alone (net- or gross-priced documents),
-        // else a value+VAT pair, against the total the foot of the document gave us.
+        // Otherwise the value column alone (net- or gross-priced documents), else a value+VAT pair,
+        // against the total the foot of the document gave us. The left column of a pair is taken
+        // for the values.
         val fromExpected = if (printedSubtotal == null && expectedTotal != null && expectedTotal > 0.0) {
             numericColumns.firstOrNull { c -> matches(columnSum(c), expectedTotal) }
                 ?: numericColumns.flatMap { a -> numericColumns.map { b -> a to b } }
@@ -156,8 +159,8 @@ object TableItemsPreParse {
         val array = JSONArray()
         items.forEach { item ->
             val o = JSONObject().put("n", item.name).put("q", item.quantity).put("u", item.unitPrice)
-            // Written only where the document printed it, so an item with no tax column stays the
-            // same three keys it always was and an older reader loses nothing it understood.
+            // Written only where the document printed it: an item without it has the other three
+            // keys alone, and fromJson reads the missing one as null.
             item.vatAmount?.let { o.put("v", it) }
             array.put(o)
         }

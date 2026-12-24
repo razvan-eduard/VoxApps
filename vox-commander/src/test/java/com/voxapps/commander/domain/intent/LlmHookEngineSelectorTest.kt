@@ -60,8 +60,8 @@ class LlmHookEngineSelectorTest {
         // openAiEngine here is a bare AssistantEngine mock, not a real OpenAiInterpreter, so the
         // selector's cast for lastErrorReason can't find a specific cause — "unknown error" is the
         // correct fallback in that case. The specific-cause path (401 -> "invalid or revoked", a 5xx
-        // -> "server error", etc.) lives on OpenAiInterpreter itself, exercised by that class's own
-        // tests instead of through this generic-mock selector test.
+        // -> "server error", etc.) lives on OpenAiInterpreter itself, and no test of this class
+        // reaches it.
         every { settingsRepo.getSettingsSnapshot() } returns settingsWith(Strings.AiProcessors.OPENAI)
         coEvery { openAiEngine.rawPrompt(any()) } returns null
 
@@ -89,7 +89,7 @@ class LlmHookEngineSelectorTest {
     fun `local LLM unavailable produces a descriptive error`() = runTest {
         // An engine that recorded no reason for answering null falls back to the generic
         // unavailable text. The specific causes (busy/timeout, model missing, generation failure)
-        // are each interpreter's own to record, and are exercised by their own tests.
+        // are each interpreter's own to record, and this mock records none.
         mockkObject(RemoteModelRegistry)
         every { RemoteModelRegistry.isLlmEngine("nlu_llm") } returns true
         every { RemoteModelRegistry.backendOf(any()) } returns null

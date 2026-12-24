@@ -39,8 +39,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Nominatim's usage policy allows one request per second — the debounce keeps a fast typist to
- *  one in-flight search, not one per keystroke. */
+/** Nominatim's usage policy allows one request per second — the debounce keeps the searches of a
+ *  fast typist further apart than that, rather than one per keystroke. */
 private const val SEARCH_DEBOUNCE_MILLIS = 1100L
 private const val MIN_QUERY_LENGTH = 3
 
@@ -51,7 +51,7 @@ private const val MIN_QUERY_LENGTH = 3
  * and a caller that also wants the picked place's coordinates listens on [onPlacePicked].
  *
  * [gpsLock] is the host's own "current location as text" — each app wires its caching rules into
- * it (expenses caches like commander; calendar resolves fresh every time) so this component stays
+ * it (expenses caches like commander; calendar keeps no cache) so this component stays
  * policy-free. Null hides the icon. Tapping it with no location permission granted asks for it
  * first (coarse+fine), then resolves on grant.
  *

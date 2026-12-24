@@ -46,16 +46,14 @@ object ImageUtils {
         return nearestNeighborResize(src, newW, newH)
     }
 
-    // VoxApps patch: Imgproc.resize() has a confirmed native SIGSEGV in the vendored
-    // libopencv_imgproc.so build used by this app (SEGV_ACCERR at a tagged-pointer address —
-    // Scudo's hardened allocator catching an out-of-bounds native read), reproduced on-device across
-    // multiple call sites and confirmed unaffected by Core.setUseOptimized(false), i.e. it isn't gated
-    // behind OpenCV's IPP/optimized-path flag. It's intermittent (depends on where the allocator
-    // happens to place the buffer, not on input size or call count), consistent with a genuine
-    // out-of-bounds read in that .so's resize kernel. This does the same spatial resize by hand over
-    // the Mat's raw bytes instead, so it never touches that native routine. Channel-count agnostic
-    // (works for the 3-channel BGR/RGB Mats this function actually receives) since it doesn't need to
-    // know color order, only bytes-per-pixel.
+    // VoxApps patch: a resize by hand over the Mat's raw bytes, in place of upstream's
+    // Imgproc.resize(). In the libopencv_imgproc.so built for this app that routine can read out of
+    // bounds, which ends the process with a native SIGSEGV. Whether it does depends on where the
+    // allocator happens to place the buffer, not on input size or call count, and
+    // Core.setUseOptimized(false) does not prevent it. The result has the requested size, but each
+    // pixel is a copy of the nearest source pixel, where upstream interpolates (INTER_LINEAR).
+    // Channel-count agnostic (works for the 3-channel BGR/RGB Mats this function actually receives)
+    // since it doesn't need to know color order, only bytes-per-pixel.
     private fun nearestNeighborResize(src: Mat, newW: Int, newH: Int): Mat {
         val channels = src.channels()
         val srcH = src.rows()

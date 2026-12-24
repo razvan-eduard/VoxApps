@@ -1,50 +1,42 @@
 #!/bin/bash
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # --report: key=value on stdout for sync-openwakeword.yml, human logging on stderr.
 # shellcheck source=scripts/lib/upstream_report.sh
-source "$(dirname "$0")/lib/upstream_report.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/upstream_report.sh"
+
+# shellcheck source=scripts/lib/patches.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/patches.sh"
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SUBMODULE_DIR="$PROJECT_ROOT/vendor/openwakeword-android-kt"
+cd "$PROJECT_ROOT" || exit 1
 UPSTREAM_URL="https://github.com/Re-MENTIA/openwakeword-android-kt.git"
+SUBMODULE_PATH="vendor/openwakeword-android-kt"
 
 # Unlike Vosk (consumed as an unmodified binary artifact), OpenWakeWord is vendored as source into
-# core/wakeword with local patches (RMS silence gate + adaptive noise-floor margin in
-# AudioRecorder.kt, constructor-param forwarding in WakeWordEngine.kt — see core/wakeword/NOTICE),
-# each maintained as a real diff under core/wakeword/patches/. When a new upstream tag appears, the
-# scheduled CI workflow (.github/workflows/sync-openwakeword.yml) re-vendors the sources and tries
-# to auto-apply every patch — a PR arrives already merged/tested in the common case, and only needs
-# manual work if a patch genuinely conflicts. This script does the same "would it still apply?"
-# dry-run locally, non-destructively (the working tree is left untouched either way).
+# core/wakeword with local patches, each maintained as a real diff under core/wakeword/patches/
+# (core/wakeword/NOTICE says what they change). When a new upstream tag appears, the scheduled CI
+# workflow (.github/workflows/sync-openwakeword.yml) re-vendors the sources and tries to auto-apply
+# every patch — a PR arrives already merged/tested in the common case, and says so when a patch
+# conflicts or the build fails. This script does the same "would it still apply?" dry-run locally,
+# non-destructively (the working tree is left untouched either way).
+#
+# Only the dry-run reads the submodule. The rest is answered by the remote and by the commit that HEAD
+# pins, so it holds where the submodule is not initialized, or has another commit checked out.
 
-if [ ! -e "$SUBMODULE_DIR/.git" ]; then
-    # Answer definitely rather than saying nothing: a silent exit leaves check_upstream.sh reporting
-    # "unknown", which reads like a network failure rather than an uninitialised submodule.
-    emit has_update false
-    log_warn "⚠️ vendor/openwakeword-android-kt submodule not initialized — skipping check."
-    log_warn "   Run: git submodule update --init vendor/openwakeword-android-kt"
-    exit 0
-fi
+CURRENT_SHA=$(git -C "$PROJECT_ROOT" ls-tree HEAD "$SUBMODULE_PATH" | awk '{print $3}')
 
-CURRENT_TAG=$(git -C "$SUBMODULE_DIR" describe --tags --exact-match 2>/dev/null)
-CURRENT_SHA=$(git -C "$SUBMODULE_DIR" rev-parse --short HEAD)
+log_blue "🔍 Checking OpenWakeWord version (submodule pin vs. upstream release tags)..."
 
-log_blue "🔍 Checking OpenWakeWord version (submodule vs. upstream tags)..."
-if [ -n "$CURRENT_TAG" ]; then
-    log_info "Current: $CURRENT_TAG ($CURRENT_SHA)"
-else
-    log_info "Current: detached at $CURRENT_SHA (no exact tag match)"
-fi
+# tag -> commit for every vX.Y.Z tag, peeling annotated tags to the commit the submodule can pin.
+TAGS=$(git ls-remote --tags "$UPSTREAM_URL" 2>/dev/null | grep -E "refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(\^\{\})?$")
 
-# Fetch latest vX.Y.Z tag from upstream (no clone needed — just the ref list)
-LATEST_TAG=$(git ls-remote --tags --refs "$UPSTREAM_URL" 2>/dev/null \
-    | grep -oE "refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$" \
-    | sed 's#refs/tags/##' \
-    | sort -V | tail -1)
+# Which tag is our pin? (empty when pinned to a commit that is not a release tag)
+CURRENT_TAG=$(vox_newest_tag "$TAGS" "$CURRENT_SHA")
+LATEST_TAG=$(vox_newest_tag "$TAGS")
 
 emit current_tag "$CURRENT_TAG"
 emit current_sha "$CURRENT_SHA"
@@ -56,87 +48,32 @@ if [ -z "$LATEST_TAG" ]; then
     exit 0
 fi
 
-if [ "$CURRENT_TAG" != "$LATEST_TAG" ]; then
-    emit has_update true
-    log_warn "🚀 UPDATE AVAILABLE: ${CURRENT_TAG:-$CURRENT_SHA} -> $LATEST_TAG"
+LATEST_SHA=$(vox_tag_commit "$TAGS" "$LATEST_TAG")
+HAS_UPDATE=$(vox_pin_update "$UPSTREAM_URL" "$CURRENT_SHA" "$LATEST_SHA" "$TAGS") || HAS_UPDATE=unknown
+emit has_update "$HAS_UPDATE"
 
-    # Non-destructive dry-run per patched file: fetch the new tag's content (object database only,
-    # no working-tree checkout), swap it in temporarily, try that file's patch, then always restore.
-    git -C "$SUBMODULE_DIR" fetch --tags --quiet 2>/dev/null
-
-    # Which files a patch covers is read out of the patch, so adding one to the folder is the whole
-    # of adding a patch — a hardcoded pairs list here was a second place to remember, and forgetting
-    # it fails silently: the adaptation survives locally and vanishes at the next re-vendor.
-    shopt -s nullglob
-    PATCH_FILES=("$PROJECT_ROOT"/core/wakeword/patches/*.patch)
-    shopt -u nullglob
-
-    # This dry-run swaps upstream's files into the working tree and copies ours back afterwards.
-    # Without a trap, an interrupt in that window — Ctrl-C, a cancelled build, this script running
-    # under autoCheckOpenWakeWord at preBuild — leaves the tree holding pristine upstream files in
-    # place of the patched ones. That reverts our adaptations silently, and the wake word one still
-    # compiles afterwards: the RMS silence gate would simply be gone.
-    BACKUP_ROOT=$(mktemp -d)
-    restore_all() {
-        [ -d "$BACKUP_ROOT" ] || return 0
-        (cd "$BACKUP_ROOT" && find . -type f -print0 2>/dev/null) | while IFS= read -r -d '' f; do
-            cp "$BACKUP_ROOT/${f#./}" "$PROJECT_ROOT/${f#./}" 2>/dev/null || true
-        done
-        rm -rf "$BACKUP_ROOT"
-    }
-    trap 'restore_all' EXIT INT TERM
-
-    for PATCH_FILE in "${PATCH_FILES[@]}"; do
-        REL_PATHS=()
-        while read -r path; do
-            REL_PATHS+=("$path")
-        done < <(cd "$PROJECT_ROOT" && git apply --numstat "$PATCH_FILE" | awk '{print $3}')
-
-        BACKUP_DIR="$BACKUP_ROOT"
-        FETCH_OK=true
-        for REL_PATH in "${REL_PATHS[@]}"; do
-            UPSTREAM_SUBPATH="wakeword/${REL_PATH#core/wakeword/}"
-            mkdir -p "$BACKUP_DIR/$(dirname "$REL_PATH")"
-            cp "$PROJECT_ROOT/$REL_PATH" "$BACKUP_DIR/$REL_PATH"
-
-            UPSTREAM_BLOB=$(git -C "$SUBMODULE_DIR" ls-tree "$LATEST_TAG" -- "$UPSTREAM_SUBPATH" 2>/dev/null | awk '{print $3}')
-            if [ -n "$UPSTREAM_BLOB" ] && git -C "$SUBMODULE_DIR" cat-file -p "$UPSTREAM_BLOB" > "$PROJECT_ROOT/$REL_PATH" 2>/dev/null; then
-                :
-            else
-                FETCH_OK=false
-            fi
-        done
-
-        if [ "$FETCH_OK" = true ]; then
-            if (cd "$PROJECT_ROOT" && git apply --check "$PATCH_FILE" 2>/dev/null); then
-                log_info "✅ $(basename "$PATCH_FILE") would still apply cleanly against $LATEST_TAG."
-            else
-                log_warn "⚠️ $(basename "$PATCH_FILE") would CONFLICT against $LATEST_TAG — manual merge needed."
-            fi
-        else
-            log_warn "⚠️ Could not fetch one or more of $(basename "$PATCH_FILE")'s files at $LATEST_TAG to dry-run it."
-        fi
-
-        for REL_PATH in "${REL_PATHS[@]}"; do
-            cp "$BACKUP_DIR/$REL_PATH" "$PROJECT_ROOT/$REL_PATH"
-        done
-    done
-
-    restore_all
-    trap - EXIT INT TERM
-
-    if [ "$REPORT" != true ]; then
-    echo -e "\nThis is a ${YELLOW}vendored + patched${NC} fork. To update:"
-    echo "  1. cd vendor/openwakeword-android-kt && git checkout $LATEST_TAG && cd -"
-    echo "  2. git add vendor/openwakeword-android-kt   # re-pin the submodule"
-    echo "  3. Re-vendor core/wakeword/src/main/kotlin from the submodule, then re-apply every"
-    echo "     patch under core/wakeword/patches/ (git apply each)."
-    echo "  4. If any conflicts, resolve by hand, then run ./scripts/vox patches regen wakeword"
-    echo -e "  5. Rebuild + retest before committing.\n"
-    echo "(The scheduled sync-openwakeword.yml workflow does all of this automatically and opens a PR —"
-    echo " already merged+tested in the common case, or clearly flagged if it needs manual attention.)"
-    fi
+if [ -n "$CURRENT_TAG" ]; then
+    log_info "Current: $CURRENT_TAG (${CURRENT_SHA:0:9})"
 else
-    emit has_update false
-    log_info "✅ OpenWakeWord fork is up to date (${CURRENT_TAG:-$CURRENT_SHA})."
+    log_info "Current: ${CURRENT_SHA:0:9} (not an exact tag match)"
+fi
+
+if [ "$HAS_UPDATE" = true ]; then
+    log_warn "🚀 UPDATE AVAILABLE: ${CURRENT_TAG:-${CURRENT_SHA:0:9}} -> $LATEST_TAG"
+    vox_patch_dry_run wakeword "$LATEST_SHA" "$LATEST_TAG"
+    if [ "$REPORT" != true ]; then
+        echo -e "\nThis is a ${YELLOW}vendored + patched${NC} fork. To update:"
+        echo "  1. $(vox_fork_step wakeword "git fetch --tags && git checkout $LATEST_TAG")"
+        echo "  2. git add $SUBMODULE_PATH   # re-pin the submodule"
+        echo "  3. ./scripts/vox patches revendor wakeword   # upstream's files in place of ours"
+        echo "  4. ./scripts/vox patches apply wakeword      # our patches on top, conflicts to resolve by hand"
+        echo "  5. ./scripts/vox patches regen wakeword      # the patches anew, against the new version"
+        echo -e "  6. Rebuild + retest before committing.\n"
+        echo "(The scheduled sync-openwakeword.yml workflow does all of this automatically and opens a PR —"
+        echo " already merged+tested in the common case, or clearly flagged if it needs manual attention.)"
+    fi
+elif [ "$HAS_UPDATE" = unknown ]; then
+    log_warn "⚠️ Could not compare the pin with the latest release, $LATEST_TAG (network?)."
+else
+    log_info "✅ OpenWakeWord fork is up to date ($LATEST_TAG)."
 fi

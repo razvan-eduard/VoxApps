@@ -32,7 +32,7 @@ data class VoxAppInfo(
  * receiver) and reads their advertised capability from manifest meta-data — no per-app config on the
  * caller. A user's own app that declares the contract self-registers here. [ping] is the live
  * "does it actually respond" check. Shared between vox-commander's "Vox Apps" discovery and Vox Hub's
- * export/import app list — moved here (from vox-commander) so both can depend on it.
+ * export/import app list — it lives in this module so both can depend on it.
  */
 object VoxAppsDiscovery {
 
@@ -40,12 +40,11 @@ object VoxAppsDiscovery {
 
     /**
      * Every satellite's OCR-scan-cleanup and voice-parse flows (Vision's "send to X", Notes'/
-     * Expenses'/Calendar's "Scan" entry points, category auto-merge, dedupe/cleanup) unconditionally
-     * forward through Commander's generic LLM hook — there's no direct-save fallback. The broadcast to
-     * a missing package just goes nowhere (no crash, no error), so callers gate on this rather than
-     * let the user hit that silent dead end — either by hiding the entry point, or (the newer,
-     * preferred pattern — see `:core:design`'s `rememberCommanderGate`) keeping it visible but dimmed,
-     * with an explanatory message on tap.
+     * Expenses'/Calendar's "Scan" entry points, category auto-merge, dedupe/cleanup) forward
+     * through Commander's generic LLM hook whenever they ask a model. The broadcast to a missing
+     * package just goes nowhere (no crash, no error), so callers gate on this rather than let the
+     * user hit that silent dead end — the entry point stays visible, with an explanatory message on
+     * tap (see `:core:design`'s `rememberRequirementGate`).
      */
     fun isCommanderInstalled(context: Context): Boolean = isAppInstalled(context, COMMANDER_PACKAGE)
 
@@ -120,20 +119,18 @@ object VoxAppsDiscovery {
         val intent = Intent(VoxIpc.ACTION_COMMAND).apply {
             setPackage(packageName)
             putExtra(VoxIpc.EXTRA_PAYLOAD, VoxCommand(op = VoxIpc.OP_PING).toJson())
-            // Without this flag a force-stopped or never-since-installed app is dropped before its
-            // receiver runs, no matter that setPackage() targets it — so it looks identical to an
-            // app that is simply slow, and the only recovery was to launch its activity (see
-            // BalGraceFlash) and ask again.
+            // Without this flag a force-stopped or never-opened app is dropped before its receiver
+            // runs, no matter that setPackage() targets it — so it looks identical to an app that
+            // is simply slow, and the only recovery is to launch its activity (see BalGraceFlash)
+            // and ask again.
             //
-            // Measured on a DNP-NX9 / Android 16 with Calendar and Notes force-stopped: with the
-            // flag, both answered this ping directly, started, and completed a full export — no
-            // flash sequence, no "open apps first" prompt. That matters most to
+            // With it, such an app starts and answers this ping directly — no flash sequence, no
+            // "open apps first" prompt. That matters most to
             // com.voxapps.hub.domain.backup.BackupWorker, which cannot launch anything at all and
-            // was therefore skipping a force-stopped app from every scheduled run indefinitely.
+            // without the flag would skip a force-stopped app on every scheduled run.
             //
-            // The flash fallback stays: this is one device, OEMs layer their own app-freeze
-            // behaviour on top, and a stopped app is only one of the ways a broadcast goes
-            // unanswered. It is now the exception rather than the normal path.
+            // The flash is the fallback: OEMs layer their own app-freeze behaviour on top, and a
+            // stopped app is only one of the ways a broadcast goes unanswered.
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
         return withTimeoutOrNull(timeoutMs) {
@@ -163,12 +160,12 @@ object VoxAppsDiscovery {
      * Like [ping], but for callers (namely [com.voxapps.hub.domain.backup.BackupWorker]'s scheduled
      * run) that need to wait out a killed satellite's cold start rather than give up after one short
      * attempt. A single [ping] already cold-starts the target (explicit broadcast to a manifest
-     * receiver survives background-broadcast limits), but a short timeout can fire before Hilt/Room/
-     * WorkManager init on the *satellite's* side finishes — especially when several satellites are
-     * cold-starting back-to-back in the same background run. Retries with a fresh ping each time
-     * (each is a brand-new explicit broadcast, cheap to resend) until one succeeds or [totalTimeoutMs]
-     * is exhausted, so a slow-but-eventually-successful wake-up is treated as reachable instead of
-     * being silently skipped.
+     * receiver survives background-broadcast limits), but a short timeout can fire before the
+     * *satellite's* own startup (its Application, Room, WorkManager) finishes — especially when several
+     * satellites are cold-starting back-to-back in the same background run. Retries with a fresh ping
+     * each time (each is a brand-new explicit broadcast, cheap to resend) until one succeeds or
+     * [totalTimeoutMs] is exhausted, so a slow-but-eventually-successful wake-up is treated as
+     * reachable instead of being silently skipped.
      */
     suspend fun pingUntilReady(
         context: Context,

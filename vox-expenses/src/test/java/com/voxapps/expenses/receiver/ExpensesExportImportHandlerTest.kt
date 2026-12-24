@@ -243,9 +243,8 @@ class ExpensesExportImportHandlerTest {
 
     @Test
     fun `settings export then import round-trips fields the old hand-written allowlist used to drop`() = runTest {
-        // duplicateCheckModeAutomatic/todayEffectColor2 were both missing from the old
-        // hand-maintained toJson() (only 20 of ~50 fields were exported) — this is exactly the
-        // class of field the Gson-reflection switch fixes.
+        // Two settings that toJson() names nowhere: Gson's reflection over the whole class carries
+        // them, where a hand-maintained list would have to name each field.
         val original = ExpensesSettings(
             isBiometricRequired = false,
             duplicateCheckModeAutomatic = ExpensesSettings.MODE_LOCAL_AND_AI,

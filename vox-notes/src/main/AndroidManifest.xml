@@ -13,10 +13,11 @@
     <!-- Recording inline voice notes into the note body. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!--
-        The COMMAND/LLM_RESULT/OCR_RESULT/LLM_PROCESS signature permissions guarding the receivers
-        below are declared once in :core:ipc's own manifest (shared across every Vox app) and folded
-        in here automatically via manifest merger — see VoxIpc.kt's class doc comment. No per-app
-        <permission>/<uses-permission> declarations needed here.
+        The COMMAND/LLM_RESULT/OCR_RESULT signature permissions guarding the receivers below, and
+        LLM_PROCESS, which this app needs to send its LLM requests, are declared once in :core:ipc's
+        own manifest (shared across every Vox app) and folded in here automatically via manifest
+        merger — see VoxIpc.kt's class doc comment. No per-app <permission>/<uses-permission>
+        declarations needed here.
     -->
 
     <application
@@ -43,8 +44,8 @@
 
         <!--
             OPTIONAL Vox integration: VoxCommander (or any authorized app) hands us a JSON command
-            (create/read) via this native broadcast. Parsed with :core:ipc — no shared runtime, no
-            NLU here. Guarded by the COMMAND permission above.
+            (one of the actions listed below) via this native broadcast. Parsed with :core:ipc — no
+            shared runtime, no NLU here. Guarded by the COMMAND permission above.
         -->
         <receiver
             android:name=".receiver.VoxCommandReceiver"
@@ -65,8 +66,9 @@
 
         <!--
             Generic LLM hook result: Commander delivers an async reply here after processing a raw
-            prompt Notes sent it (e.g. the category auto-merge mapping). Guarded by the LLM_RESULT
-            permission above — only Commander (same signing key) can deliver it.
+            prompt Notes sent it (e.g. the category auto-merge mapping), or the voice prompt that it
+            filled in from Notes' cached schema. Guarded by the LLM_RESULT permission above — only
+            same-signing-key apps can deliver it.
         -->
         <receiver
             android:name=".receiver.LlmResultReceiver"
@@ -78,10 +80,11 @@
         </receiver>
 
         <!--
-            OCR-scan result: Vision delivers an async reply here after scanning a document Notes
-            asked it to (the "Scan a note" entry point). Guarded by the shared OCR_RESULT
-            permission — only same-signing-key apps can deliver it. The ocr.task meta-data is what
-            Vision's dynamic "send scan to this app" dispatcher discovery reads to build a button.
+            OCR result: Vision delivers an async reply here after a scan or an attachment capture
+            that Notes asked for, and after a scan started in Vision and sent here. Guarded by the
+            shared OCR_RESULT permission — only same-signing-key apps can deliver it. The ocr.task
+            meta-data is what Vision's dynamic "send scan to this app" dispatcher discovery reads to
+            build a button.
         -->
         <receiver
             android:name=".receiver.OcrResultReceiver"
@@ -93,9 +96,12 @@
             <meta-data android:name="com.voxapps.vox.ocr.task" android:value="NOTE_SCAN_CLEANUP" />
         </receiver>
 
-        <!-- Grants Commander temporary read access to the AI-attachment photo copy staged from
-             Vision's OCR result (see VoxLlmRequest.attachmentUri) — only used when this app's own
-             "attach photo on scan" setting is on and Vision provided a downscaled copy. -->
+        <!-- Shares files of this app by URI, from the folders that res/xml/file_paths.xml names. One
+             is the AI-attachment photo copy staged from Vision's OCR result, which Commander gets
+             temporary read access to (see VoxLlmRequest.attachmentUri) — only used when this app's
+             own "attach photo on scan" setting is on and Vision provided a downscaled copy. The
+             others are note attachments, their camera captures and the attachments zip of a
+             backup. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.voxapps.notes.fileprovider"

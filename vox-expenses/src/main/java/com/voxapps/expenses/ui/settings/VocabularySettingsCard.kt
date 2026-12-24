@@ -41,11 +41,12 @@ import com.voxapps.textmatch.extract.VocabularyClassifier
 import kotlinx.coroutines.launch
 
 /**
- * The words that decide which half of a payment notification is the merchant.
+ * One of the word lists that captures are read by: the banks, the shops, the company designators or
+ * the stop words. [vocabulary] says which.
  *
- * Two lists, shown apart because they do different work: a company designator names the vendor
- * outright, an issuer names the bank and leaves the *other* field as the vendor. Neither is a list
- * of merchants, and the wording says so — a shop name added here would do nothing.
+ * Each list is a card of its own because they do different work: a company designator or a shop names
+ * the vendor, a bank names the issuer and can leave the *other* field as the vendor, and a stop word
+ * keeps the whole message from becoming an expense.
  *
  * Supplied words are shown alongside your own but are never mixed with them. A supplied word cannot
  * be deleted, only switched off: the list underneath is replaced wholesale by the next update, so
@@ -93,9 +94,9 @@ fun VocabularySettingsCard(
                 onValueChange = { draft = it; error = null },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                // These are names — a shop, a bank, a designator — so the keyboard offers what a
-                // name looks like. Matching ignores case entirely, so this is about how the entry
-                // reads in the list, which is the only place it is ever seen.
+                // Most of these are names — a shop, a bank, a designator — so the keyboard offers
+                // what a name looks like. Matching ignores case entirely, so this is about how the
+                // entry reads wherever it is shown.
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 isError = error != null,
                 label = { Text(languageManager.getString("vocabulary_add_term")) },
@@ -266,9 +267,9 @@ private fun TermRow(term: String, disabled: Boolean, trailing: @Composable () ->
 /**
  * A section of terms, folded behind how many of them are in force.
  *
- * The count is what the label used to leave unsaid: a supplied list of 48 says nothing about how
- * much of it a person has switched off, and that was the only thing worth reading without opening
- * it. The "turn all of these off" action rides in the header, where it always was.
+ * The header counts the terms in force out of all of them, since the length of a list says nothing
+ * about how much of it a person has switched off, and that is worth reading without opening it. The
+ * button that switches the whole section off, or on again, rides in the header while it is open.
  */
 @Composable
 private fun TermSection(

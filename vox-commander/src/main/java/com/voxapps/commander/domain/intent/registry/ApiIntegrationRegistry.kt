@@ -6,15 +6,16 @@ import com.voxapps.commander.data.preferences.SettingsRepository
 import com.voxapps.services.RemoteSchema
 
 /**
- * Declarative external-app-API integration schema. One entry replaces what used to require three
- * hand-written Kotlin classes per service (OAuth manager, REST client, playback orchestrator) —
- * see [com.voxapps.commander.service.OAuth2Manager] and
- * [com.voxapps.commander.service.DeclarativeApiExecutor] for the generic engines this data feeds.
+ * Declarative external-app-API integration schema. One entry describes a service to the generic
+ * engines this data feeds — see [com.voxapps.commander.service.OAuth2Manager] and
+ * [com.voxapps.commander.service.DeclarativeApiExecutor] — so a service needs no OAuth manager,
+ * REST client or playback orchestrator of its own.
  *
  * Every service fills in only the capability slots it actually supports; an absent slot means
- * "no override, fall back to the existing generic mechanism" (MEDIA_PLAY_FROM_SEARCH / NewPipe /
- * intents.json / MediaSessionListenerService) — mirrors [com.voxapps.commander.service.ITtsEngine]'s
- * "fixed interface, silent no-op for unsupported parts" pattern already trusted in this codebase.
+ * "no override, fall back to the generic mechanism" (MEDIA_PLAY_FROM_SEARCH / NewPipe /
+ * intents.json / MediaSessionListenerService) — mirrors
+ * [com.voxapps.commander.domain.engine.ITtsEngine]'s "fixed interface, silent no-op for unsupported
+ * parts" pattern.
  */
 data class ApiIntegrationsSchema(
     @SerializedName("schema_version") val schemaVersion: Int = 1,
@@ -26,18 +27,18 @@ data class ApiIntegration(
     val label: String = "",
     @SerializedName("package_name") val packageName: String = "",
     val auth: com.voxapps.services.AuthDeclaration? = null,
-    /** Where the service lives. `base_url` is the older spelling and is still read, since a copy of
-     *  this file may predate the shared vocabulary. */
+    /** Where the service lives. A copy of this file from a repository may spell the key `base_url`,
+     *  which [legacyBaseUrl] reads; [serviceUrl] takes either. */
     val endpoint: String? = null,
     @SerializedName("base_url") val legacyBaseUrl: String? = null,
-    /** Path that proves the credential still works — `/me` for Spotify. Relative to [endpoint]. */
+    /** Path that proves the credential still works — `me` for Spotify. Relative to [endpoint]; one
+     *  with a leading `/` is taken from the root of the host. */
     @SerializedName("probe_url") val probeUrl: String? = null,
 
     /** Which of the icons the app carries represents this service, and the colour it is known by.
      *  A closed set, chosen the same way an auth style is: a declaration selects among what the app
      *  has compiled, it does not ship an image. Without them a card is a generic link on a themed
-     *  circle, which is what every integration looked like after the screen stopped being written
-     *  by hand for one service. */
+     *  circle. */
     val icon: String? = null,
     @SerializedName("accent_color") val accentColor: String? = null,
     val capabilities: Map<String, CapabilitySlot> = emptyMap()
@@ -65,8 +66,8 @@ data class CapabilitySlot(
  * store its result) or a `type`-dispatched step (`api_call` / `device_select` / `queue_array`).
  *
  * `optional`/`group`/`retry`/`delay_before_ms` exist specifically to let a purely declarative
- * sequence reproduce real, already-shipped retry/fallback behavior. Steps sharing the same
- * `group` are tried in order as alternatives — the first to succeed satisfies the whole group
+ * sequence retry a step, wait before one and fall back to another. `api_call` steps sharing the
+ * same `group` are tried in order as alternatives — the first to succeed satisfies the whole group
  * (later members are skipped, but the sequence continues to steps *after* the group); the group
  * only aborts the sequence if its LAST member fails and isn't `optional`. E.g. Spotify's
  * device-transfer dance ignores the transfer call's own result (`optional: true`), then tries
@@ -75,8 +76,8 @@ data class CapabilitySlot(
  *
  * `queue_array` fields (`from`/`uriField`/`limit`/`skip`/`queuePath`) implement "queue a few more
  * items from an array a prior step fetched" — e.g. play_track queueing an artist's other top
- * tracks after the requested one starts playing, since Spotify's real Recommendations endpoint is
- * deprecated (Nov 2024) and unavailable to new apps; top-tracks is the honest, still-live substitute.
+ * tracks after the requested one starts playing. Spotify's Recommendations endpoint would fit
+ * better, but it is deprecated and unavailable to new apps.
  */
 data class SequenceStep(
     val capability: String? = null,
@@ -105,22 +106,19 @@ data class RetryDef(val times: Int = 0, @SerializedName("delay_ms") val delayMs:
 data class PreferRule(val field: String = "", val equals: Any? = null)
 
 /**
- * Loads `api_integrations.json` from assets (repo-root single source of truth, copied at build
- * time by the `copyApiIntegrationsJson` Gradle task — same convention as [IntentCatalog]'s
- * `intents.json`, minus the remote-hot-reload layer, which isn't needed until a service ships
- * that requires updating without an app release).
+ * Serves the integrations of `api_integrations.json`, as [IntentCatalog] serves `intents.json`: the
+ * copy in assets ships with the app, and one fetched from the schema repository takes its place
+ * (see [RemoteSchema]).
  */
 object ApiIntegrationRegistry {
 
     private const val TAG = "ApiIntegrationRegistry"
 
     /**
-     * The last schema that was read from assets and nowhere else.
-     *
-     * It is also the one whose contents change without the app changing: an authorize URL moves, a
-     * scope is added, a service starts requiring a client id. Those were app releases, while the
-     * engines, the search providers and the media backends could all be corrected from the
-     * repository — for no reason other than which loader this file happened to be written against.
+     * A [RemoteSchema], like those of the engines, the search providers and the media backends,
+     * because the contents change without the app changing: an authorize URL moves, a scope is
+     * added, a service starts requiring a client id. Read from assets alone, each of those would
+     * take an app release.
      */
     private val schema = RemoteSchema(
         fileName = "api_integrations.json",
@@ -137,11 +135,9 @@ object ApiIntegrationRegistry {
     fun forPackage(packageName: String): ApiIntegration? = cached.firstOrNull { it.packageName == packageName }
 
     /**
-     * Every declared integration.
-     *
-     * Its absence is why the integrations screen could only ever show Spotify: the screen asked for
-     * one integration by package name and drew a card written for it by hand, so a second entry in
-     * `api_integrations.json` rendered nowhere.
+     * Every declared integration. The integrations screen draws a card for each that declares an
+     * `auth`, so such an entry in `api_integrations.json` shows up there without code. A screen
+     * that asked for one by package name ([forPackage]) would show only the services it names.
      */
     fun all(): List<ApiIntegration> = cached
 

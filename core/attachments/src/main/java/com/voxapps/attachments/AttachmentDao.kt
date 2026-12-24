@@ -25,25 +25,23 @@ interface AttachmentDao {
     @Query("SELECT * FROM attachments WHERE recordType = :recordType AND recordId = :recordId ORDER BY createdAt ASC")
     suspend fun getFor(recordType: String, recordId: Long): List<AttachmentEntity>
 
-    /** Every record id (of [recordType]) that has at least one attachment — a single indexed query
-     *  (see [AttachmentEntity]'s `(recordType, recordId)` index) instead of one [observeFor] per row,
-     *  for list/widget screens that just need a "has attachments?" badge rather than the attachments
-     *  themselves. */
     /**
-     * Deliberately **not** deduped, unlike [observeFor].
+     * Every record id (of [recordType]) that has at least one attachment — a single indexed query
+     * (see [AttachmentEntity]'s `(recordType, recordId)` index) instead of one [observeFor] per row,
+     * for widgets that just need a "has attachments?" badge rather than the attachments themselves.
      *
-     * The satellites' containers put this flow in their widget-refresh `combine` precisely because
-     * it is the only input that reacts to an attachment write — the record rows themselves don't
-     * change when a photo is added to one. `SELECT DISTINCT` means adding a second photo to a
-     * record that already has one re-emits an identical id list, and those are exactly the
-     * emissions the widget wants: dedup here would silence them and reintroduce the stale-badge
-     * problem the flow was added to fix. Bounding the resulting refresh rate is the consumer's job,
-     * and each container does it with `conflate()`.
+     * The satellites' containers put this flow in their widget-refresh `combine` because the record
+     * rows themselves don't change when a photo is added to one: without it the badge of a widget
+     * with no live session waits for the next unrelated refresh.
+     *
+     * **Not** deduped, unlike [observeFor]: a write that leaves the list as it is, such as a second
+     * photo on a record that already has one, emits an identical list. Bounding the resulting
+     * refresh rate is the consumer's job, and each container does it with `conflate()`.
      */
     @Query("SELECT DISTINCT recordId FROM attachments WHERE recordType = :recordType")
     fun observeRecordIdsWithAttachments(recordType: String): Flow<List<Long>>
 
-    /** One-shot form for widget rendering, which reads once and has no observer to keep. */
+    /** The ids of [observeRecordIdsWithAttachments], read once. */
     @Query("SELECT DISTINCT recordId FROM attachments WHERE recordType = :recordType")
     suspend fun getRecordIdsWithAttachments(recordType: String): List<Long>
 
@@ -75,7 +73,7 @@ interface AttachmentDao {
     suspend fun delete(id: Long)
 
     /** For cascade-safe record deletion — returns the deleted rows so the caller can also delete
-     *  their backing files (this module never touches the filesystem itself, see
+     *  their backing files (this DAO never touches the filesystem itself, see
      *  [AttachmentFileStore]). */
     suspend fun deleteAllFor(recordType: String, recordId: Long): List<AttachmentEntity> {
         val rows = getFor(recordType, recordId)
@@ -86,9 +84,10 @@ interface AttachmentDao {
     @Query("DELETE FROM attachments WHERE recordType = :recordType AND recordId = :recordId")
     suspend fun deleteAllForInternal(recordType: String, recordId: Long)
 
-    /** For cancelling a burst mid-capture (see [com.voxapps.attachments.ui.rememberBurstCaptureLauncher])
-     *  — same "return the deleted rows so the caller can also delete their backing files" shape as
-     *  [deleteAllFor], just scoped to one group instead of the whole record. */
+    /** For deleting a whole group at once, as the zoom view of
+     *  [com.voxapps.attachments.ui.AttachmentsSection] offers — same "return the deleted rows so the
+     *  caller can also delete their backing files" shape as [deleteAllFor], just scoped to one group
+     *  instead of the whole record. */
     suspend fun deleteGroup(recordType: String, recordId: Long, groupId: String): List<AttachmentEntity> {
         val rows = getFor(recordType, recordId).filter { it.groupId == groupId }
         deleteGroupInternal(recordType, recordId, groupId)

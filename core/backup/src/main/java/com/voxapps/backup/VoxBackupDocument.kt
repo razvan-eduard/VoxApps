@@ -4,10 +4,11 @@ import org.json.JSONObject
 
 /**
  * The outer wrapper document format Vox Hub's `ExportImportUtil` defines
- * (`{"exported_at":..., "schema_version":1, "apps":{"<domain>":{...}}}`). Deliberately duplicated
- * here rather than shared as a dependency — Hub's own code isn't touched by this module at all, so
- * its behavior stays at zero risk. A cross-compatibility test (see this module's test sources)
- * keeps the two copies from silently drifting apart.
+ * (`{"exported_at":..., "schema_version":1, "apps":{"<domain>":{...}}}`), without the optional
+ * `missing_apps` that Hub adds to a partial backup and that nothing here reads. Duplicated here
+ * rather than shared as a dependency. Each side reads the files of the other, so a change of the
+ * format goes into both. A test (see this module's test sources) holds this copy to that shape; it
+ * doesn't run Hub's code, so it can't see a change made there alone.
  */
 object VoxBackupDocument {
     const val SCHEMA_VERSION = 1
@@ -27,9 +28,9 @@ object VoxBackupDocument {
 
     /**
      * Returns [domain]'s sub-object with the outer `exported_at` injected (needed by the
-     * createdAt-filtered delete pass in each app's import handler), or null if [domain] isn't
-     * present — e.g. a Hub backup that didn't include this app, or [text] isn't this document
-     * shape at all (an old raw per-app JSON file, or a completely unrelated file).
+     * createdAt-filtered delete pass in the satellites' import handlers), or null if [domain] isn't
+     * present — e.g. a Hub backup that didn't include this app, or a JSON object of another shape.
+     * Throws if [text] isn't a JSON object at all.
      */
     fun parseForDomain(text: String, domain: String): JSONObject? {
         val root = JSONObject(text)

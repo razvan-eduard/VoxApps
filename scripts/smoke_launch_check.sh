@@ -1,18 +1,19 @@
 #!/bin/bash
 set -uo pipefail
 
-# Installs an APK on whatever device adb sees and asks the one question no APK inspection can:
-# does it survive a cold launch?
+# Installs an APK on the device adb sees and asks the one question no APK inspection can: does it
+# survive a cold launch?
 #
 #     ./scripts/vox check smoke <apk> <application-id>
 #
 # An R8 rule that strips a JNI bridge, a wrong signature, a first-launch crash — each produces an
 # APK that builds green and dies in the first seconds of real use. A live process a short while
-# after launch, with an empty crash buffer, is the floor below which nothing should publish.
+# after launch, with no crash of the app in the crash buffer, is the floor below which nothing
+# should publish.
 #
-# Runs against the first adb device; in CI that is the emulator the workflow booted. An x86_64
-# Android 11 emulator executes this repo's arm64-v8a libraries through the system image's ARM
-# binary translation — proof of link-and-launch, not a substitute for real hardware.
+# No adb call below passes a serial (-s). In CI the one device is the emulator the workflow booted:
+# its x86_64 system image executes this repo's arm64-v8a libraries through ARM binary translation —
+# proof of link-and-launch, not a substitute for real hardware.
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -37,7 +38,8 @@ adb install -r "$APK" || { log_error "Install failed."; exit 1; }
 adb logcat -c 2>/dev/null || true
 
 log_blue "🚀 Launching $APP_ID..."
-adb shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 \
+# monkey refuses to start on a device with no physical system keys unless their share is zero.
+adb shell monkey --pct-syskeys 0 -p "$APP_ID" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 \
     || { log_error "Launch failed."; exit 1; }
 
 sleep "$WAIT_SECONDS"
@@ -50,9 +52,13 @@ if [ -z "$(adb shell pidof "$APP_ID" 2>/dev/null || true)" ]; then
     adb logcat -d -b crash | tail -40
     exit 1
 fi
-if adb logcat -d -b crash 2>/dev/null | grep -q "$APP_ID"; then
+# The buffer names the process that died in the "Process:" line of a Java crash and between the arrows
+# of a native one. The id has to be that whole name: a trace, or the name of another process, can hold
+# it too. The buffer is read to its end first, since a grep that stops at a match would fail the pipe.
+CRASHES=$(adb logcat -d -b crash) || { log_error "The crash buffer could not be read."; exit 1; }
+if grep -qF -e "Process: $APP_ID, PID: " -e ">>> $APP_ID <<<" <<< "$CRASHES"; then
     log_error "A crash was recorded for $APP_ID despite a live process."
-    adb logcat -d -b crash | tail -40
+    tail -40 <<< "$CRASHES"
     exit 1
 fi
 

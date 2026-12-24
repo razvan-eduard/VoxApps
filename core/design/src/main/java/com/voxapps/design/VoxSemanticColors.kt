@@ -7,12 +7,12 @@ import androidx.compose.ui.graphics.Color
  *
  * These are the ones deliberately kept out of the theme: "done" stays green and "important" stays
  * amber whatever palette the user picked, because their job is to be recognised at a glance rather
- * than to belong. That argument is sound — but it was made separately in each file that needed one,
- * so the same idea existed as `Color(0xFF2E7D32)` in one place, `Color(0xFF43A047)` in another and
- * `Color(0xFF4CAF50)` in a third, none of which knew about the others.
+ * than to belong. Each is named here for what it means, so a screen can take it by that name instead
+ * of writing down a shade of its own that only comes close.
  *
  * Anything that *should* follow the theme belongs in `MaterialTheme.colorScheme` instead — the
- * now-line uses `error`, selection uses `primary`. This file is only for the fixed few.
+ * now-line uses `error`, a selected row's outline uses `primary`. This file is only for the fixed
+ * few.
  */
 object VoxSemanticColors {
 

@@ -5,13 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Column detection against the heading rows of two real scans.
+ * Column detection against the heading rows of two scans.
  *
- * Both are verbatim recognition output, with the damage that implies: one prints its heading row
- * wrapped over two printed lines, so its later columns are read before its earlier ones, and the
- * other has its headings scattered the length of a pre-printed form. Neither is a case where reading
- * the headings left to right gives the right answer, which is the point — the layout is proposed for
- * the arithmetic to judge, and the route that does not depend on order is preferred where it exists.
+ * Both are recognition output, layout and OCR errors kept, the names, addresses and numbers of
+ * persons invented. One prints its heading row wrapped over two printed lines, so its later columns
+ * are read before its earlier ones, and the other has its headings scattered the length of a
+ * pre-printed form. In neither does reading the headings left to right give the right answer: the
+ * layout is a proposal, and the route that does not depend on order is preferred where it exists.
  */
 class ColumnHeaderDetectorTest {
 
@@ -31,10 +31,10 @@ class ColumnHeaderDetectorTest {
     }
 
     /**
-     * The invoice numbers its own columns and prints `5(3x4)` — the fifth column is the third times
-     * the fourth. Recognition mangles the digits around it but the shape survives, and three digits
-     * are enough to place quantity, unit price and value without trusting the order the headings
-     * were read in.
+     * A form that numbers its columns and prints one as the product of two others places quantity,
+     * unit price and value by three digits, without trusting the order the headings were read in.
+     * In this fixture recognition damaged one of the three, so the layout comes from the headings
+     * and the checks on a layout by relation do not run.
      */
     @Test
     fun `a numbered form yields its layout from the relation it prints`() {

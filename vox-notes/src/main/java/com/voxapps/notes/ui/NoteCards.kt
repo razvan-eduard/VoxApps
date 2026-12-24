@@ -229,8 +229,8 @@ fun CollapsedNoteCard(
 
 /**
  * Expanded, inline note editor — the card grows as you type (title as a title, text as body). A
- * vertical color carousel on the right sets the category; the centered swatch's name shows while
- * scrolling. Done/Delete affordances at the bottom.
+ * vertical color carousel on the right sets the category; the centered swatch's name shows to its
+ * left. Done/Delete affordances in the top row (see [EditorTopRow]).
  */
 @Composable
 fun NoteEditorCard(
@@ -258,8 +258,8 @@ fun NoteEditorCard(
     val selectedCategory = categories.firstOrNull { it.id == categoryId }
     // Nothing otherwise visually sets the open-for-editing note apart from the flat collapsed cards
     // below it in the same list — a border in a darker shade of its own category color reads as
-    // "this category's note, emphasized" rather than an unrelated accent color, and still says
-    // something sensible when there's no category (darkened surfaceVariant).
+    // "this category's note, emphasized" rather than an unrelated accent color. Without a category
+    // the border takes the theme's outline color.
     val borderColor = selectedCategory
         ?.let { CategoryColors.fromStored(it.colorArgb) }
         ?.darker()
@@ -386,7 +386,7 @@ fun NoteEditorCard(
                 // The writing room the handle at the card's foot controls: dragged, it grows
                 // by exactly the drag; tapped, it jumps to most of the screen and back to
                 // whatever size it had. A minimum only — content taller than the room still
-                // grows the card the way it always did.
+                // grows the card.
                 val editorMinHeight = if (editorMaxed) {
                     (LocalConfiguration.current.screenHeightDp * 0.55f).dp
                 } else {
@@ -475,10 +475,10 @@ fun NoteEditorCard(
                 )
             }
 
-            // At the bottom now that Delete/Save moved up to the top row. A brand-new draft has no
-            // id yet to scope real AttachmentEntity rows against, so it stages files locally instead
-            // (PendingNoteAttachmentsHost) — NotesScreen links them to the real note once it's saved,
-            // or deletes the staged files if the draft is discarded instead.
+            // The attachment strip, drawn only while it holds something. A brand-new draft has no id
+            // yet to scope real AttachmentEntity rows against, so its strip works on files staged
+            // locally (PendingNoteAttachmentsHost) — NotesScreen links them to the real note once
+            // it's saved, or deletes them if the draft is discarded instead.
             if (!isFullscreen) {
             if (noteId != null) {
                 NoteAttachmentsHost(noteId, stateManager)
@@ -534,9 +534,9 @@ fun NoteEditorCard(
 }
 
 /**
- * The editor's action strip, both modes. Delete alone at the left (absent in fullscreen — and for
- * drafts, which have nothing to delete), the fullscreen switch centered — up-arrow to enter,
- * inverse arrow to leave — and leaving at the right: X without writing, check saving.
+ * The editor's action strip, both modes. Delete alone at the left (absent in fullscreen; on a draft
+ * it drops the draft), the fullscreen switch centered — up-arrow to enter, inverse arrow to
+ * leave — and leaving at the right: X without writing, check saving.
  */
 @Composable
 private fun EditorTopRow(
@@ -1153,11 +1153,11 @@ private fun NoteAttachmentsHost(noteId: Long, stateManager: NotesStateManager) {
         }
     }
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris -> handlePickedUris(uris) }
-    // Zero attachments yet: single + stitch (a stitch group is one document, whole-group delete
-    // only — see AttachmentUiItem.groupSource). Already has attachments: single + batch, each new
-    // photo independent (Notes never runs OCR/LLM on attachments at all — see LlmTasks.
-    // NOTE_ATTACHMENT_CAPTURE's doc comment, so "batch" here differs from Expenses' only in that
-    // there's no rescan-suggestion step, just independent staging).
+    // A strip that holds something offers single + batch. Notes takes no text from an attachment (see
+    // LlmTasks.NOTE_ATTACHMENT_CAPTURE's doc comment), so unlike in Expenses no rescan suggestion
+    // follows a batch: its photos are just staged, and OcrResultReceiver decides how they are
+    // grouped. Stitch (a stitch group is one document, whole-group delete only — see
+    // AttachmentUiItem.groupSource) is for an empty strip, and that one returned above.
     val takePhotoSingle = rememberVisionCaptureLauncher(
         baseTask = "${LlmTasks.NOTE_ATTACHMENT_CAPTURE}:$noteId", hint = null, produceOCR = false,
         captureMode = VoxOcrRequest.CAPTURE_MODE_SINGLE
@@ -1250,9 +1250,9 @@ private fun PendingNoteAttachmentsHost(pendingAttachments: List<String>, onChang
         items = items,
         canAdd = pendingAttachments.size < 10,
         onPickFromGallery = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-        // Draft (not-yet-saved) note attachments still use the plain system camera, not Vision —
-        // out of scope for the single/stitch/batch speed dial (no OCR/record concept exists yet for
-        // a draft), so this is just the one existing "take photo" action, unchanged behavior.
+        // A draft (not-yet-saved) note's one capture action is the plain system camera, not Vision:
+        // OcrResultReceiver files a Vision capture under the note id in its task (see
+        // NoteAttachmentsHost), and a draft has no id yet.
         captureActions = listOf(SpeedDialAction(Icons.Filled.PhotoCamera, languageManager.getString("attachment_take_photo"), takePhoto)),
         galleryLabel = languageManager.getString("attachment_choose_gallery"),
         cancelLabel = languageManager.getString("cancel"),

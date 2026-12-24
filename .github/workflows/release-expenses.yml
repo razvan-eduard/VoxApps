@@ -3,16 +3,14 @@ name: Build Vox Expenses Release APK
 on:
   push:
     tags:
-      - 'expenses-v*'
+      - 'expenses-v[0-9]*'
     branches:
       - main
     paths:
       - 'vox-expenses/build.gradle.kts'
-  # A dispatched run builds but does not publish, unless you tick this. Six accidental dispatches
-  # once published six GitHub Releases, which is why publishing was blocked here at all — but a
-  # blanket block also removes the only way to re-publish a release whose build succeeded and whose
-  # publish step failed. An explicit opt-in keeps the accident impossible and the deliberate case
-  # available.
+  # A dispatched run builds but does not publish, unless you tick this. An explicit opt-in keeps a run
+  # that is started by accident from publishing, and leaves a way to publish a release again whose
+  # build succeeded and whose publish step failed.
   workflow_dispatch:
     inputs:
       publish:
@@ -20,259 +18,27 @@ on:
         type: boolean
         default: false
 
-# One release at a time per app. Two pushes landing close together would both force-move the same
-# tag and both delete the same release before recreating it — whichever finished second would win,
-# and which one that was would depend on runner scheduling. Queued rather than cancelled: a publish
-# interrupted half way leaves a tag pointing at a release that no longer exists.
+# One release at a time per app. Two runs of one version that overlap in their last steps would both
+# force-move the same tag and both delete the same release before recreating it — whichever finished
+# second would win, and which one that was would depend on runner scheduling. Queued rather than
+# cancelled: a publish interrupted half way leaves a tag pointing at a release that no longer exists.
 concurrency:
   group: release-expenses
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  release:
     permissions:
       contents: write
-      # Provenance is signed with a short-lived OIDC identity and recorded in GitHub's
-      # transparency log; neither is possible without these two.
+      # `id-token` lets the job sign the provenance with a short-lived OIDC identity, and
+      # `attestations` lets it store the attestation with GitHub.
       id-token: write
       attestations: write
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          # Shallow on purpose — see release-commander.yml for why depth 1. The version-bump
-          # check no longer needs any git history (see "Detect versionCode bump" below); the
-          # changelog step deepens on demand before it needs any either.
-          fetch-depth: 1
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-licenses: true
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Determine version tag
-        id: version
-        uses: ./.github/actions/compute-release-tag
-        with:
-          app-prefix: expenses
-
-      - name: Detect versionCode bump (skip build if this version was already released)
-        id: check_bump
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # Checks whether a GitHub Release already exists for this exact version, instead of
-          # diffing versionCode against git's HEAD~1 — the old approach silently broke whenever
-          # a push landed more than one commit at once (HEAD~1 then lands *inside* the same
-          # push, already showing the bumped value, so prev==curr and the build gets skipped
-          # even though this version has never been released).
-          TAG="${{ steps.version.outputs.tag }}"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "$TAG already released — skipping build"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "$TAG not yet released — building"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Run unit tests
-        if: steps.check_bump.outputs.changed != 'false'
-        run: ./gradlew :vox-expenses:testDebugUnitTest --no-daemon
-
-      - name: Decode signing keystore
-        if: steps.check_bump.outputs.changed != 'false'
-        run: echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
-
-      - name: Build release APK and AAB
-        if: steps.check_bump.outputs.changed != 'false'
-        env:
-          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
-        run: |
-          ./gradlew :vox-expenses:assembleRelease --no-daemon
-          ./gradlew :vox-expenses:bundleRelease --no-daemon
-
-
-      - name: Rename APK and AAB with tag
-        if: steps.check_bump.outputs.changed != 'false'
-        run: |
-          cp vox-expenses/build/outputs/apk/release/vox-expenses-release.apk \
-             VoxExpenses-${{ steps.version.outputs.tag }}.apk
-          cp vox-expenses/build/outputs/bundle/release/vox-expenses-release.aab \
-             VoxExpenses-${{ steps.version.outputs.tag }}.aab
-
-      # A signed APK is the one thing this workflow cannot be wrong about: an unsigned or
-      # wrongly-signed build installs over nothing and, for a signature-level IPC app, silently
-      # breaks first-party routing. Gradle only signs when it sees the keystore env vars, so assert
-      # rather than assume.
-      - name: Verify the APK is signed
-        if: steps.check_bump.outputs.changed != 'false'
-        run: |
-          # -L: on a runner the SDK path can be a tree of symlinks, and an unfollowed find
-          # matches nothing (see scripts/lib/common.sh).
-          BUILD_TOOLS="$(find -L "$ANDROID_HOME/build-tools" -maxdepth 1 -type d | sort -V | tail -1)"
-          "$BUILD_TOOLS/apksigner" verify --print-certs \
-            "VoxExpenses-${{ steps.version.outputs.tag }}.apk"
-
-      - name: Deepen checkout for changelog
-        if: steps.check_bump.outputs.changed != 'false'
-        run: git fetch --prune --unshallow --tags origin
-
-      - name: Generate CHANGELOG.md
-        if: steps.check_bump.outputs.changed != 'false'
-        id: changelog
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          PREV_TAG=$(git tag -l "expenses-v*" --sort=-v:refname | grep -v "$TAG" | head -n 1 || echo "")
-          if [ -n "$PREV_TAG" ]; then
-            RANGE="${PREV_TAG}..HEAD"
-          else
-            RANGE="HEAD"
-          fi
-          {
-            echo "# VoxExpenses ${TAG}"
-            echo ""
-            echo "## Changes"
-            echo ""
-            # Scoped to this app's own directory, and restricted to user-facing commit
-            # types (feat/fix/perf) — otherwise the changelog lists every other app's
-            # (and docs/chore/ci) commits too.
-            git log ${RANGE} --pretty=format:"- %s (%h)" --no-merges -- vox-expenses/ \
-              | grep -iE '^- (feat|fix|perf)(\(|!?:)' || echo "- Maintenance update"
-            echo ""
-            echo ""
-            echo "## Full Changelog"
-            echo ""
-            if [ -n "$PREV_TAG" ]; then
-              echo "https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
-            else
-              echo "https://github.com/${{ github.repository }}/commits/${TAG}"
-            fi
-          } > CHANGELOG.md
-
-      # Publishing is for a push, not for a dispatch. `check_bump` only runs on a push to main, so
-      # its output is empty on a manual run — and an empty value is not 'false', which meant every
-      # "just build it and see" dispatch tagged the commit and cut a release at whatever version
-      # happened to be current, walking straight around the guard that exists to prevent exactly
-      # that. Building and testing still run: that is what a dispatch is for.
-      # The one question no APK inspection can answer: does this build install and survive a
-      # cold launch? Runs before anything publishes, so a red smoke means no release at all.
-      # The x86_64 Android 11 image executes the arm64-v8a libraries through its ARM binary
-      # translation — proof of link-and-launch; real hardware stays the ground truth. The
-      # emulator is a VM, so KVM must be opened up first or it never boots.
-      - name: Enable KVM
-        if: steps.check_bump.outputs.changed != 'false'
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Smoke test on an emulator
-        if: steps.check_bump.outputs.changed != 'false'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          # One line: the action runs each script line as its own `sh -c`, so logic lives in
-          # scripts/smoke_launch_check.sh and this only names it.
-          script: ./scripts/vox check smoke VoxExpenses-*.apk com.voxapps.expenses
-
-      # A published tag is an address installed APKs still resolve — the DLC downloader builds its
-      # URLs from the version it was compiled with. Moving such a tag to a different commit
-      # replaces the assets behind every one of those addresses in place. Republishing the same
-      # commit (a fresh publish date) is fine; anything else needs a version bump.
-      - name: Refuse to move a published tag
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
-          # The peeled ref (^{}) sorts after the plain one, so tail -1 resolves an annotated tag
-          # to its commit and leaves a lightweight tag as-is.
-          REMOTE_SHA=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
-          if [ -n "$REMOTE_SHA" ] && [ "$REMOTE_SHA" != "$(git rev-parse HEAD)" ]; then
-            if gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft \
-                 --jq 'select(.isDraft == false)' 2>/dev/null | grep -q .; then
-              echo "::error::$TAG is already published from $REMOTE_SHA — bump the version before releasing"
-              exit 1
-            fi
-          fi
-
-      - name: Point the tag at this commit
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          # GITHUB_TOKEN can never hold the `workflows` scope, and what that forbids is making a ref
-          # point at a tree whose .github/workflows content differs from the repository's own. It
-          # bites when a workflow edit lands while a release is building: the tag then moves to a
-          # commit whose workflow files are already stale. Going through the git/refs API was tried
-          # and is subject to the same rule — it only trades an error naming the offending file for
-          # a bare 403, so this is a push again. Tag the tip and nothing is stale.
-          git tag -f "$TAG"
-          git push origin "$TAG" --force
-
-      - name: Delete existing release for a fresh publish date
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          gh release delete "$TAG" --yes || true
-
-      # What went into the APK: every resolved dependency, plus the vendored sources this app
-      # compiles at build time, which appear in no Gradle configuration and would otherwise be
-      # missing. Generated before the attestation so it is signed alongside the artifacts.
-      - name: Generate SBOM
-        if: steps.check_bump.outputs.changed != 'false'
-        run: ./scripts/vox release sbom expenses
-
-      # The last thing between a built APK and a published one. A library that cannot resolve its
-      # dependencies produces an APK that installs, runs, and fails the moment the feature using it
-      # is touched — which is how a broken wake word reached two releases.
-      - name: Native libraries satisfy each other
-        if: steps.check_bump.outputs.changed != 'false'
-        run: ./scripts/vox check pairing VoxExpenses-*.apk
-
-      # Ties these exact bytes to this commit, this workflow and this runner, signed. A downloader
-      # runs `gh attestation verify VoxExpenses-<tag>.apk --repo ${{ github.repository }}` and learns
-      # the APK came from this build — rather than trusting it because of where it was hosted. Same
-      # guard as publishing: an artifact nobody can download needs no provenance.
-      - name: Attest build provenance
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: |
-            VoxExpenses-*.apk
-            VoxExpenses-*.aab
-            VoxExpenses-sbom.json
-
-      - name: Create GitHub Release
-        if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          files: |
-            VoxExpenses-*.apk
-            VoxExpenses-*.aab
-            VoxExpenses-sbom.json
-            CHANGELOG.md
-          body_path: CHANGELOG.md
-          draft: false
-          prerelease: ${{ steps.version.outputs.is_prerelease }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    uses: ./.github/workflows/reusable-release.yml
+    with:
+      app: expenses
+      artifact: VoxExpenses
+      publish: ${{ inputs.publish == true }}
+    secrets:
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}

@@ -39,11 +39,13 @@ interface NoteDao {
 
     // These bulk relinks bump updatedAt like any other edit: what a record points at is part of
     // what it says, and a peer-to-peer sync can only carry the change if the row looks changed.
-    /** Detach all notes from a category being deleted (code-level ON DELETE SET NULL). */
+    /** Detach all notes from a category being deleted, where there is no fallback category to take
+     *  them (code-level ON DELETE SET NULL). */
     @Query("UPDATE notes SET categoryId = NULL, updatedAt = :now WHERE categoryId = :categoryId")
     suspend fun clearCategory(categoryId: Long, now: Long)
 
-    /** Reassigns all notes from one category to another (used by category auto-merge). */
+    /** Reassigns all notes from one category to another (used by category auto-merge, and to move the
+     *  notes of a deleted category to the fallback). */
     @Query("UPDATE notes SET categoryId = :newCategoryId, updatedAt = :now WHERE categoryId = :oldCategoryId")
     suspend fun reassignCategory(oldCategoryId: Long, newCategoryId: Long, now: Long)
 

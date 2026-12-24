@@ -60,7 +60,7 @@ object BankAccountTree {
      * The bank a record is with, from the row it points at.
      *
      * The record keeps no bank of its own: the bank is the name of the account, so a record that
-     * points at nothing is with no bank. Everything that used to read a column asks this instead.
+     * points at nothing is with no bank.
      */
     fun bankNameFor(pointedAt: Long?, all: List<BankAccount>): String? {
         val row = pointedAt?.let { id -> all.firstOrNull { it.id == id } } ?: return null

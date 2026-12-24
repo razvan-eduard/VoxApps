@@ -81,7 +81,8 @@ class ExpensesContainer(context: Context) {
 
     val pendingLlmRequestQueue = VoxLlmRequestQueue(database.pendingLlmRequestDao())
 
-    /** How many captures are waiting for an answer — see [PendingLlmRequestDao.observeCount]. */
+    /** How many captures are waiting for an answer, without the ones the app gave up on — see
+     *  [PendingLlmRequestDao.observeLiveCount]. */
     val pendingLlmRequestCount = database.pendingLlmRequestDao()
         .observeLiveCount(VoxLlmRequestQueue.DEFAULT_MAX_ATTEMPTS)
 
@@ -171,8 +172,9 @@ class ExpensesContainer(context: Context) {
 
         // Warm the launcher-apps cache before any UI composes (mirrors vox-commander's AppContainer
         // loading AppRegistry from cache in its init block). Unlike AppRegistry, this scan is a single
-        // queryIntentActivities call with no per-app probing, so it's fast enough to run synchronously
-        // here rather than needing a dedicated splash screen — only the persisted-cache write is async.
+        // getInstalledApplications call with no per-app probing, so it's fast enough to run
+        // synchronously here rather than needing a dedicated splash screen — only the persisted-cache
+        // write is async.
         val cachedJson = settingsRepository.getSnapshot().appCacheJson
         val loadedFromCache = LauncherAppsCache.loadFromCache(cachedJson)
         if (!loadedFromCache) {

@@ -12,11 +12,10 @@ import org.junit.Test
 import java.io.File
 
 /**
- * The messages this device actually receives, read exactly as they arrive.
- *
- * Copied from the shade rather than invented: a wallet puts the merchant in the title and the
- * figure, the bank and the card in the body. Every rule this app has about two fields was written
- * for this shape, so it is the shape worth holding still.
+ * Messages in the shape a wallet sends them: the merchant in the title, and the figure, the bank
+ * and the card in the body. The two-field reading of a notification takes the first three from
+ * their places and leaves the card to [AccountIdentifiers], so this is the shape worth holding
+ * still.
  */
 class WalletNotificationsTest {
 
@@ -68,9 +67,9 @@ class WalletNotificationsTest {
     }
 
     /**
-     * A refusal is not a transaction, and this is the message the stop list exists for: the same
-     * shop, the same figure, minutes before the payment that succeeded. Filed, it would be a
-     * duplicate of a purchase that only happened once.
+     * A refusal is not a transaction, and this is the message the stop list exists for: it can name
+     * the same shop and the same figure as the payment that then goes through. Filed, it would be a
+     * duplicate of a purchase that only happens once.
      */
     @Test
     fun `a declined payment carries a stop word`() {

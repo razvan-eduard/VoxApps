@@ -1,23 +1,24 @@
 #!/bin/bash
 set -euo pipefail
 
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # Regenerates the "Build Status" table in README.md (between the LATEST_RELEASES:START/END
 # markers) from the repo's actual GitHub Releases — never hand-edit tag numbers or APK sizes there,
-# they go stale the moment any app's version is bumped (the APK size in particular used to be a
-# hand-maintained snapshot in a separate table and drifted badly, e.g. Vox Vision sitting at a
-# stale ~54 MB in README prose for several releases after R8 minification actually brought it down
-# to ~4 MB — fetching the real published asset size here removes that whole class of staleness).
+# they go stale the moment any app's version is bumped. The APK size is that of the published asset,
+# so it is the size of the file a reader downloads.
 # Run manually (`./scripts/update_release_readme_links.sh`) or via
-# `.github/workflows/update-readme-releases.yml`, which runs this on every `release: published`
-# event so the table can't drift from what's actually published. Requires `gh` (authenticated) and
-# `jq`.
+# `.github/workflows/update-readme-releases.yml`, which runs this when the release workflow of an app
+# succeeds, and on dispatch. A release made any other way enters the table only with the next run.
+# Requires `gh` (authenticated) and `jq`.
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 README_FILE="$PROJECT_ROOT/README.md"
+# The table stands between these two lines of README.md.
+TABLE_START="<!-- LATEST_RELEASES:START -->"
+TABLE_END="<!-- LATEST_RELEASES:END -->"
 # Whichever repository this is running in, not whichever one wrote the script. In Actions that is
 # GITHUB_REPOSITORY; locally it is whatever `gh` resolves the checkout to. A fork that hardcoded the
 # upstream would publish a table of somebody else's releases, with download links to their APKs.
@@ -40,12 +41,11 @@ hub:Vox Hub:VoxHub
 
 log_blue "🔍 Fetching releases from $REPO..."
 # --slurp (+ a separate jq, since gh rejects --slurp together with --jq) rather than --paginate
-# --jq: with --jq, gh applies the filter to EACH PAGE, so once this repo passed 100 releases the
-# command started emitting one array per page instead of a single array. Everything downstream then
-# ran twice — and for any prefix whose match lived on the other page, `... | last` yielded null,
-# which `.assets[]` promptly failed on with "Cannot iterate over null". --slurp returns an array of
-# per-page arrays, hence `.[][]` to flatten. `.assets // []` is belt-and-braces for a release caught
-# mid-(re)creation.
+# --jq: with --jq, gh applies the filter to EACH PAGE and emits one array per page, not a single
+# array. Everything downstream would then run once per page — and for any prefix whose match is on
+# another page, `... | last` yields null, which `.assets[]` fails on with "Cannot iterate over null".
+# --slurp returns an array of per-page arrays, hence `.[][]` to flatten. `.assets // []` is
+# belt-and-braces for a release caught mid-(re)creation.
 ALL_RELEASES_JSON=$(gh api "repos/$REPO/releases" --paginate --slurp \
     | jq '[.[][] | select(.draft==false) | {tag: .tag_name, published_at: .published_at, prerelease: .prerelease, assets: [(.assets // [])[] | {name: .name, size: .size, created_at: .created_at}]}]')
 
@@ -55,10 +55,16 @@ MISSING=""
 while IFS=':' read -r prefix display asset_prefix; do
     [ -z "$prefix" ] && continue
 
-    # Latest published release whose tag matches "<prefix>-v*" exactly (not a substring match —
+    # Latest published release whose tag is "<prefix>-v" and a version (not a substring match —
     # "commander-v0.6-beta" must not match a hypothetical "commander-vision-v1" prefix collision).
+    # Latest is the newest version, not the newest published_at, which a re-publish of an older version
+    # moves. Versions sort as text in which each number has ten digits, "-" is the lowest character and
+    # the end of the version the next one: that is git's order of tags with versionsort.suffix=-, which
+    # scripts/sync_fdroid_metadata.sh goes by.
     LATEST=$(echo "$ALL_RELEASES_JSON" | jq -r --arg p "$prefix" '
-        [.[] | select(.tag | test("^" + $p + "-v"))] | sort_by(.published_at) | last
+        def version: gsub("-"; " ") | gsub("(?<n>[0-9]+)"; "000000000\(.n)"[-10:]) + "!";
+        [.[] | select(.tag | test("^" + $p + "-v[0-9]"))]
+        | sort_by(.tag | ltrimstr($p + "-v") | version) | last
     ')
 
     if [ "$LATEST" = "null" ] || [ -z "$LATEST" ]; then
@@ -80,7 +86,7 @@ while IFS=':' read -r prefix display asset_prefix; do
     fi
 
     # Real published asset size, straight from the GitHub Release — not a hand-maintained snapshot
-    # that can silently drift out of date (see the header comment above for why that mattered).
+    # that can silently drift out of date.
     SIZE_BYTES=$(echo "$LATEST" | jq -r --arg name "$ASSET_NAME" '.assets[] | select(.name == $name) | .size')
     if [ -n "$SIZE_BYTES" ] && [ "$SIZE_BYTES" != "null" ]; then
         SIZE_LABEL="$(awk -v b="$SIZE_BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')"
@@ -107,40 +113,47 @@ while IFS=':' read -r prefix display asset_prefix; do
 "
 done <<< "$APPS"
 
+if [ -z "$TABLE_ROWS" ]; then
+    log_error "❌ $REPO has no published release of any app — README.md keeps the table it has."
+    exit 1
+fi
 if [ -n "$MISSING" ]; then
     log_warn "⚠️  No published release found for:$MISSING (skipped in the table)"
 fi
 
 GENERATED_AT=$(date -u +"%Y-%m-%d")
 BLOCK_FILE=$(mktemp)
-trap 'rm -f "$BLOCK_FILE"' EXIT
+trap 'rm -f "$BLOCK_FILE" "$README_FILE.tmp"' EXIT
 cat > "$BLOCK_FILE" <<EOF
-<!-- LATEST_RELEASES:START -->
+$TABLE_START
 <!-- Auto-generated by scripts/update_release_readme_links.sh — do not hand-edit. Regenerated on
      every GitHub release (see .github/workflows/update-readme-releases.yml). Last updated ${GENERATED_AT}. -->
 
 | App | Build | Latest tag | Built (UTC) | APK size | Install |
 |-----|-------|-----------|-------------|----------|---------|
 ${TABLE_ROWS}
-<!-- LATEST_RELEASES:END -->
+$TABLE_END
 EOF
 
-if ! grep -q "LATEST_RELEASES:START" "$README_FILE"; then
-    log_error "❌ README.md has no <!-- LATEST_RELEASES:START --> marker — add it manually once, this script only replaces what's between the markers."
+# A marker is a line of its own. With one missing or repeated, or END above START, nothing says which
+# lines are the table.
+if [ "$(grep -xF -e "$TABLE_START" -e "$TABLE_END" "$README_FILE")" != "$TABLE_START"$'\n'"$TABLE_END" ]; then
+    log_error "❌ README.md needs one line $TABLE_START and below it one line $TABLE_END — put them there by hand, this script only replaces what's between the markers."
     exit 1
 fi
 
 # Portable in-place replace between markers (a temp-file + getline, not `awk -v` with an embedded
 # multi-line string, which several awk implementations — including macOS's — mishandle: works with
 # both GNU and BSD/macOS awk, unlike sed -i's differing -i syntax across platforms too).
-awk -v blockfile="$BLOCK_FILE" '
-    /<!-- LATEST_RELEASES:START -->/ {
+awk -v blockfile="$BLOCK_FILE" -v start="$TABLE_START" -v end="$TABLE_END" '
+    $0 == start {
         while ((getline line < blockfile) > 0) print line
         skip=1
         next
     }
-    /<!-- LATEST_RELEASES:END -->/ { skip=0; next }
+    $0 == end { skip=0; next }
     !skip { print }
-' "$README_FILE" > "$README_FILE.tmp" && mv "$README_FILE.tmp" "$README_FILE"
+' "$README_FILE" > "$README_FILE.tmp"
+mv "$README_FILE.tmp" "$README_FILE"
 
 log_info "✅ README.md's Build Status table updated."

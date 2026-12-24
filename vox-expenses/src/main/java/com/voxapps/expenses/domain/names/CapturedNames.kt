@@ -5,17 +5,16 @@ import com.voxapps.textmatch.extract.VocabularyClassifier
 import com.voxapps.textmatch.extract.VocabularyFinding
 
 /**
- * The names a capture's own text carries, read the same way whatever brought the text.
+ * The names a scanned page's own text carries: the bank and the shop, wherever on the page a term
+ * of this app's lists is printed.
  *
  * A notification and a scanned page are different shapes — two short fields against a wall of
- * printed lines — and each has its own reading for what only it can say: a notification has no
- * header, a page has no title. But *the names* are the same question asked of the same lists, and
- * asking it twice in two places is how the two ended up disagreeing: a page naming ING gave no bank
- * at all unless a model was asked, while a message naming ING gave one with nothing asked of
- * anybody.
+ * printed lines — so a notification has a reading of its own (see
+ * [com.voxapps.expenses.domain.llm.NotificationPreParse]). But *the names* are the same question
+ * asked of the same lists, and a name that is read here is asked of no model.
  *
- * The certainty rule is the one every reading in this app follows: exactly one, or nothing. Text
- * naming two banks has named neither, and picking the first would be picking by position.
+ * The certainty rule: exactly one, or nothing. Text naming two banks has named neither, and picking
+ * the first would be picking by position.
  */
 object CapturedNames {
 

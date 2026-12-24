@@ -89,13 +89,13 @@ class NotesWidget : GlanceAppWidget() {
         val scanEnabled = VoxAppsDiscovery.isAppInstalled(context, VoxIpc.VISION_PACKAGE) &&
             VoxAppsDiscovery.isCommanderInstalled(context)
 
-        // Every dynamic value is collected INSIDE the composition, never read into a val out here:
-        // provideGlance runs once per Glance session, while an updateAll() on a live session only
-        // RECOMPOSES the content lambda — data captured out here would be redrawn verbatim forever,
-        // which is exactly how the widget used to freeze one change behind until the session was
-        // rebuilt by a process death or launcher restart. As composition state, each flow emission
+        // The notes, the state and the settings are collected INSIDE the composition, never read into
+        // a val out here: provideGlance runs once per Glance session, while an updateAll() on a live
+        // session only RECOMPOSES the content lambda — data captured out here would be redrawn
+        // verbatim for as long as that session lives. As composition state, each flow emission
         // recomposes with fresh data and Glance republishes the RemoteViews (mirrors
-        // ExpensesWidget/CalendarWidget's identical fix).
+        // ExpensesWidget/CalendarWidget). scanEnabled above is such a captured value: the scan icons
+        // keep the look they have at the start of the session.
         provideContent {
             val uiState by container.notesStateManager.uiState.collectAsState()
             val allNotes by container.notesRepository.notesWithCategory.collectAsState(initial = emptyList())
@@ -206,13 +206,10 @@ private fun RecentNotesList(notes: List<NoteWithCategory>, attachedNoteIds: Set<
     val grouped = recent.groupBy { Instant.ofEpochMilli(it.note.createdAt).atZone(zoneId).toLocalDate() }
     val context = LocalContext.current
 
-    // Flattened so every day-header and every note is its own LazyColumn item — confirmed on-device
-    // (screenshot + a temporary item-count log): nesting a whole day's notes inside a single lazy item
-    // (one Column with a variable-length .forEach of note Rows) silently truncates that item's content
-    // once a day has "enough" notes (a 4-note day rendered fully, a 13-note day rendered only 2) — this
-    // is Glance/RemoteViews capping how much a single non-lazy composable subtree can contain, not a
-    // scroll or data problem. Each row needs to be its own lazy item for Glance to actually virtualize
-    // it instead of flattening a whole day into one oversized static subtree.
+    // Flattened so every day-header and every note is its own LazyColumn item: nesting a whole day's
+    // notes inside a single lazy item (one Column with a variable-length .forEach of note Rows)
+    // truncates that item's content once a day has enough notes. Glance caps how many children a
+    // Column can hold and leaves the rest out; the items of a LazyColumn are not under that cap.
     val rows = buildList {
         for ((date, items) in grouped) {
             add(WidgetRow.DayHeader(date))
@@ -300,7 +297,7 @@ private fun RecentNotesList(notes: List<NoteWithCategory>, attachedNoteIds: Set<
     }
 }
 
-/** One flattened row in the widget's note list — see [RecentNotesList]'s doc comment for why this
+/** One flattened row in the widget's note list — see the comment in [RecentNotesList] for why this
  *  flattening exists. [itemId] must be stable and unique across both variants: day epoch-days are
  *  always >= 0, so headers are encoded negative to guarantee no collision with note row ids (which are
  *  Room auto-increment ids, always positive). */

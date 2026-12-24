@@ -79,13 +79,13 @@ data class AttachmentUiItem(
     val uri: Uri,
     val removable: Boolean,
     // Precomputed by the caller (e.g. "2/3") from AttachmentEntity.groupId/groupOrder — null for a
-    // group of one, which renders identically to before this field existed. Kept as a caller-supplied
-    // label rather than raw groupId/groupOrder fields so this component stays presentational and
-    // doesn't need to know how grouping is computed or how it should be sorted within a group.
+    // group of one, which renders without a label. Kept as a caller-supplied label rather than raw
+    // groupId/groupOrder fields so this component stays presentational and doesn't need to know how
+    // grouping is computed or how it should be sorted within a group.
     val groupLabel: String? = null,
     // The raw AttachmentEntity.groupId, distinct from the display-only groupLabel above — lets this
-    // module (and rememberVisionCaptureLauncher) compute a photo's group siblings for carousel
-    // navigation / live capture-session tracking without parsing a formatted label string.
+    // module compute a photo's group siblings for the strip's outline and the zoom view's carousel
+    // without parsing a formatted label string.
     val groupKey: String? = null,
     // The raw AttachmentEntity.source for a grouped item — when it's AttachmentSource.STITCHED, the
     // zoom view only offers whole-group delete, never per-photo: a stitch group is conceptually one
@@ -129,15 +129,14 @@ fun AttachmentsSection(
     items: List<AttachmentUiItem>,
     canAdd: Boolean,
     onPickFromGallery: () -> Unit,
-    // One row per capture mode the caller wants offered (e.g. Single + Stitch, or Single + Batch —
-    // see com.voxapps.ipc.VoxOcrRequest.captureMode) — replaces a single "Take photo" action since a
-    // capture can no longer be triggered without first choosing a mode.
+    // The phone's own capture actions, one row each at the end of the chooser. Every caller passes
+    // one, the plain system camera; Vision's capture modes go through visionActions.
     captureActions: List<SpeedDialAction>,
     galleryLabel: String,
     cancelLabel: String,
     // "From files" (documents picker) — for callers whose records accept more than the photo picker
     // can offer (a PDF, or any image as a file). Both the callback and its label must be supplied
-    // for the row to render; null (the default) keeps the chooser exactly as before.
+    // for the row to render; null (the default) leaves the row out.
     onPickFromFiles: (() -> Unit)? = null,
     filesLabel: String? = null,
     // Vision-powered capture modes, rendered inside a labeled outline so the user can tell at a
@@ -152,10 +151,10 @@ fun AttachmentsSection(
     removeConfirmTitle: String? = null,
     removeConfirmMessage: String? = null,
     removeConfirmLabel: String? = null,
-    // Rescan/retry now lives exclusively in the zoom-view (see below), not the thumbnail strip — a
-    // single icon that, for a grouped photo, always means "refresh the whole group's read," never a
-    // single page in isolation (a group is one physical multi-page document). Null (the default)
-    // hides it entirely — Calendar/Notes have no rescan concept and never wire this.
+    // Rescan/retry lives in the zoom-view (see below), not the thumbnail strip — a single icon that,
+    // for a grouped photo, always means "refresh the whole group's read," never a single page in
+    // isolation (Expenses, which wires it, reads a group as one multi-page document). Null (the
+    // default) hides it entirely — Calendar/Notes have no rescan concept and never wire this.
     onRescan: ((AttachmentUiItem) -> Unit)? = null,
     groupDelete: GroupDeleteConfig? = null
 ) {
@@ -234,8 +233,7 @@ fun AttachmentsSection(
                 ) {
                     items(chunks, key = { it.first().id }) { chunk ->
                         // One outline around the whole run for a real group (2+ members) — a lone
-                        // photo (including a "group of one") gets no border, matching the pre-chunking
-                        // look exactly.
+                        // photo (including a "group of one") gets no border.
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             modifier = if (chunk.size > 1) {
@@ -547,7 +545,7 @@ fun AttachmentsSection(
                     ) {
                         // No tap-to-dismiss on the image itself here — it conflicts with this state's
                         // pan/zoom gestures (a tap can get eaten by the zoom gesture detector). The
-                        // explicit close button below is the only way to dismiss besides system back.
+                        // explicit close button below, a tap off the photo and system back dismiss it.
                         ZoomableAsyncImage(
                             model = current.uri,
                             contentDescription = null,
@@ -581,7 +579,7 @@ fun AttachmentsSection(
                         // A stitch group is conceptually one document split across shots — only
                         // whole-group delete makes sense for it, never picking off one page (see
                         // AttachmentUiItem.groupSource's own doc comment). A gallery multi-select
-                        // group (source stays MANUAL) keeps per-photo delete, same as today.
+                        // group (source stays MANUAL) keeps per-photo delete.
                         val isStitchedGroup = isGrouped && current.groupSource == AttachmentSource.STITCHED
                         Row(
                             modifier = Modifier.padding(8.dp).align(Alignment.TopEnd),

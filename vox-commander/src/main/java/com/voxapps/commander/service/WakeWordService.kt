@@ -198,13 +198,6 @@ class WakeWordService : Service() {
             val wakeWord = snapshot.wakeWord
             val engineType = snapshot.wakeWordEngineType
 
-            // snapshot.wakeWord is Commander's single global wake-PHRASE setting -- only meaningful
-            // for Vosk, which detects an arbitrary configurable phrase. OpenWakeWord/Porcupine
-            // detect whatever their selected pre-trained model was built for (Alexa, Hey Jarvis,
-            // etc.), so passing the Vosk phrase into their initialize() calls mislabels every
-            // detection under the wrong name (confirmed on-device: OpenWakeWord correctly detected
-            // Alexa with a real score, but logged/displayed as "hi vosk", which read as if the wrong
-            // engine were running at all). Resolve the real model label from the registry instead.
             val engineDisplayName = engineDisplayName(engineType)
             val modelDisplayName = snapshot.wakeWordModelPath ?: snapshot.modelFilterLang.uppercase()
 
@@ -251,6 +244,25 @@ class WakeWordService : Service() {
     }
 
     /**
+     * The phrase an engine should report as having detected.
+     *
+     * `snapshot.wakeWord` is Commander's single global wake-*phrase* setting and is only meaningful
+     * for Vosk, which detects an arbitrary configurable phrase. openWakeWord and Porcupine detect
+     * whatever their selected pre-trained model was built for (Alexa, Hey Jarvis…). Handed the Vosk
+     * phrase, openWakeWord would log every detection under the wrong name, and Porcupine, which
+     * looks its keyword up by this phrase, would refuse to load. The real model label comes from
+     * the registry instead, and the setting is only the fallback.
+     */
+    private fun engineDisplayWakeWord(
+        registryKey: String,
+        snapshot: com.voxapps.commander.data.preferences.AppSettings,
+        wakeWord: String
+    ): String =
+        snapshot.wakeWordModelPath
+            ?.let { modelId -> RemoteModelRegistry.getModels(registryKey).find { it.id == modelId }?.label }
+            ?: wakeWord
+
+    /**
      * What the selected wake-word engine needs in order to load.
      *
      * Three shapes, because the engines genuinely differ in what a "model" is to them: Porcupine's
@@ -262,25 +274,6 @@ class WakeWordService : Service() {
      * Returns null when the engine cannot run as configured, having already said why. Vosk is the
      * only one that can discover its model is corrupt here, and it marks it for re-download.
      */
-    /**
-     * The phrase an engine should report as having detected.
-     *
-     * `snapshot.wakeWord` is Commander's single global wake-*phrase* setting and is only meaningful
-     * for Vosk, which detects an arbitrary configurable phrase. openWakeWord and Porcupine detect
-     * whatever their selected pre-trained model was built for (Alexa, Hey Jarvis…), so passing the
-     * Vosk phrase to them mislabels every detection — confirmed on-device: openWakeWord correctly
-     * detected Alexa and reported it as "hi vosk", which read as if the wrong engine were running.
-     * The real model label comes from the registry instead.
-     */
-    private fun engineDisplayWakeWord(
-        registryKey: String,
-        snapshot: com.voxapps.commander.data.preferences.AppSettings,
-        wakeWord: String
-    ): String =
-        snapshot.wakeWordModelPath
-            ?.let { modelId -> RemoteModelRegistry.getModels(registryKey).find { it.id == modelId }?.label }
-            ?: wakeWord
-
     private suspend fun wakeWordSpecFor(
         engineType: String,
         snapshot: com.voxapps.commander.data.preferences.AppSettings,
@@ -296,10 +289,9 @@ class WakeWordService : Service() {
             engineDisplayWakeWord(engineType, snapshot, wakeWord)
         }
 
-        // An import is loaded because it is selected, like every other model — the shared rule,
-        // asked through the same helper the speech and speech-synthesis paths use. This service was
-        // the one domain that never asked at all, so an import here was stored, displayed as
-        // configured, and then never loaded.
+        // An import is looked up only when the selected model is one — the shared rule, through the
+        // same helper the speech and speech-synthesis paths use. The registry knows nothing about
+        // an imported file, so asking it alone would load another model, or none.
         val customLang = if (RemoteModelRegistry.isPerLanguage(engineType)) language else null
         if (ImportedModelId.isImported(snapshot.activeWakeModelId)) {
             val imported = com.voxapps.commander.domain.engine.EngineSpecs
@@ -327,8 +319,7 @@ class WakeWordService : Service() {
         }
 
         if (engineType == OpenWakeWordEngine.ENGINE_KEY) {
-            // Handed a file name rather than a resolved path: this engine still locates its own
-            // model. Moving it onto the resolver is the same change the STT engines already had.
+            // Handed a file name rather than a resolved path: this engine locates its own model.
             return com.voxapps.commander.domain.engine.ModelSpec.WakeWordModel(
                 // Null is allowed: the engine falls back to its own default model, which is the
                 // only place that default should live.
@@ -341,11 +332,9 @@ class WakeWordService : Service() {
 
         val downloader = com.voxapps.commander.data.remote.ModelDownloader(this@WakeWordService)
 
-        // Ask the registry where the model is instead of scanning the files directory for a
-        // directory whose name starts with "vosk-model-" and mentions the language. That scan was a
-        // third copy of the same heuristic — the STT engine and the download validator each had
-        // their own — and it matched on substrings, so a rename upstream could pick a different
-        // model than the one selected.
+        // Ask the registry where the model is rather than scan the files directory for a name that
+        // starts with "vosk-model-" and mentions the language: a scan matches on substrings, so a
+        // rename upstream could pick a different model than the one selected.
         val selected = snapshot.activeWakeModelId?.takeIf { it.isNotBlank() }
         fun firstDownloadedForLanguage(): String? =
             RemoteModelRegistry.getModels(engineType)
@@ -356,7 +345,7 @@ class WakeWordService : Service() {
 
         // The stored selection is tried first, then any downloaded model for the language. The
         // second branch is not only for "nothing selected yet": it also covers a stored name this
-        // build can no longer resolve, which the old substring match would have papered over.
+        // build cannot resolve.
         val modelId = selected?.takeIf { downloader.resolveEntryPoint(it, engineType) != null }
             ?: firstDownloadedForLanguage()
 
@@ -382,9 +371,8 @@ class WakeWordService : Service() {
     /**
      * The engine's display name, from the registry rather than from a `when` over its key.
      *
-     * The same mapping was written out three times in this file, each listing both the current key
-     * and its legacy spelling — and `models.json` already carries these exact labels. A fourth
-     * engine needed four edits to show its name; now it needs none.
+     * `models.json` carries the labels, so an engine added there needs no edit here to show its
+     * name.
      */
     private fun engineDisplayName(engineType: String): String =
         com.voxapps.commander.data.remote.RemoteModelRegistry.getEngineLabel(engineType, languageManager)
@@ -536,7 +524,8 @@ class WakeWordService : Service() {
         val profileName = profileJson?.let { WakeWordProfile.fromJson(it)?.profileName }
 
         // Clean label of the selected wake model (Porcupine keyword / OWW model), falling back to
-        // the raw id then the cached display name if the registry isn't loaded.
+        // the raw id if the registry has no label for it, and to the cached display name if no
+        // model is selected.
         val modelLabel: String? = if (modelDeterminesWakeWord) {
             val modelId = snapshot.wakeWordModelPath
             val raw = if (!modelId.isNullOrBlank()) {
@@ -545,7 +534,7 @@ class WakeWordService : Service() {
             } else currentModelDisplayName.ifBlank { null }
             // Keep the leading name (letters, underscores, spaces — so multi-word keywords like
             // "Hey Jarvis" survive) but drop everything from the first version/format character
-            // (digit, '.', '-', '(') onward: "Modelul_meu_wake-0.1.1" -> "Modelul_meu_wake".
+            // (digit, '.', '-', '(') onward.
             raw?.let { s -> Regex("^[^-0-9.(]+").find(s)?.value?.trim()?.takeIf { it.isNotBlank() } ?: s }
         } else null
 

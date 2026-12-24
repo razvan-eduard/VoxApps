@@ -57,14 +57,14 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlinx.coroutines.launch
 import java.io.File
 
-/** Captures exactly the form fields the user directly edits via the trigger/query token
- *  selectors and the mode chips, for dirty-checking against a baseline (see [RulesManagerContent]'s
- *  hasUnsavedRuleChanges). Deliberately excludes the app/intent-picker fields (targetPackage,
- *  selectedIntentIndex) — those are driven partly by an async probe (LaunchedEffect keyed on
- *  selectedTargetPackage) that can race with the synchronous state set when loading an existing
- *  rule for edit, which would make a naive comparison spuriously report "changed" before the
- *  probe even settles. System-command rules (the ones this was reported against) never touch
- *  those fields at all, so excluding them costs nothing for that case. */
+/** Captures the form fields the user directly edits via the trigger/query token selectors, the mode
+ *  and type chips and the system-command pickers, for dirty-checking against a baseline (see
+ *  [RulesManagerContent]'s hasUnsavedRuleChanges). Deliberately excludes the app/intent-picker
+ *  fields (selectedTargetPackage, selectedIntentIndex): the LaunchedEffect keyed on
+ *  selectedTargetPackage sets the intent as well, and it runs after the click that loads an
+ *  existing rule for edit, so a comparison with them could report "changed" for a rule merely
+ *  opened. System-command rules use neither field, so excluding them costs nothing there. In an
+ *  app-launch rule, a change of the app or intent alone is not reported. */
 private data class RuleFormSnapshot(
     val triggerWords: List<String>,
     val triggerGroups: List<List<String>>,
@@ -234,10 +234,9 @@ fun RulesManagerContent(
     val modelFilterLang = uiState.modelFilterLang
     val voiceProcessor = uiState.voiceProcessor
 
-    // The same question the rest of the app asks, answered in the one place that computes it.
-    // This was a third copy, and the only one that looked for a directory whose *name* began with
-    // "vosk-model-" — a convention the entry-point resolver replaced, so an imported model stored
-    // under any other name read as missing here while every other screen saw it.
+    // The same question the rest of the app asks, answered in the one place that computes it. A
+    // check of its own here, such as a search for the model's directory by name, could call a model
+    // missing that the microphone button finds ready.
     val isDefaultModelOnDevice = uiState.voiceModelReady
 
     // Update available intents when app changes
@@ -272,9 +271,8 @@ fun RulesManagerContent(
         baselineSnapshot = currentFormSnapshot()
     }
 
-    // Extracted so the host (TopHeaderContainer's discard-confirmation dialog) can also trigger
-    // a save via onSaveRequested, instead of only being able to offer "discard" or "keep editing"
-    // for an in-progress rule the user forgot to explicitly save before dismissing.
+    // Shared by the save button below and the host (TopHeaderContainer's discard-confirmation
+    // dialog), which is handed it through onSaveRequested.
     suspend fun saveCurrentRule() {
         if (!canSaveRule) return
         val triggerWords = triggerSelectedIndices.sorted().map { allTokens[it] }

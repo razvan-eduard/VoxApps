@@ -15,14 +15,14 @@ import com.voxapps.design.color.VoxColorPalette
 interface ExpenseDao {
     /**
      * All expenses joined with category + line items, newest first — for the paths that read the
-     * ledger whole regardless of any in-app filter: the widget, the IPC read/export responders, the
-     * duplicate machinery. The main list reads [observeFiltered] instead, so its narrowing happens
-     * in the query rather than after the rows have been carried up.
+     * ledger whole regardless of any in-app filter: the widget, what refreshes it, and the link that
+     * opens one record. The main list reads [observeFiltered] instead, so its narrowing happens in
+     * the query rather than after the rows have been carried up.
      *
      * The archive is the one thing the query itself decides, rather than the layer above. An
      * archived record has to be absent from every list, every total, every budget and every
-     * duplicate check, and a rule that has to be remembered at forty call sites is a rule that will
-     * be missed at one of them. What genuinely needs all of it — a backup, a sync — says so by name.
+     * duplicate check, and a rule that every call site has to remember is a rule that will be missed
+     * at one of them. What genuinely needs all of it — a backup, a sync — says so by name.
      */
     @Transaction
     @Query("SELECT * FROM expenses WHERE archivedAt IS NULL ORDER BY dateTime DESC")
@@ -178,8 +178,7 @@ interface ExpenseDao {
     @Insert
     suspend fun insert(expense: Expense): Long
 
-    /** Detach all expenses from a category being deleted (code-level ON DELETE SET NULL). */
-    /** The same for shops. */
+    /** Every shop the ledger's records name — one column, like [observeCurrenciesInUse]. */
     @Query("SELECT DISTINCT vendor FROM expenses WHERE archivedAt IS NULL AND vendor IS NOT NULL AND TRIM(vendor) != '' ORDER BY vendor")
     fun observeVendorsInUse(): Flow<List<String>>
 
@@ -189,10 +188,13 @@ interface ExpenseDao {
 
     // These bulk relinks bump updatedAt like any other edit: what a record points at is part of
     // what it says, and a peer-to-peer sync can only carry the change if the row looks changed.
+    /** Detach all expenses from a category being deleted (code-level ON DELETE SET NULL), where no
+     *  fallback category takes them. */
     @Query("UPDATE expenses SET categoryId = NULL, updatedAt = :now WHERE categoryId = :categoryId")
     suspend fun clearCategory(categoryId: Long, now: Long)
 
-    /** Reassigns all expenses from one category to another (used by category auto-merge). */
+    /** Reassigns all expenses from one category to another (used by category auto-merge, and by the
+     *  deletion of a category, whose records go to the fallback). */
     @Query("UPDATE expenses SET categoryId = :newCategoryId, updatedAt = :now WHERE categoryId = :oldCategoryId")
     suspend fun reassignCategory(oldCategoryId: Long, newCategoryId: Long, now: Long)
 
@@ -209,8 +211,6 @@ interface ExpenseDao {
     @Query("SELECT uid FROM expenses WHERE id IN (:ids)")
     suspend fun getUidsByIds(ids: List<Long>): List<String>
 
-    /** Resolves a peer-to-peer sync delta's uid back to this device's own local row id — needed
-     *  before an update (preserve the local id) or a delete-by-uid (Room has no delete-by-uid). */
     /** Lets go of a deleted account without touching the spending it paid for. */
     @Query("UPDATE expenses SET bankAccountId = NULL, updatedAt = :now WHERE bankAccountId = :accountId")
     suspend fun clearBankAccount(accountId: Long, now: Long)
@@ -220,6 +220,8 @@ interface ExpenseDao {
     @Query("UPDATE expenses SET recipientId = NULL, updatedAt = :now WHERE recipientId = :recipientId")
     suspend fun clearRecipient(recipientId: Long, now: Long)
 
+    /** Resolves a peer-to-peer sync delta's uid back to this device's own local row id — needed
+     *  before an update (preserve the local id) or a delete-by-uid (Room has no delete-by-uid). */
     @Query("SELECT id FROM expenses WHERE uid = :uid")
     suspend fun getIdByUid(uid: String): Long?
 

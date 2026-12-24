@@ -50,9 +50,9 @@ data class VoxCategoryFieldStrings(
  * The three things that make a category: what it is called, what it looks like, what marks it.
  *
  * A category is created in more than one place — a settings screen where they are managed, and
- * wherever a record is being filed and the right one does not exist yet — and each place had its own
- * copy of these fields. Copies drift: a slot added to one is missing from the other, and which one
- * you happened to use decides what your category can carry.
+ * wherever a record is being filed and the right one does not exist yet. Copies of these fields would
+ * drift: a slot added to one is missing from the other, and which one you happened to use decides
+ * what your category can carry.
  *
  * The container is the caller's. This is the body, so a settings card and a dialog can each hold it
  * without either dictating the other's shape. The icon dialog is owned here rather than by the
@@ -71,7 +71,7 @@ fun VoxCategoryFields(
      *  with. An empty slot would promise a field that has nowhere to be stored. */
     onIconChange: ((String?) -> Unit)? = null,
     /** The swatches' outline — see [VoxColorSwatchPicker]'s own shape param. A caller editing the
-     *  entity everything else falls back to passes the star its list row already wears, so the
+     *  entity everything else falls back to can pass the star its list row already wears, so the
      *  editor keeps saying what the row said. */
     swatchShape: Shape = CircleShape
 ) {
@@ -133,9 +133,10 @@ fun VoxCategoryFields(
 /**
  * The fields plus the two answers that end an edit — the whole of creating or changing a category.
  *
- * Every place a category can be authored ends the same way, so the buttons belong with the fields
- * rather than being rebuilt around them; a screen that grows a slot should not also have to be told
- * where Save went.
+ * Every settings page that authors a category ends the edit the same way, so the buttons belong with
+ * the fields rather than being rebuilt around them; a screen that grows a slot should not also have
+ * to be told where Save went. A dialog has places of its own for the two answers, so it can hold
+ * [VoxCategoryFields] without them.
  */
 @Composable
 fun VoxCategoryEditCard(

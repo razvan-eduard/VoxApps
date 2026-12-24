@@ -16,9 +16,9 @@ data class PendingNotificationExpense(
     val id: Long,
     val title: String?,
     /**
-     * Null where the message announced a payment without saying how much — "Plata acceptata" and
-     * its kind. The entry is still worth keeping: everything else about it is known, and the one
-     * missing figure is the thing a person can supply in a second. An entry cannot be approved
+     * Null where no figure is in hand: the message gives none that the device can settle, it came
+     * without its body, or the model's reply gave none. The entry is still worth keeping, since the
+     * one missing figure is the thing a person can supply in a second. An entry cannot be approved
      * until it has one.
      */
     val totalAmount: Double?,
@@ -52,18 +52,19 @@ data class PendingNotificationExpense(
      *  it; see [TemplateDirectionMemory]. */
     val templateHash: String? = null,
     /**
-     * The platform withheld this capture's body (its code-protection guard), so the figure was
-     * never delivered — but the shade still renders the notification whole. An entry carrying this
-     * is recoverable from the screen itself, which is why its source notification is deliberately
-     * NOT dismissed: the shade copy is the last complete record of the payment.
+     * This capture came without its body, the shape that the platform's code-protection guard
+     * delivers — but the shade still renders the notification whole. Where what did arrive held no
+     * figure either, the entry is recoverable from the screen itself, which is why its source
+     * notification is deliberately NOT dismissed while shade recovery is on: the shade copy is the
+     * last complete record of the payment.
      */
     val redactedStub: Boolean = false,
     /** The source notification's [android.service.notification.StatusBarNotification.getKey].
-     *  Carried by every capture, not only a redacted stub: it is how a repeat capture of the same
-     *  still-shade notification folds into this row instead of appending a duplicate (see
-     *  [mergeBySourceKey]), and how approving or dismissing this entry can finally take the
-     *  notification it came from out of the shade — the reason a redacted stub's recovery could
-     *  already do the same. */
+     *  Carried by every capture that is queued with its reading, not only by a redacted stub: it is
+     *  how a repeat capture of the same still-shade notification folds into this row instead of
+     *  appending a duplicate (see [mergeBySourceKey]), and how approving or dismissing this entry
+     *  takes the notification it came from out of the shade. Null for an entry queued from a
+     *  model's reply, which comes back without the reading. */
     val sourceKey: String? = null
 ) {
     /** The spelling this entry carries for the merchant: the one that was resolved, or the one being
@@ -76,7 +77,8 @@ data class PendingNotificationExpense(
  * (mirrors the pending-review pattern of [PendingCategoryMergeRepository]/
  * [ExpenseDeduplicationRepository], but each entry is reviewed/approved on its own — there's no
  * "group" concept here). This is the strictest-gated of the three input channels: nothing here was
- * ever a deliberate user action, so nothing is ever auto-created.
+ * ever a deliberate user action, so nothing in this list becomes a record until the user approves
+ * it. A capture that the settings let the flow file unseen never enters the list.
  */
 class PendingNotificationExpenseRepository(context: Context) {
 
@@ -151,8 +153,8 @@ class PendingNotificationExpenseRepository(context: Context) {
             PendingNotificationExpense(
                 id = o.optLong("id"),
                 title = if (o.has("title")) o.optString("title") else null,
-                // Absent for an amountless capture; NaN for an entry written before this was
-                // nullable, since optDouble's own default is NaN rather than a missing key.
+                // An entry without an amount is stored without the key, and optDouble answers NaN
+                // for a key that is absent rather than throwing.
                 totalAmount = o.optDouble("totalAmount").takeIf { !it.isNaN() },
                 currency = o.optString("currency"),
                 vendor = if (o.has("vendor")) o.optString("vendor") else null,
@@ -175,22 +177,23 @@ class PendingNotificationExpenseRepository(context: Context) {
 
 /**
  * Folds [incoming] into [current] by the source notification it came from, rather than always
- * appending — the same still-shade notification gets handed to [PendingNotificationExpenseRepository.addPending]
- * again on every listener reconnect (an OEM killing this app's process is routine, not rare) and on
- * every "Force-check notifications now" tap (which bypasses the processed-keys guard by design),
- * and neither caller de-duplicates before calling. Keyed on [PendingNotificationExpense.sourceKey]
- * rather than any field of the parsed content, since two genuinely different payments can otherwise
- * share every visible field (the same vendor, the same amount, paid twice in a row).
+ * appending — the same still-shade notification can be handed to
+ * [PendingNotificationExpenseRepository.addPending] more than once: a "Force-check notifications
+ * now" tap bypasses the processed-keys guard by design, and an update in place brings new content
+ * under the same key, which that guard lets through. Keyed on
+ * [PendingNotificationExpense.sourceKey] rather than any field of the parsed content, since two
+ * genuinely different payments can otherwise share every visible field (the same vendor, the same
+ * amount, paid twice in a row).
  *
  * A repeat capture replaces its row rather than being silently dropped: the second read of an
  * in-place-updated notification, or a retried force-check, can carry a better parse than the first.
  * The existing row's id and capturedAt survive the replacement — capturedAt is when the payment
  * happened, not when it was last reprocessed, the same reasoning [RedactedStubRecovery] already
- * applies when it fills a stub. Never lets a repeat erase an amount already resolved, the one
- * direction a plain "freshest wins" rule would regress.
+ * applies when it fills a stub. Never lets a repeat erase an amount already resolved, which a plain
+ * "freshest wins" rule would do.
  *
  * A null [PendingNotificationExpense.sourceKey] cannot be matched against anything, so it always
- * appends — the pre-fix behaviour, kept for entries already in the store from before this existed.
+ * appends.
  */
 internal fun mergeBySourceKey(
     current: List<PendingNotificationExpense>,

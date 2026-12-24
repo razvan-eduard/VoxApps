@@ -1,11 +1,11 @@
 package com.voxapps.textmatch.extract
 
 /**
- * The one place printed figures become numbers. Both separator conventions resolve without
- * assuming a locale: with both present the rightmost is the decimal one; with one present it is
- * decimal only when one or two digits follow it — what separates the thousands run "1.234" from
- * the amount "12.34". This used to exist twice, character for character, in two modules; a
- * drifted copy of a parsing rule is a wrong amount in a record, so now there is one.
+ * Reads a printed figure as a number. Both separator conventions resolve without assuming a
+ * locale: with both present the rightmost is the decimal one; with one present it is decimal only
+ * when one or two digits follow it — what separates the thousands run "1.234" from the amount
+ * "12.34". The extractors here and readers of `:core:docread` share this rule, since a copy of a
+ * parsing rule that drifts is a wrong amount in a record.
  */
 object AmountText {
 
@@ -17,22 +17,21 @@ object AmountText {
      * A figure a document *printed as an amount*: minor units required, and a thousands run only
      * where one actually follows.
      *
-     * The distinction earns its place on scanned text. Recognition runs a stray number into the one
-     * beside it — "7295 170.91" — and under [pattern], which treats a space as a thousands separator
-     * whether or not one is meant, that reads as six hundred and eighty-eight thousand: a figure the
-     * page never printed, which then competes to be somebody's total. Requiring the fractional part
-     * and an actual group removes the reading entirely. Callers wanting every number, minor units or
-     * not, still want [pattern].
+     * The distinction earns its place on scanned text. Recognition runs a stray number into the
+     * amount beside it, and under [pattern] the stray one is a figure too, which then competes to be
+     * somebody's total. Requiring the fractional part leaves it out, except where it can be a
+     * thousands group: a space counts as a thousands separator whether or not one is meant, so up to
+     * three digits ahead of an amount with three integer digits are read as part of that amount.
+     * Callers that want figures without minor units too use [pattern].
      */
     val printed = Regex("""$START(?:\d{1,3}(?:[ .,]\d{3})+[.,]\d{1,2}|\d+[.,]\d{1,2})""")
 
     /**
      * A match may not begin part way through a number.
      *
-     * Without this, a pattern whose thousands run is optional is free to start at any digit, so
-     * "6688" offers "688" as a candidate opening and any grouping rule can build on it. Anchoring
-     * every reading to where a number actually starts costs nothing and removes a whole class of
-     * invented figure.
+     * Without this, a search goes on from inside a number, so the last digits of a long one open a
+     * thousands run with the figure after the space: a reading the page never printed. Anchoring
+     * every reading to where a number actually starts removes that whole class of invented figure.
      */
     private const val START = "(?<![\\d.,])"
 

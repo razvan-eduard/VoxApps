@@ -1,22 +1,24 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
-# The address of the published llama runtime, printed as a 40-hex pin (tags take its first 12).
+# Prints the llama build pin, 40 hex characters. The published llama runtime is the release tagged
+# llama-libs-<the pin's first 12 characters>, so the pin is the address a build asks for.
 #
-# The tag must name the *build*, and libllama.so's bytes come from three places: the llama.cpp
-# submodule pin, the JNI bridge, and the CMake build config. A pin over the submodule alone
-# cannot represent a bridge or build-config change — published releases are immutable, so
-# "same tag, different bytes" is not representable at all, and an APK compiled against the new
-# bridge would download and verify a runtime whose exported symbols it cannot call. Hashing the
-# tree state of all three inputs moves the tag whenever any of them moves.
+# The pin is the git blob id of the index entries libllama.so is built from: the llama.cpp
+# submodule gitlink, the JNI bridge, the llama CMake build directory and the OpenCL shim. Each
+# entry counts with its mode, object id and path, so the tag moves when any of them does. The
+# list of inputs and the hash over it are vox_build_pin's, in scripts/lib/build_pin.sh, where the
+# publish script's check for uncommitted changes reads the same list.
 #
-# The index, not HEAD: `ls-files -s` equals HEAD's state on any committed checkout and still
-# answers on the one checkout HEAD cannot serve — the commit that introduces the submodule.
-# `git hash-object` makes the digest tool-independent: the same git that provided the inputs.
-cd "$(dirname "$0")/.."
-git ls-files -s -- \
-    vox-commander/src/main/cpp/llama.cpp \
-    vox-commander/src/main/cpp/llama_jni.cpp \
-    vox-commander/src/main/cpp/llama-build \
-    vox-commander/src/main/cpp/opencl-shim \
-    | awk '{print $2}' | git hash-object --stdin
+# The index, not HEAD: `git ls-files -s` equals HEAD's state on a committed checkout, and still
+# answers while the commit that adds an input is being made.
+#
+# When git cannot list the inputs, lists none, or a named input matches no index entry, this prints
+# nothing and exits non-zero.
+
+# shellcheck source=scripts/lib/common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/build_pin.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/build_pin.sh"
+
+vox_build_pin llama

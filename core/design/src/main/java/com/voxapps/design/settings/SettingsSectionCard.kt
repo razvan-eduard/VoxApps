@@ -17,19 +17,18 @@ import androidx.compose.ui.unit.dp
  * One logical group of settings, raised and titled, on a screen that is the end of a menu path.
  *
  * A page you have already navigated to has no navigating left to do, so its job is only to present
- * a handful of decisions clearly. Three devices were competing to do that — coloured bands, thin
- * rules, and bare spacing — and using them together made the page look busier the more carefully it
- * was organised.
+ * a handful of decisions clearly. Coloured bands, thin rules and bare spacing compete to do that, and
+ * using them together makes a page look busier the more carefully it is organised.
  *
  * One device instead. A group is a raised surface with its own title, every card padded the same
- * inside and spaced the same from its neighbours, so the eye learns the shape once and stops having
- * to. Nothing else divides: no bands, no rules between entries of one list.
+ * inside, so the eye learns the shape once and stops having to. The card draws no band, and no rule
+ * between its entries; the gap to its neighbours is the spacing of the caller's column.
  *
  * A section that already arrives as a card of its own — the ones in this package that own their
  * layout — is left alone rather than wrapped in a second one, since two raised surfaces around the
  * same content read as a mistake.
  *
- * [SettingsSectionHeader] remains for the menu screens that lead here, where the entries are
+ * [SettingsSectionHeader] is for the menu screens that lead here, where the entries are
  * navigation rather than settings and a card around each would be a card around a single line.
  */
 @Composable
@@ -65,7 +64,7 @@ fun SettingsSectionCard(
     }
 }
 
-/** The same inside every card and between every pair of them, so the rhythm is learned once. */
+/** The same around and between the entries of every card, so the rhythm is learned once. */
 private val CARD_PADDING = 16.dp
 
 /** Enough to trace the shape, not enough to become an outline the eye reads before the contents. */

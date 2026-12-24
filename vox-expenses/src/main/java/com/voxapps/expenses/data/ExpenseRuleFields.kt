@@ -11,16 +11,16 @@ import com.voxapps.textmatch.FuzzyNameMatcher
 /**
  * The candidate fields a user can build [com.voxapps.datahygiene.DuplicateRule]s from, in the
  * duplicate-rules UI. Excludes `id`/`uid`/`createdAt`/`updatedAt`/`receiptImageName`/`isStub` — the
- * same identity/audit fields the old `ExpenseDuplicateChecker` deliberately excluded, since none of
- * them describe the real-world transaction itself. One line per field via `:core:datahygiene`'s
- * builders — adding a new comparable field, or porting this same registry shape to another entity
- * (Note, CalendarEntry, ...), is exactly this: no bespoke comparison logic to write.
+ * identity/audit fields, since none of them describe the real-world transaction itself. One line per
+ * field via `:core:datahygiene`'s builders — adding a new comparable field, or porting this same
+ * registry shape to another entity (Note, CalendarEntry, ...), is exactly this: no bespoke
+ * comparison logic to write.
  *
- * [fuzzyMatchEnabled] applies to every string field uniformly — one shared toggle, not a per-field
- * choice, to keep the rule-builder UI to exactly two axes (which fields, AND/OR). [timeWindowMillis]
- * is [dateTime]'s tolerance — a selectable field like any other now, not an unconditional
- * prerequisite (previously every near-duplicate check silently required a same-window match no
- * matter what; now that's only true if a rule actually includes it).
+ * [fuzzyMatchEnabled] applies to every string field uniformly — one toggle for a whole rule, not a
+ * per-field choice, to keep the rule-builder UI small. [timeWindowMillis] is the tolerance of
+ * `dateTime`, a selectable field like any other: a scan of the whole list asks for it only where a
+ * rule includes it. The checks around an insert that go by the rules without a model look only at
+ * records inside that window, whatever the rule says.
  */
 class ExpenseRuleFields(
     fuzzyMatchEnabled: Boolean,

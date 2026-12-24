@@ -16,10 +16,6 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/**
- * State Management Hub for Vox Commander.
- * Centralizes all reactive states (Voice, Intent, Benchmark, Native Libs).
- */
 enum class VoiceState {
     IDLE,               // Waiting for user
     LISTENING_WAKEWORD, // Background service active
@@ -73,6 +69,10 @@ sealed class AppScanState {
     data class Done(val totalApps: Int, val durationMs: Long) : AppScanState()
 }
 
+/**
+ * State Management Hub for Vox Commander.
+ * Centralizes all reactive states (Voice, Intent, Benchmark, Native Libs).
+ */
 class AppStateManager private constructor(
     private val repo: SettingsRepository,
     private val context: Context
@@ -111,7 +111,6 @@ class AppStateManager private constructor(
     private val _uiState = MutableStateFlow(AppState.initial())
     val uiState: StateFlow<AppState> = _uiState.asStateFlow()
 
-    // Alias for compatibility with older components
     val state: StateFlow<AppState> = uiState
 
     // --- NON-SETTINGS STATE ---
@@ -121,7 +120,7 @@ class AppStateManager private constructor(
     private val _nativeLibsStatus = MutableStateFlow<List<NativeLibStatus>>(emptyList())
     val nativeLibsStatus: StateFlow<List<NativeLibStatus>> = _nativeLibsStatus.asStateFlow()
 
-    // --- VULKAN TEST STATE ---
+    // --- GPU TEST STATE ---
     private val _gpuTestState = MutableStateFlow(GpuTestState.IDLE)
     val gpuTestState: StateFlow<GpuTestState> = _gpuTestState.asStateFlow()
 
@@ -132,13 +131,8 @@ class AppStateManager private constructor(
     private val _gpuTestEngine = MutableStateFlow<String?>(null)
     val gpuTestEngine: StateFlow<String?> = _gpuTestEngine.asStateFlow()
 
-    /**
-     * The engine whose GPU test could not run because that engine has no model to test against,
-     * or null. A test needs a real workload on real weights to mean anything, so with nothing
-     * loaded there is nothing to answer with — and the switch staying on with no verdict behind it
-     * is the part worth saying out loud rather than leaving the user to infer.
-     */
-    /** The engine whose switch went back off because the build carries no GPU backend. */
+    /** The engine whose switch went back off because the probe found no GPU to test: the build
+     *  carries no GPU backend, or the backend finds no device. */
     private val _gpuNoBackend = MutableStateFlow<String?>(null)
     val gpuNoBackend: StateFlow<String?> = _gpuNoBackend.asStateFlow()
 
@@ -146,6 +140,12 @@ class AppStateManager private constructor(
         _gpuNoBackend.value = null
     }
 
+    /**
+     * The engine whose GPU test could not run because [gpuProbeModelPath] found no file to test
+     * against, or null. A test needs a real workload on real weights to mean anything, so without
+     * that file there is nothing to answer with — and the switch staying on with no verdict behind
+     * it is the part worth saying out loud rather than leaving the user to infer.
+     */
     private val _gpuTestDeferred = MutableStateFlow<String?>(null)
     val gpuTestDeferred: StateFlow<String?> = _gpuTestDeferred.asStateFlow()
 
@@ -159,9 +159,9 @@ class AppStateManager private constructor(
 
     // --- SERVICE LOADING STATE ---
     /**
-     * Set while the wake-word service is deliberately shutting down. This is the only part of the
-     * loading dialog that cannot be derived: an engine that has gone Idle looks identical whether it
-     * is stopping or was never started.
+     * Set when the wake-word service stops and cleared at its next start. This is the only part of
+     * the loading dialog that cannot be derived: an engine that has gone Idle looks identical
+     * whether it is stopping or was never started.
      */
     private val _wakeServiceStopping = MutableStateFlow(false)
 
@@ -172,10 +172,9 @@ class AppStateManager private constructor(
     /**
      * What the loading dialog shows, derived from the wake-word engine rather than pushed to it.
      *
-     * The service used to publish this itself: two calls set it and **nine** cleared it, one on each
-     * way out of startWakeWordDetection. A tenth exit path that forgot would have left the dialog on
-     * screen forever, and nothing about the shape made that visible. Clearing is now implicit —
-     * anything other than Loading is not loading — so there is no path to forget.
+     * Anything other than Loading is not loading, so the end of a load clears it whichever way the
+     * load ends: no exit path of the service has to. The stopping half is the flag above, which
+     * the service has to clear itself.
      *
      * The engine's own state supplies the model name, which is why [EngineState.Loading] carries the
      * spec instead of just a flag.
@@ -459,20 +458,22 @@ class AppStateManager private constructor(
         }
     }
 
-    /** Turning a gate off also forgets the selections it had authorized — the affected engines
-     *  fall back to schema defaults, exactly as if they had never been chosen. Which engines a
-     *  gate covers is the schema's call (runtime / capability), never a key list in code, so the
-     *  same disable works for engines that don't exist yet. Re-enabling restores nothing: the
-     *  gate is consent, not a mute button. */
+    /** Turning a gate off also forgets the selections it had authorized, but not the wake-word
+     *  engine (see [SettingsRepository.clearEngineSelections]) — the affected engines fall back to
+     *  schema defaults, exactly as if they had never been chosen. Which engines a gate covers is
+     *  the schema's call (runtime / capability), never a key list in code, so the same disable
+     *  works for engines that don't exist yet. Re-enabling restores nothing: the gate is consent,
+     *  not a mute button. */
     private inline fun gatedEngineKeys(predicate: (String) -> Boolean): Set<String> =
         RemoteModelRegistry.getEngineTypes().filterTo(mutableSetOf(), predicate)
 
     /**
-     * The GPU toggle. Enabling is what arms the one-shot compatibility probe — there is no
-     * engine row to select anymore, so the toggle is the only consent gesture there is. An
+     * The GPU toggle. Enabling is what arms the one-shot compatibility probe — GPU mode has no
+     * engine row of its own to select, so the toggle is the only consent gesture there is. An
      * already-latched incompatible verdict makes enabling a no-op (the UI shows why); an
-     * exhausted probe budget just skips the probe — the engines' own tiered load plus the
-     * crash cookie still guard the first real GPU use.
+     * exhausted probe budget just skips the probe, and the verdict is left to real use: a request
+     * that comes through verifies the device, and the crash strikes or, for Whisper, a failed
+     * load condemn it.
      */
     fun setGpuEnabled(engine: String, enabled: Boolean) {
         scope.launch {
@@ -579,7 +580,7 @@ class AppStateManager private constructor(
     }
 
     /** Which provider answers a search in [category] — for spoken queries, not only for the
-     *  screen's own test box, which is all the choice used to affect. */
+     *  screen's own test box. */
     fun setSearchProvider(category: String, providerName: String) {
         scope.launch { repo.setSearchProviderSelection(category, providerName) }
     }
@@ -590,16 +591,14 @@ class AppStateManager private constructor(
         val voiceProcessor = currentState.voiceProcessor
         val aiProcessor = currentState.aiProcessor
         // The stored verdict, not a derivation: the row answers the same question the settings
-        // already answer, and a derived answer disagreed with them whenever anything else made
-        // the model not ready.
+        // already answer, and a derived answer would disagree with them whenever anything else
+        // makes the model not ready.
         val gpuSnapshot = repo.getSettingsSnapshot()
         val whisperGpuIncompatible = gpuSnapshot.whisperGpuIncompatible
         val llamaGpuIncompatible = gpuSnapshot.llamaGpuIncompatible
         
-        // (libName, description, engineKey). The third column used to be a naming of its own —
-        // "whisper", "vosk", "llm", "gemini" — a fourth way to say which engine something belongs
-        // to, matching neither the schema's keys nor the stored processor values nor anything else.
-        // These are engine keys, so the screen can name each group from the registry.
+        // (libName, description, engineKey). The third column holds the schema's own engine keys
+        // rather than names made up here, so the screen can name each group from the registry.
         val localLlmEngine = "nlu_llm" // schema key; served by LocalLlmInterpreter
         // The LiteRT engines share one library, so the row is filed under the first of them —
         // naming both would report the same file twice.
@@ -614,9 +613,11 @@ class AppStateManager private constructor(
             // never fetched as permanently missing.
             Triple("libwhisper.so", "Core Whisper STT Engine", WhisperCppSttEngine.ENGINE_KEY),
             Triple("libomp.so", "OpenMP Multi-threading", WhisperCppSttEngine.ENGINE_KEY),
-            // Vulkan is a capability, not a file — the backend is inside libwhisper.so, and whether
-            // it can be used is decided by GpuProbeService running real GPU work in its own
-            // process. Answered by the probe's verdict rather than by looking for a library.
+            // GPU support is a capability, not a file — the backend is inside the engine's own
+            // library. Whether it can be used is this device's stored verdict: from the probe,
+            // which runs real GPU work in a process of its own, from the crash strikes or, for
+            // Whisper, from a failed load. Answered by that verdict rather than by looking for a
+            // library of its own.
             Triple(VULKAN_CAPABILITY_WHISPER, "Whisper GPU Acceleration", WhisperCppSttEngine.ENGINE_KEY),
             Triple("libvosk.so", "Vosk Voice Engine", VoskSttEngine.ENGINE_KEY),
             Triple("libllama.so", "llama.cpp LLM Engine", localLlmEngine),
@@ -632,9 +633,10 @@ class AppStateManager private constructor(
             val exists: Boolean
             val isIncompatible: Boolean
 
-            // Each name is asked at the place its own downloader writes: the DLC libraries live in
-            // core:nativelibs' version-scoped directory, whisper's in WhisperEngineManager's,
-            // llama's in LlamaEngineManager's — one shared path here would answer for at most one.
+            // Each name is asked in the APK and at the place its own downloader writes: the DLC
+            // libraries live in core:nativelibs' version-scoped directory, whisper's in
+            // WhisperEngineManager's, llama's in LlamaEngineManager's — one shared path here would
+            // answer for at most one. LiteRT's has no downloader and comes in the APK alone.
             fun libPresent(fileName: String) = when {
                 fileName in com.voxapps.commander.data.remote.NativeLibManager.libs ->
                     com.voxapps.commander.data.remote.NativeLibManager.hasLib(context, fileName)
@@ -653,8 +655,8 @@ class AppStateManager private constructor(
             }
 
             if (name == VULKAN_CAPABILITY_WHISPER) {
-                // Present once the engine carrying the backend is on device; the probe's stored
-                // verdict — not a derivation — is what decides whether it is usable.
+                // Present once the engine carrying the backend is on device; the stored verdict —
+                // not a derivation — is what decides whether it is usable.
                 isIncompatible = whisperGpuIncompatible
                 exists = libPresent("libwhisper.so")
             } else if (name == VULKAN_CAPABILITY_LLAMA) {
@@ -672,13 +674,10 @@ class AppStateManager private constructor(
                 isActive = false
                 adjustedDesc = "$desc (Incompatible)"
             } else {
-                // A library is in use when its engine is the one selected — asked by comparing
-                // engine keys, in place of a `when` that restated the same four invented names and
-                // answered each with a differently-shaped question (an extension for one, a
-                // capability for another, an equality for the third).
-                //
-                // Whisper on the GPU is the same engine asked to run differently, and the only
-                // selection whose stored value is not an engine key of its own.
+                // A library is in use when its engine is one of those selected — asked by comparing
+                // engine keys, which is what the state holds for the voice, intent and wake-word
+                // engine. Whisper on the GPU is the same engine asked to run differently, so its
+                // rows go by the same key.
                 val selectedVoiceEngine = voiceProcessor
                 isActive = category == selectedVoiceEngine ||
                     category == aiProcessor ||
@@ -724,10 +723,9 @@ class AppStateManager private constructor(
         }
         SettingsRepository.GPU_LLAMA -> withContext(Dispatchers.IO) {
             // A fixture, not a model choice: the probe asks whether GPU inference works on this
-            // device, so the weights only have to exercise the pipeline. It ships in the APK —
-            // a test that needed the network to answer "does my GPU work" would be unavailable
-            // exactly when the engine it guards is (the runtime is bundled for the same reason),
-            // and 1MB is the whole cost. Copied out because the native loader takes a path.
+            // device, so the weights only have to exercise the pipeline. It is small and ships in
+            // the APK, so the test never has to fetch it. Copied out because the native loader
+            // takes a path.
             val target = java.io.File(context.cacheDir, GPU_PROBE_LLAMA_MODEL)
             if (target.exists() && target.length() > 0) return@withContext target.absolutePath
             try {
@@ -752,11 +750,10 @@ class AppStateManager private constructor(
         scope.launch {
             val modelPath = gpuProbeModelPath(engine)
             if (modelPath == null) {
-                // Nothing to probe with. Not a verdict: the engine's own tiered load and the
-                // crash cookie still guard the first real GPU use.
-                // Deferred, not decided: the engine's own tiered load and the crash cookie
-                // still guard the first real GPU use, and that use is where the verdict will
-                // come from instead.
+                // Nothing to probe with. Deferred, not decided: until the switch is turned on
+                // again, the verdict is left to real use, where a request that comes through
+                // verifies the device, and the crash strikes or, for Whisper, a failed load
+                // condemn it.
                 Logger.log("GPU test for $engine deferred — no model loaded to test against", "GpuTest")
                 _gpuTestState.value = GpuTestState.IDLE
                 _gpuTestEngine.value = null
@@ -842,16 +839,16 @@ class AppStateManager private constructor(
     }
 
     companion object {
-        /** UNDECIDED probe outcomes stop re-arming after this many attempts — the engines' own
-         *  guarded first use takes over. */
+        /** UNDECIDED probe outcomes stop re-arming after this many attempts — the verdict is then
+         *  left to real use. */
         const val MAX_GPU_PROBE_ATTEMPTS = 3
         /** The tiny real gguf the llama GPU probe decodes, bundled as an APK asset so the test
          *  never depends on the network. */
         const val GPU_PROBE_LLAMA_MODEL = "gpu_probe_model.gguf"
 
         /**
-         * Names the Vulkan row in the native-component list. Not a file name: the backend is linked
-         * into libwhisper.so, so there is nothing on disk to look for.
+         * Names the GPU row of Whisper in the native-component list. Not a file name: the backend is
+         * linked into libwhisper.so, so there is no file of its own to look for.
          */
         const val VULKAN_CAPABILITY_WHISPER = "Whisper GPU"
         const val VULKAN_CAPABILITY_LLAMA = "LLM GPU"
@@ -860,12 +857,12 @@ class AppStateManager private constructor(
         private var instance: AppStateManager? = null
 
         /**
-         * Kept, unlike the satellites' state managers, which are now plain constructor calls from
-         * their containers. This one has entry points the container can't reach: [WakeWordService]
-         * and [VoiceTriggerReceiver] are instantiated by the OS with no reference to
-         * [com.voxapps.commander.di.AppContainer], and SpeakingOverlay reaches it from a composable
-         * via [get]. Until those are given a container handle, the process-wide instance is what
-         * makes them observe the same state as the UI rather than a second, divergent copy.
+         * One instance for the process, unlike the satellites' state managers, which are plain
+         * constructor calls from their containers. [WakeWordService] and [VoiceTriggerReceiver] are
+         * instantiated by the OS and ask for it here, as [com.voxapps.commander.di.AppContainer]
+         * does, and SpeakingOverlay reaches it from a composable via [get]. The process-wide
+         * instance is what makes them observe the same state as the UI rather than a second,
+         * divergent copy.
          */
         fun getInstance(repo: SettingsRepository, context: Context): AppStateManager {
             return instance ?: synchronized(this) {

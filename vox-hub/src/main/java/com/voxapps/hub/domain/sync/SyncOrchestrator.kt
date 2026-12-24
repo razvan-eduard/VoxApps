@@ -44,13 +44,16 @@ sealed interface SyncSessionResult {
  *
  * Per app, per direction: the sender streams delta pages (bounded by [PAGE_SIZE], so no single
  * broadcast or frame carries an unbounded first sync); the receiver merges each page as it arrives
- * and answers with one acknowledgement frame carrying its merge outcome. A side only advances its
- * own per-app watermark — to the largest timestamp it actually exported, not to a clock reading —
- * once the PEER confirms the delta was applied, so a peer that was locked, timed out, or crashed
- * mid-merge gets the same records again next session instead of never.
+ * and answers with one acknowledgement frame carrying its merge outcome. A side only moves its own
+ * per-app watermark — to the largest timestamp it actually exported, not to a clock reading — once
+ * the PEER confirms the delta was applied, so a peer that was locked, timed out, or crashed
+ * mid-merge gets the same records again next session instead of never. Queued pushes travel whatever
+ * their age, so a delta of older ones alone moves the watermark back, and the next session sends
+ * again what the app shares from then on.
  *
- * Callable identically from a manual "Sync now" tap ([SyncScreen]), [ScheduledSyncWorker], or a
- * satellite-triggered push ([ImmediateSyncWorker]); the only difference is who calls it and when.
+ * Callable identically from a manual "Sync now" tap ([SyncScreen]), an auto-sync slot
+ * ([AlignedSyncWorker]), or a satellite-triggered push ([ImmediateSyncWorker]); the difference is who
+ * calls it and when, and how long the server side listens.
  */
 class SyncOrchestrator(
     private val context: Context,
@@ -58,19 +61,20 @@ class SyncOrchestrator(
 ) {
     /**
      * The whole call chain below ([performSync] -> [runSession] -> [syncOneApp]) is `suspend` rather
-     * than plain functions bridged by `runBlocking`. The IPC calls are suspending, and wrapping each
-     * in `runBlocking` started a *root* coroutine — not a child of this job — so cancelling a sync
-     * left the in-flight export/merge request running to completion. Suspending straight through
-     * makes each IPC round-trip a real cancellation point. (The socket reads in between are blocking
-     * and stay uninterruptible; that is inherent to BluetoothSocket, and the accept path is bounded
-     * by the caller-chosen accept timeout.)
+     * than plain functions bridged by `runBlocking`. The IPC calls are suspending, and `runBlocking`
+     * around one starts a *root* coroutine — not a child of this job — so a cancelled sync would
+     * wait out the export/merge request in flight. Suspending straight through makes each IPC
+     * round-trip a real cancellation point. (The socket reads in between are blocking and stay
+     * uninterruptible; that is inherent to BluetoothSocket, and the accept path is bounded by the
+     * caller-chosen accept timeout.)
      */
     suspend fun syncNow(peer: PairedPeer, acceptTimeoutMs: Int = ACCEPT_TIMEOUT_MS): SyncSessionResult =
         withContext(Dispatchers.IO) {
             val session = performSync(peer, acceptTimeoutMs)
             val attemptedAt = System.currentTimeMillis()
-            // Re-read rather than trust the argument: the session may run for a while, and a scope
-            // or queue edit made meanwhile must not be clobbered by a stale copy.
+            // Re-read rather than trust the argument: the session may run for a while, and a stale
+            // copy would undo a scope or queue edit made meanwhile. Where the peer accepted an app's
+            // delta, that app's whole queue goes all the same (see PairedPeer.pendingPushUidsByApp).
             val stored = peerStore.getPeer(peer.peerId) ?: peer
             val updatedPeer = when (session) {
                 is SessionOutcome.Completed -> {

@@ -13,12 +13,6 @@ private const val TAG = "VoxNominatimGeocoder"
  *  caller says the same thing and a policy complaint has a single place to be answered. */
 const val VOX_NOMINATIM_USER_AGENT = VoxRepo.USER_AGENT
 
-/**
- * OpenStreetMap Nominatim reverse geocoding — free, keyless, no Google. A `User-Agent` identifying
- * the calling app is required by Nominatim's usage policy (unauthenticated requests without one
- * may be blocked). Public (not just used internally by [VoxLocationResolver]) so a settings
- * card's manual refresh button can resolve a display name directly.
- */
 /** The pieces of a reverse-geocoded address a caller can ask for — one getter, a parts parameter,
  *  instead of one method per combination. Parts render in this order, comma-joined, each silently
  *  absent when the address doesn't carry it: "Ploiești, PH, RO" with everything, "Ploiești" with
@@ -34,6 +28,12 @@ data class VoxPlace(
     val lon: Double
 )
 
+/**
+ * OpenStreetMap Nominatim geocoding, reverse and forward — free, keyless, no Google. A `User-Agent`
+ * identifying the calling app is required by Nominatim's usage policy (unauthenticated requests
+ * without one may be blocked). Public (not just used internally by [VoxLocationResolver]) so
+ * Commander's location settings can resolve the display name of a fix cached without one.
+ */
 class VoxNominatimGeocoder(private val userAgent: String = VOX_NOMINATIM_USER_AGENT) {
 
     private val httpClient by lazy {
@@ -56,10 +56,10 @@ class VoxNominatimGeocoder(private val userAgent: String = VOX_NOMINATIM_USER_AG
             .get()
             .build()
         httpClient.newCall(request).execute().use { response ->
-            // Every way of coming back empty says so. Nominatim rate-limits and blocks clients by
-            // policy, and both answers arrive as an ordinary non-200 — so a silent `return null`
-            // here left a screen showing bare coordinates with nothing anywhere explaining why, and
-            // no way to tell "blocked" from "this spot genuinely has no name".
+            // Every way of coming back empty logs a line of its own. Nominatim rate-limits and
+            // blocks clients by policy, and both answers arrive as an ordinary non-200 — behind a
+            // silent `return null` a screen would show bare coordinates with no way to tell a
+            // refusal from "this spot genuinely has no name".
             if (!response.isSuccessful) {
                 Logger.w(TAG, "Reverse geocoding refused: HTTP ${'$'}{response.code}")
                 return null
@@ -96,10 +96,9 @@ class VoxNominatimGeocoder(private val userAgent: String = VOX_NOMINATIM_USER_AG
      *
      * The query is folded ([foldQuery]) before it leaves the device: diacritics stripped and case
      * lowered. Nominatim matches accent-less queries reliably, while an accented query only
-     * matches when the mark is the exact codepoint the map data uses — Romanian keyboards produce
-     * s-cedilla (U+015F) where OpenStreetMap writes s-comma (U+0219), so the typed "Ploieşti"
-     * missed the "Ploiești" the user meant. Results keep their proper spelling; only the
-     * outbound query is folded.
+     * matches when the mark is the exact codepoint the map data uses — and Romanian keyboards
+     * produce s-cedilla (U+015F) where OpenStreetMap writes s-comma (U+0219). Results keep their
+     * proper spelling; only the outbound query is folded.
      */
     fun search(query: String, limit: Int = 5): List<VoxPlace> = try {
         val url = "https://nominatim.openstreetmap.org/search" +

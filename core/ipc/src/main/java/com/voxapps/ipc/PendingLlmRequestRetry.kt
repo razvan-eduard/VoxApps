@@ -14,8 +14,8 @@ import java.util.concurrent.TimeUnit
  * How the retry machinery reaches an app's queue: the Application implements this. The worker
  * runs inside whichever app scheduled it, so the cast is to the one object every satellite
  * already has — its own Application — rather than to any app-specific class this module would
- * otherwise have to know. This pair used to exist byte-identically in three satellites; the
- * entity, DAO and queue it serves always lived here, so the stragglers moved in with them.
+ * otherwise have to know. The interface and the worker live beside the entity, DAO and queue they
+ * serve, so no satellite needs a copy of its own.
  */
 interface VoxLlmQueueHost {
     val voxLlmRequestQueue: VoxLlmRequestQueue

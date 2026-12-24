@@ -40,16 +40,16 @@ data class ParsedIcsEntry(
 )
 
 /** [suggestedName] is the source calendar's own name, pulled from the ICS `X-WR-CALNAME` property
- *  when present — used to pre-fill the "new calendar" name field in [IcsSettingsTab]'s import-target
- *  dialog, falling back to the picked file's own name when absent. */
+ *  when present — used to pre-fill the "new calendar" name field in `rememberIcsImportFlow`'s
+ *  import-target dialog, falling back to the picked file's own name when absent. */
 data class ParsedIcsFile(val suggestedName: String?, val entries: List<ParsedIcsEntry>)
 
 /**
- * Vox Calendar's own ICS import/export (its Settings screen, not Hub's JSON backup — the two are
- * fully independent). Uses `net.sf.biweekly:biweekly` rather than a hand-rolled RFC 5545 parser/writer
- * — see the implementation plan's rationale (RRULE/line-folding/escaping are the easiest parts of the
- * spec to get wrong by hand, and biweekly is a small, pure-Java, few-dependency library already proven
- * across the Android sync-client ecosystem).
+ * Vox Calendar's own ICS import/export, and the parser behind subscribed calendars (not Hub's JSON
+ * backup — the two are fully independent). Uses `net.sf.biweekly:biweekly` rather than a hand-rolled
+ * RFC 5545 parser/writer: RRULE/line-folding/escaping are the easiest parts of the spec to get wrong
+ * by hand, and biweekly is a small, pure-Java, few-dependency library already proven across the
+ * Android sync-client ecosystem.
  *
  * Each layer maps to the ICS `CATEGORIES` property (layer name first, then tags) rather than one file
  * per layer — a single portable file is the spec-correct way to fit "layers" into ICS, and matches how
@@ -59,10 +59,10 @@ data class ParsedIcsFile(val suggestedName: String?, val entries: List<ParsedIcs
 object IcsExportImportUtil {
 
     /** [entries] is expected to already exclude to-do-flavored rows ([CalendarEntry.listId] != null —
-     *  see [com.voxapps.calendarapp.receiver.CalendarExportImportHandler], which filters those out
-     *  before calling this) — a to-do checklist item isn't a calendar-standard ICS concept, and may
-     *  have no date at all, so every entry reaching here is guaranteed a plain Event/Task with a
-     *  non-null [CalendarEntry.startMillis]. */
+     *  see `IcsSettingsTab`, which filters those out before calling this) — ICS has a to-do
+     *  component, which a Task is written as below, but no property for the list that a checklist
+     *  item belongs to, and such an item may have no date at all, while this reads
+     *  [CalendarEntry.startMillis] as non-null and throws on an entry without one. */
     fun write(entries: List<CalendarEntryWithTags>, layers: List<CalendarLayer>, output: OutputStream) {
         val layerById = layers.associateBy { it.id }
         val ical = ICalendar()
@@ -164,13 +164,11 @@ object IcsExportImportUtil {
     }
 
     /**
-     * Imports every [parsed] entry into exactly [targetLayerId], preserving the ICS `UID` so
-     * re-importing the same file after a re-export stays stable rather than duplicating — ignores
-     * each entry's own [ParsedIcsEntry.layerName]/`CATEGORIES` on purpose: the user explicitly picked
-     * one target calendar for this whole file (see [IcsSettingsTab]'s import-target dialog), and an
-     * ICS file represents one source calendar in practice, so per-entry category-based layer
-     * auto-matching was only ever an accidental side effect of the old design, not a deliberately used
-     * capability.
+     * Imports every [parsed] entry into exactly [targetLayerId], preserving the ICS `UID`. The UID is
+     * not looked up here, so importing the same file again adds its entries again. Ignores each
+     * entry's own [ParsedIcsEntry.layerName] (the first of its `CATEGORIES`) on purpose: the user
+     * explicitly picked one target calendar for this whole file (see `rememberIcsImportFlow`'s
+     * import-target dialog), and an ICS file represents one source calendar in practice.
      */
     suspend fun importEntriesIntoLayer(repository: CalendarRepository, parsed: List<ParsedIcsEntry>, targetLayerId: Long) {
         parsed.forEach { entry ->

@@ -1,12 +1,13 @@
 name: Sync whisper.cpp Fork
 
 # vox-commander/src/main/cpp/whisper.cpp is vendored unmodified (no local patch, unlike
-# core/wakeword). This only checks for a new upstream stable tag, compiles it (to prove it still
-# builds against our CMake/OpenCL setup) and opens a PR bumping the submodule pin — it deliberately
-# does NOT call scripts/publish_whisper_libs.sh (that step publishes the compiled .so files as the
-# production DLC release real users download, and must stay a manual, reviewed action after the PR
-# is merged and someone has sanity-checked actual transcription quality on a device — CI can only
-# verify "it compiles", never "it still transcribes correctly").
+# core/wakeword). This checks for a new upstream stable tag, compiles it (to see whether it still
+# builds against our CMake/OpenCL setup) and opens a PR bumping the submodule pin. A version that
+# does not build gets a PR too, and its title and body say so. It deliberately does NOT call
+# scripts/publish_whisper_libs.sh (that step publishes the compiled .so files as the release the
+# app downloads them from, and must stay a manual, reviewed action after the PR is merged and
+# someone has sanity-checked actual transcription quality on a device — the build and the unit
+# tests here can verify "it compiles", never "it still transcribes correctly").
 
 on:
   schedule:
@@ -14,13 +15,13 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Re-propose a target that was previously declined'
+        description: 'Re-propose a version that already had a PR (any state). Replaces its branch and closes an open PR.'
         type: boolean
         default: false
 
+# Read access for every job but `propose`, which pushes the branch and has a grant of its own.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # A native build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
@@ -30,125 +31,149 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-and-open-pr:
+  versions:
     runs-on: ubuntu-latest
+    outputs:
+      has_update: ${{ steps.versions.outputs.has_update }}
+      current_tag: ${{ steps.versions.outputs.current_tag }}
+      current_sha: ${{ steps.versions.outputs.current_sha }}
+      latest_tag: ${{ steps.versions.outputs.latest_tag }}
+      branch: chore/sync-whisper-${{ steps.versions.outputs.latest_tag }}
     steps:
-      - name: Checkout (with submodules)
+      - name: Checkout
         uses: actions/checkout@v7
         with:
-          # Persisted for the branch push, so it is pushed by whoever opens the PR below.
-          token: ${{ secrets.README_PUSH_TOKEN }}
-          submodules: recursive
+          submodules: false
           fetch-depth: 0
 
       # Detection lives in scripts/check_whisper_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/vox check whisper --report >> "$GITHUB_OUTPUT"
 
-      - name: Check whether this target was already proposed
-        if: steps.versions.outputs.has_update == 'true'
-        id: dedup
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          BRANCH="chore/sync-whisper-${{ steps.versions.outputs.latest_tag }}"
-          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
-          if [ -n "$EXISTING" ] && [ "${{ inputs.force }}" = "true" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$EXISTING" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — nothing to do"
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          fi
+  dedup:
+    needs: versions
+    if: needs.versions.outputs.has_update == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+
+  build:
+    needs: [versions, dedup]
+    if: needs.dedup.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.title.outputs.title }}
+    steps:
+      - name: Checkout (without submodules — the ones the build needs are fetched explicitly below)
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 0
 
       - name: Set up JDK 17
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       - name: Install NDK and CMake
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           # From gradle/libs.versions.toml, so this cannot drift from what the scripts resolve.
-          NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml | sed 's/.*"\(.*\)".*/\1/')
+          NDK_VERSION=$(./scripts/vox native ndk-pin)
           sdkmanager --install "ndk;${NDK_VERSION}" "cmake;3.22.1"
 
-
-      - name: Check out the OpenCL build inputs
+      # What `assembleDebug` compiles from: preBuild builds both native engines, each from its own
+      # submodule, and both take the OpenCL headers from the third. The import library is an in-repo
+      # dlopen shim, and kernel embedding needs only python3, which the runner already has.
+      - name: Check out the submodules this job builds
         run: |
-          # The OpenCL headers are a pinned submodule (the import library is an in-repo dlopen
-          # shim); kernel
-          # embedding needs only python3, which the runner already has.
-          git submodule update --init vendor/OpenCL-Headers
+          git submodule update --init vendor/OpenCL-Headers \
+            vox-commander/src/main/cpp/whisper.cpp vox-commander/src/main/cpp/llama.cpp
 
       - name: Bump submodule to latest tag
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: bump
         run: |
-          LATEST_TAG="${{ steps.versions.outputs.latest_tag }}"
-          BRANCH="chore/sync-whisper-$LATEST_TAG"
-          git checkout -b "$BRANCH"
+          LATEST_TAG="${{ needs.versions.outputs.latest_tag }}"
           cd vox-commander/src/main/cpp/whisper.cpp
+          git fetch --tags --quiet
           git checkout "$LATEST_TAG"
           cd -
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
 
       - name: Grant execute permission for gradlew
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: chmod +x gradlew
 
-      - name: Compile (proves it still builds against our CMake/OpenCL setup)
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        run: ./gradlew :vox-commander:assembleDebug --no-daemon
-
-      - name: Run unit tests
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        run: ./gradlew :vox-commander:testDebugUnitTest --no-daemon
-
-      - name: Commit submodule bump
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
+      # A build that fails does not end the job: the PR is opened, and its title and body say so.
+      - name: Compile + run unit tests (proves it still builds against our CMake/OpenCL setup)
+        id: build
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add vox-commander/src/main/cpp/whisper.cpp
-          git commit -m "chore: bump whisper.cpp submodule to ${{ steps.versions.outputs.latest_tag }}"
-          git push origin "${{ steps.bump.outputs.branch }}"
+          ./scripts/vox sync build "$RUNNER_TEMP/build" \
+              :vox-commander:assembleDebug :vox-commander:testDebugUnitTest \
+              --no-daemon >> "$GITHUB_OUTPUT"
 
-      - name: Open PR
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        env:
-          # A PAT, not GITHUB_TOKEN. GitHub never triggers a workflow from an event caused by
-          # GITHUB_TOKEN — the rule that stops a workflow opening a PR that starts a workflow that
-          # opens a PR. The cost is that a PR opened that way has its required checks *absent*
-          # rather than pending, and a merge is blocked on absent exactly as it is on failing, so
-          # the PR can never become mergeable. Opening it as an account makes CI run on it.
-          GH_TOKEN: ${{ secrets.README_PUSH_TOKEN }}
+      - name: Write the PR body
         run: |
-          gh pr create \
-            --title "chore: whisper.cpp upstream ${{ steps.versions.outputs.latest_tag }} available" \
-            --body "Upstream [ggerganov/whisper.cpp](https://github.com/ggerganov/whisper.cpp) tagged \`${{ steps.versions.outputs.latest_tag }}\` (we're pinned at \`${{ steps.versions.outputs.current_tag || steps.versions.outputs.current_sha }}\`).
+          {
+            echo "Upstream [ggerganov/whisper.cpp](https://github.com/ggerganov/whisper.cpp) tagged \`${{ needs.versions.outputs.latest_tag }}\` (we're pinned at \`${{ needs.versions.outputs.current_tag || needs.versions.outputs.current_sha }}\`)."
+            echo ""
+            if [ "${{ steps.build.outputs.status }}" == "pass" ]; then
+              echo "This PR bumps the submodule pin and confirms the new version **compiles** (CMake/OpenCL build succeeded) and unit tests pass. It does **not** publish anything."
+            else
+              echo "**⚠️ This PR bumps the submodule pin, but the build failed** — repair it on this branch first. The PR does **not** publish anything."
+              echo ""
+              cat "$RUNNER_TEMP/build/section.md"
+            fi
+            echo ""
+            echo "Before merging, please:"
+            echo "1. Check a transcription on \`emulator-5554\` with the debug APK — a successful compile says nothing about STT accuracy."
+            echo "2. Only after merging, run \`./scripts/vox release publish-libs\` yourself to publish the new \`.so\` libs as the production DLC release (this workflow deliberately never does that automatically)."
+          } > "$RUNNER_TEMP/pr-body.md"
 
-          This PR bumps the submodule pin and confirms the new version **compiles** (CMake/OpenCL build succeeded) and unit tests pass. It does **not** publish anything.
+      - name: Choose the PR title
+        id: title
+        run: |
+          if [ "${{ steps.build.outputs.status }}" == "pass" ]; then
+            TITLE="chore: whisper.cpp upstream ${{ needs.versions.outputs.latest_tag }} available"
+          else
+            TITLE="chore: whisper.cpp upstream ${{ needs.versions.outputs.latest_tag }} — build failed"
+          fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
-          Before merging, please:
-          1. Install the debug build on a device and sanity-check actual transcription quality/latency — a successful compile says nothing about STT accuracy.
-          2. Only after merging, run \`./scripts/vox release publish-libs\` yourself to publish the new \`.so\` libs as the production DLC release (this workflow deliberately never does that automatically)." \
-            --base main \
-            --head "${{ steps.bump.outputs.branch }}"
+      - name: Write the change for the tail
+        uses: ./.github/actions/write-sync-change
+        with:
+          paths: vox-commander/src/main/cpp/whisper.cpp
+
+      - name: Upload the change
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-change
+          path: ${{ runner.temp }}/sync-change
+          if-no-files-found: error
+
+  propose:
+    needs: [versions, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      propose: true
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+      commit-message: "chore: bump whisper.cpp submodule to ${{ needs.versions.outputs.latest_tag }}"
+      title: ${{ needs.build.outputs.title }}
+    secrets:
+      SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}

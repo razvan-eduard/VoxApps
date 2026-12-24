@@ -9,12 +9,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Runs on a real device/emulator, not the JVM — this is the only kind of test that can catch a
- * native-linking regression like onnxruntime-android 1.27.0/1.28.0's arm64-v8a build, which
- * compiled and passed unit tests cleanly but threw UnsatisfiedLinkError ("cannot locate symbol
- * OrtGetApiBase") the moment the real device linker resolved it. See
- * docs/BUILD_TIME_DEPENDENCIES.md's onnxruntime-android section for the incident this guards
- * against.
+ * Runs on a real device/emulator, not the JVM — a unit test cannot catch a native-linking
+ * regression: a library that needs a symbol no other library exports compiles and passes unit
+ * tests cleanly, and throws UnsatisfiedLinkError ("cannot locate symbol") when the real device
+ * linker resolves it. NativeLibManager.init() catches that and ends in Status.ERROR, so a genuine
+ * regression here fails the assertion on the status.
  */
 @RunWith(AndroidJUnit4::class)
 class NativeLibManagerInstrumentedTest {

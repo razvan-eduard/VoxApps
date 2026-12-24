@@ -67,8 +67,8 @@ class ExportImportUtilTest {
         assertEquals(listOf("Expenses", "Calendar"), ExportImportUtil.missingAppsIn(doc))
     }
 
-    /** The field is additive, so a backup written before it existed must still read cleanly rather
-     *  than being reported as partial. */
+    /** The field is additive, so a backup without it must read cleanly rather than being reported as
+     *  partial. */
     @Test
     fun `a document predating missing_apps reads back as complete`() {
         val legacy = """{"exported_at":123,"schema_version":1,"apps":{"notes":{"notes":[]}}}"""

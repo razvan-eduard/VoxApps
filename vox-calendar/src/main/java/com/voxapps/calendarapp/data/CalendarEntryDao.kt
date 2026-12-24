@@ -15,9 +15,9 @@ interface CalendarEntryDao {
      * All date-bearing entries joined with their tags, earliest start first — `startMillis IS NOT
      * NULL` excludes dateless to-do checklist items (see [CalendarEntry.listId]'s doc comment), which
      * have nothing to sort/bucket into a grid position by. Layer/tag/visibility filtering and
-     * recurrence expansion happen in the state/UI layer (mirrors vox-expenses' ExpenseDao), so this
-     * query stays simple. This also backs the headless read/export/sync paths (`entriesSnapshot`),
-     * which excludes dateless to-do items the same way for the same reason.
+     * recurrence expansion happen in the state/UI layer, so this query stays simple. The headless
+     * read/export/sync paths (`entriesSnapshot`) take [getEntriesWithTags] instead, which leaves the
+     * dateless items in.
      */
     @Transaction
     @Query("SELECT * FROM calendar_entries WHERE startMillis IS NOT NULL ORDER BY startMillis ASC")
@@ -26,8 +26,8 @@ interface CalendarEntryDao {
     /** One-shot read for the write/export paths — `observeAll().first()` would spin up an
      *  InvalidationTracker observer, run the query, then tear it all down again. Unlike the grid's
      *  observe query above this one has NO dateless exclusion: backup, sync, and read-out must see
-     *  EVERY row — an undated checklist item silently missing from every export was exactly the
-     *  bug this caption used to hide. */
+     *  EVERY row, and with the exclusion an undated checklist item would be missing from all three
+     *  without an error. */
     @androidx.room.Transaction
     @Query("SELECT * FROM calendar_entries ORDER BY startMillis ASC")
     suspend fun getEntriesWithTags(): List<CalendarEntryWithTags>
@@ -68,7 +68,7 @@ interface CalendarEntryDao {
     suspend fun reassignLayer(oldLayerId: Long, newLayerId: Long, now: Long)
 
     /** Every uid currently under [layerId] — a subscription sync's diff base (see
-     *  CalendarSubscriptionSyncEngine) and the delete-all branch of layer deletion. */
+     *  CalendarSubscriptionSyncEngine). */
     @Query("SELECT uid FROM calendar_entries WHERE layerId = :layerId")
     suspend fun getUidsForLayer(layerId: Long): List<String>
 

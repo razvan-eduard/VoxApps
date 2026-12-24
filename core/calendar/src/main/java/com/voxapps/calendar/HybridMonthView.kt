@@ -62,7 +62,8 @@ fun <T : CalendarItem> HybridMonthView(
         outDateStyle = OutDateStyle.EndOfRow
     )
 
-    // 1. Sync Grid -> Pager (Month level)
+    // 1. Sync Grid -> Pager (Month level). The scroll waits for the pager's first layout, so one
+    // that has not been on screen yet stays at the month that it opened at.
     LaunchedEffect(gridState.firstVisibleMonth) {
         val gridMonth = gridState.firstVisibleMonth.yearMonth
         if (pagerState != null && pagerState.currentMonth != gridMonth) {
@@ -82,12 +83,13 @@ fun <T : CalendarItem> HybridMonthView(
 
     // 2b. A month that comes on screen takes the selection with it.
     //
-    // The grid and the pager each move the other, so the month on screen can change without anything
-    // having touched the selection — which leaves the agenda below showing a day in the month that
-    // was left. Guarded on the selection already being in the displayed month, which is what makes
-    // this safe against the other direction: choosing a day outside the visible month moves the
-    // grid here (effect 3), and by the time this runs the two agree and it does nothing. That guard
-    // also covers first composition, where they agree by construction.
+    // A swipe or an arrow of the grid changes the month on screen, and so can effect 2, without
+    // anything having touched the selection — which leaves the agenda below showing a day in the
+    // month that was left. Guarded on the selection already being in the displayed month, which is
+    // what makes this safe against the other direction: choosing a day outside the visible month
+    // builds a new gridState at that day's month (it is remembered by currentMonth), and by the
+    // time this runs the two agree and it does nothing. That guard also covers first composition,
+    // where they agree by construction.
     val displayedMonth = gridState.firstVisibleMonth.yearMonth
     LaunchedEffect(displayedMonth) {
         if (YearMonth.from(selectedDate) == displayedMonth) return@LaunchedEffect
@@ -111,8 +113,8 @@ fun <T : CalendarItem> HybridMonthView(
     }
 
     // 4. Sync List Scroll -> Selection. Keyed on the month: an effect keyed on listState alone
-    // captured the FIRST composition's month forever, so after the user moved months, scrolling
-    // the agenda computed dates in the stale month and yanked the whole view back to it. The
+    // would hold the FIRST composition's month for good, so after a change of month, scrolling the
+    // agenda would compute dates in the stale month and yank the whole view back to it. The
     // selection is read through rememberUpdatedState for the same reason.
     val currentSelectedMillis by androidx.compose.runtime.rememberUpdatedState(selectedDateMillis)
     LaunchedEffect(listState, currentMonth) {

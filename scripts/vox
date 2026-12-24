@@ -10,17 +10,17 @@ set -uo pipefail
 #     ./scripts/vox release package     build the APK that actually ships
 #
 # The pattern is the familiar one — mach, xtask, manage.py, a Makefile: a single documented entry
-# point, with the individual scripts as implementation detail. It exists because finding the right
-# script meant knowing that checking upstreams was check_upstream.sh, verifying patches was
-# verify_vendored_patches.sh and regenerating them was regen_ppocr_sdk_patch.sh: three conventions
-# for three neighbouring jobs.
+# point, with the individual scripts as implementation detail. A caller names a flow and a command
+# and need not know which script answers: checking upstreams is check_upstream.sh, verifying patches
+# is verify_vendored_patches.sh and regenerating them is the regen_*_patch.sh of the fork.
 #
-# IMPORTANT: this dispatcher routes and documents. It does not initialise anything. Every script it
-# calls must still work when run directly — that is what keeps a child debuggable in isolation and
-# stops an invisible "only works via vox" contract forming.
+# IMPORTANT: this dispatcher routes and documents. It does not initialise anything a script needs.
+# Every script it calls must still work when run directly — that is what keeps a child debuggable in
+# isolation and stops an invisible "only works via vox" contract forming.
 
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+CALLER_DIR=$PWD
 cd "$VOX_ROOT" || exit 1
 
 usage() {
@@ -37,23 +37,47 @@ Usage: ./scripts/vox <flow> [command] [args...]
 
   patches verify [module]      Assert a vendored fork is exactly upstream + its patches/
   patches regen <module>       Regenerate a fork's patches from its current source
+                                 --new <name>  also record the changes in files that no
+                                               patch names, as one new patch
+                                 --section <file>  name there, for a PR's body, the patches
+                                                   that have nothing left in them, and pass
+  patches revendor <module>    Put upstream's source, as its submodule has it checked out,
+                               in the place of a fork's, without our patches
+                                 --section <file>  also write there, for a PR's body, which
+                                                   files upstream has added or removed
+  patches apply <module>       Apply a fork's patches to its re-vendored source, with a report
                                  modules: ppocr-sdk wakeword
+                                 --rejects <dir>  also write there what did not apply
+
+  sync build <dir> <args...>   Run gradlew with the arguments and print status=pass or
+                               status=fail; <dir> gets the log and, after a failure, the
+                               part of a PR's body that quotes its end
 
   release package              Build Commander's APK as published (stripped + signed)
   release sbom <app>           CycloneDX SBOM, including the vendored native sources
   release publish-libs         Publish whisper .so files as the DLC release
   release publish-llama-libs   Publish libllama.so as the pinned llama-libs release
+  release publish-dlc-libs <commander|vision>
+                               Upload the staged DLC .so files that the app's release lacks
   release readme               Regenerate the README release table
-  release fdroid               Regenerate and push F-Droid metadata
+  release fdroid               Regenerate the F-Droid metadata under metadata/
+  release state <tag>          Print the state of a release: published, draft or none
 
   native opencv                Build OpenCV from the pinned submodule
+  native opencv-stamp          Print what a build of OpenCV would be made from now
   native whisper               Build whisper.cpp from the pinned submodule
   native llama                 Build llama.cpp from the pinned submodule
+  native ndk-pin               Print the pinned NDK version; in a GitHub job, also
+                               set NDK_VERSION to it for the steps that follow
+  native whisper-pin           Print the build pin that names the whisper-libs release
+  native llama-pin             Print the build pin that names the llama-libs release
 
   schemas validate             Validate the shipped schema JSON
+  schemas parity               Is every schema entry an app ships also published?
   schemas sign                 Sign the schemas (needs the private key)
   schemas verify               Check the manifest signature and every hash
   schemas keygen [out.pem]     Create a signing keypair (once, ever)
+                                 --replace-public-key  replace the committed public key
   schemas hash-models [engine] Download each model once and record its sha256
 
   test                         Test this machinery: the report contract, the
@@ -80,9 +104,9 @@ case "$FLOW" in
             shift
             exec python3 scripts/check_native_pairing.py "$@"
         fi
-        # `whisper-published` asks a third question: not what upstream has, nor whether an APK's
-        # libraries agree, but whether the runtime the app downloads was built from the commit this
-        # source pins. Those can differ because publishing that runtime is a manual step.
+        # `llama-published` and `whisper-published` ask a third question: not what upstream has, nor
+        # whether an APK's libraries agree, but whether the runtime the app downloads was built from
+        # what this source pins. Those can differ because publishing a runtime is a manual step.
         if [ "${1:-}" = "llama-published" ]; then
             shift
             exec bash scripts/check_llama_published.sh "$@"
@@ -106,12 +130,21 @@ case "$FLOW" in
             verify) exec bash scripts/verify_vendored_patches.sh "$@" ;;
             regen)
                 case "${1:-}" in
-                    ppocr-sdk) exec bash scripts/regen_ppocr_sdk_patch.sh ;;
-                    wakeword)  exec bash scripts/regen_openwakeword_patch.sh ;;
+                    ppocr-sdk) exec bash scripts/regen_ppocr_sdk_patch.sh "${@:2}" ;;
+                    wakeword)  exec bash scripts/regen_openwakeword_patch.sh "${@:2}" ;;
                     *) die "patches regen needs a module: ppocr-sdk | wakeword" ;;
                 esac
                 ;;
-            *) die "patches needs a command: verify | regen" ;;
+            revendor) exec bash scripts/revendor_fork.sh "$@" ;;
+            apply) exec bash scripts/apply_vendored_patches.sh "$@" ;;
+            *) die "patches needs a command: verify | regen | revendor | apply" ;;
+        esac
+        ;;
+
+    sync)
+        case "${1:-}" in
+            build) exec bash scripts/run_sync_build.sh "${@:2}" ;;
+            *) die "sync needs a command: build" ;;
         esac
         ;;
 
@@ -126,33 +159,78 @@ case "$FLOW" in
                 #
                 # VOX_DLC picks the mode, the same name the workflow uses:
                 #     VOX_DLC=full ./scripts/vox release package
+                # White space alone is no password.
+                [[ "${RELEASE_KEYSTORE_PASSWORD:-}" == *[![:space:]]* ]] || RELEASE_KEYSTORE_PASSWORD=""
+                if [ -z "${RELEASE_KEYSTORE_PATH:-}" ] || [ -z "$RELEASE_KEYSTORE_PASSWORD" ]; then
+                    vox_need_key_dir "set RELEASE_KEYSTORE_PATH and RELEASE_KEYSTORE_PASSWORD" || exit 1
+                fi
                 : "${RELEASE_KEYSTORE_PATH:=$VOX_KEY_DIR/voxapps-release.jks}"
-                if [ -z "${RELEASE_KEYSTORE_PASSWORD:-}" ] && [ -f "$VOX_KEY_DIR/keystore_password.txt" ]; then
-                    RELEASE_KEYSTORE_PASSWORD=$(tr -d '[:space:]' < "$VOX_KEY_DIR/keystore_password.txt")
+                # Gradle would start a relative path at the folder of the app.
+                vox_is_absolute "$RELEASE_KEYSTORE_PATH" || RELEASE_KEYSTORE_PATH="$CALLER_DIR/$RELEASE_KEYSTORE_PATH"
+                if [ -z "$RELEASE_KEYSTORE_PASSWORD" ] && [ -f "$VOX_KEY_DIR/keystore_password.txt" ]; then
+                    # The spaces inside the text of the file are part of the password. The line ends and the
+                    # white space around it are not.
+                    RELEASE_KEYSTORE_PASSWORD=$(LC_ALL=C tr -d '\r\n' < "$VOX_KEY_DIR/keystore_password.txt" \
+                        | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
                 fi
                 [ -f "$RELEASE_KEYSTORE_PATH" ] || die "No keystore at $RELEASE_KEYSTORE_PATH — set RELEASE_KEYSTORE_PATH"
+                # Gradle takes an empty password and fails with it only once it signs the APK.
+                [ -n "$RELEASE_KEYSTORE_PASSWORD" ] \
+                    || die "No keystore password: set RELEASE_KEYSTORE_PASSWORD, or put it in $VOX_KEY_DIR/keystore_password.txt"
                 export RELEASE_KEYSTORE_PATH RELEASE_KEYSTORE_PASSWORD
                 exec "$VOX_ROOT/gradlew" -p "$VOX_ROOT" \
                     :vox-commander:assembleRelease -PvoxDlc="${VOX_DLC:-minimal}"
                 ;;
-            sbom)         exec bash scripts/generate_sbom.sh "$@" ;;
+            sbom)
+                # From the caller's folder, which a relative --out starts at.
+                cd "$CALLER_DIR" || exit 1
+                exec bash "$VOX_ROOT/scripts/generate_sbom.sh" "$@"
+                ;;
             publish-libs) exec bash scripts/publish_whisper_libs.sh "$@" ;;
             publish-llama-libs) exec bash scripts/publish_llama_libs.sh "$@" ;;
+            publish-dlc-libs) exec bash scripts/publish_essential_libs.sh "$@" ;;
             readme)       exec bash scripts/update_release_readme_links.sh "$@" ;;
             fdroid)       exec bash scripts/sync_fdroid_metadata.sh "$@" ;;
-            *) die "release needs a command: package | sbom | publish-libs | publish-llama-libs | readme | fdroid" ;;
+            state)
+                # Standard output holds the word alone, for a caller that captures it. For an empty tag
+                # gh answers with the latest release.
+                [ -n "${1:-}" ] || die "release state needs a tag"
+                # shellcheck source=scripts/lib/release_assets.sh
+                source scripts/lib/release_assets.sh
+                vox_release_state "$1" || exit 1
+                ;;
+            *) die "release needs a command: package | sbom | publish-libs | publish-llama-libs | publish-dlc-libs | readme | fdroid | state" ;;
         esac
         ;;
 
     native)
         case "${1:-}" in
             opencv)  exec bash scripts/build_opencv_android.sh ;;
+            opencv-stamp) exec bash scripts/build_opencv_android.sh --stamp ;;
             # bash, not sh: this sources scripts/lib/common.sh via ${BASH_SOURCE[0]}, and sh on the
             # Ubuntu runners is dash, which has neither that variable nor `source`. macOS's sh is
             # bash in POSIX mode and runs it happily, so the difference only appears in CI.
             whisper) exec bash scripts/check_whisper.sh "${@:2}" ;;
             llama)   exec bash scripts/check_llama.sh "${@:2}" ;;
-            *) die "native needs a target: opencv | whisper | llama" ;;
+            ndk-pin)
+                # Standard output holds the pin alone, for a caller that captures it. A line appended
+                # to the file GITHUB_ENV names is a variable of the job's later steps, not of the step
+                # that appends it.
+                NDK_PIN=$(vox_ndk_version)
+                case "$NDK_PIN" in
+                    "" | *[!0-9.]*)
+                        log_error "No ndk version in $PROJECT_ROOT/gradle/libs.versions.toml"
+                        exit 1
+                        ;;
+                esac
+                if [ -n "${GITHUB_ENV:-}" ]; then
+                    printf 'NDK_VERSION=%s\n' "$NDK_PIN" >> "$GITHUB_ENV" || exit 1
+                fi
+                printf '%s\n' "$NDK_PIN"
+                ;;
+            whisper-pin) exec bash "$VOX_ROOT/scripts/whisper_build_pin.sh" ;;
+            llama-pin)   exec bash "$VOX_ROOT/scripts/llama_build_pin.sh" ;;
+            *) die "native needs a target: opencv | opencv-stamp | whisper | llama | ndk-pin | whisper-pin | llama-pin" ;;
         esac
         ;;
 
@@ -163,11 +241,16 @@ case "$FLOW" in
     schemas)
         case "${1:-}" in
             validate) exec python3 scripts/validate_schemas.py "${@:2}" ;;
+            parity)   exec python3 scripts/check_schema_parity.py ;;
             sign)     exec bash scripts/sign_schemas.sh sign ;;
             verify)   exec bash scripts/sign_schemas.sh verify ;;
-            keygen)      exec bash scripts/sign_schemas.sh keygen "${2:-}" ;;
+            keygen)
+                # From the caller's folder, which a relative path for the key starts at.
+                cd "$CALLER_DIR" || exit 1
+                exec bash "$VOX_ROOT/scripts/sign_schemas.sh" keygen "${@:2}"
+                ;;
             hash-models) exec bash scripts/hash_models.sh "${@:2}" ;;
-            *) die "schemas needs a command: validate | sign | verify | keygen | hash-models" ;;
+            *) die "schemas needs a command: validate | parity | sign | verify | keygen | hash-models" ;;
         esac
         ;;
 

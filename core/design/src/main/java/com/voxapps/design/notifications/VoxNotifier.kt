@@ -28,17 +28,16 @@ data class VoxNotificationPrefs(
 )
 
 /**
- * A device-local alert, posted the same way in every app.
+ * A device-local alert, posted the same way whichever app it comes from.
  *
  * Not a Vox broadcast: this is the app telling the person at the phone something, not one app
- * telling another. Every alert an app posts for itself — a reminder, a limit passed, a rule that
- * recognised a payment — is this, differing only in what it says and where tapping it goes.
+ * telling another. A reminder, a limit passed, a bill nearly due, a rule that recognised a payment:
+ * each is this, on a channel of its own, with the words and the tap target that its caller passes.
  *
  * The channel rotation is the reason this is worth sharing rather than copying: sound, vibration and
  * importance are fixed at the moment a channel is created, so honouring changed settings means
- * minting a new versioned channel and deleting the ones left behind. Three apps had that written out
- * three times, and a rotation that is subtly wrong in one of them shows up as a notification nobody
- * can hear, months later, in a setting nobody thinks to look at.
+ * minting a new versioned channel and deleting the ones left behind. A rotation that is subtly wrong
+ * shows up as a notification nobody can hear, in a setting nobody thinks to look at.
  */
 object VoxNotifier {
 

@@ -40,9 +40,9 @@ class ReceiptSectionsTest {
     }
 
     /**
-     * The share capital printed in a letterhead is a large, plausible-looking amount that competes
-     * with the real totals under a largest-wins rule. Scoping the search to the footer is what
-     * removes it from consideration — the reason the split is worth having at all.
+     * The foot alone gives all three totals. Searching only there keeps the letterhead's figures
+     * out whatever stands beside them, where the labels alone can admit one: a figure on the line
+     * after a label that has none of its own.
      */
     @Test
     fun `the footer alone yields the document's totals`() {
@@ -58,9 +58,8 @@ class ReceiptSectionsTest {
     }
 
     /**
-     * A stitched capture recognises each photo separately, so a two-shot scan carries two of every
-     * marker. Cutting at the first one loses the second shot entirely — which is what the old
-     * reading did, before anything downstream ever saw those lines.
+     * A stitched capture recognises each photo separately, so a two-shot scan can carry two of
+     * every marker. Cutting at the first one would lose the second shot entirely.
      */
     @Test
     fun `repeated markers from a stitched capture are collected, not truncated`() {
@@ -75,7 +74,7 @@ class ReceiptSectionsTest {
     /**
      * Stitch capture is the workflow that reads a dense page best — each shot is a close-up, so the
      * OCR gets far more pixels per character than one wide frame of the whole document. Every shot
-     * contributes its own plain reading order, and taking only the first threw the rest away.
+     * contributes its own plain reading order.
      */
     @Test
     fun `every shot of a stitched capture contributes its plain text`() {
@@ -92,9 +91,8 @@ class ReceiptSectionsTest {
 
     /**
      * A subtotal line printed inside the table arrives as a row with an empty description, because a
-     * total names no product. A real scan put "18.36 3.85" there — the figure its twelve rows add up
-     * to — while the footer holding that caption carried only the grand totals, so a reader that
-     * looked at the footer alone had nothing to check the rows against.
+     * total names no product. The footer can hold the grand totals alone, and a reader that looked
+     * there only would then have nothing to check the rows against.
      */
     @Test
     fun `a totals row inside the table is still in the items section`() {
@@ -111,8 +109,8 @@ class ReceiptSectionsTest {
         assertEquals(2, s.items.lines().count { it.substringBefore(" | ").isNotBlank() })
     }
 
-    /** A document Vision could not reconstruct carries no markers, and every caller must keep
-     *  working exactly as it did before sections existed. */
+    /** A document Vision could not reconstruct carries no markers, and every caller has to get its
+     *  text all the same. */
     @Test
     fun `unmarked text is handed to every caller whole`() {
         val plain = "MEGA MART\nPAINE 4.50\nTOTAL 4.50"

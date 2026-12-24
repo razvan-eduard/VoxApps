@@ -9,16 +9,17 @@ import com.voxapps.expenses.data.toNearDuplicateConfig
 import kotlinx.coroutines.flow.first
 
 /**
- * Scheduled counterpart of the manual "Check for duplicates now" button — runs whichever engine(s)
+ * Scheduled counterpart of the manual "Find duplicate expenses" button — runs whichever engine(s)
  * [ExpensesSettings.duplicateCheckModeManual] selects, same branching as
  * [com.voxapps.expenses.state.ExpensesStateManager.requestDuplicateCheck] (mirrors vox-notes'
  * NoteDeduplicationWorker in shape, not in the specific 3-way branch, which is expenses-only). The
  * async LLM reply (for the two AI-involving modes) is handled independently by
  * [com.voxapps.expenses.receiver.LlmResultReceiver] whenever it lands, storing the suggestion for
- * review (not applying it), so this worker's job is done as soon as that request is durably enqueued —
- * no need to pre-check whether Commander is installed, [ExpenseDeduplicationRequestSender] routes
- * through [com.voxapps.ipc.VoxLlmRequestQueue] regardless, which self-heals if Commander is installed
- * later. The Local mode branch, by contrast, completes entirely within this one `doWork()` call.
+ * review or, with the manual review switched off, applying it, so this worker's job is done as soon
+ * as that request is durably enqueued — no need to pre-check whether Commander is installed,
+ * [ExpenseDeduplicationRequestSender] routes through [com.voxapps.ipc.VoxLlmRequestQueue]
+ * regardless, which self-heals if Commander is installed later. The Local mode branch, by contrast,
+ * completes entirely within this one `doWork()` call.
  */
 class ExpenseDeduplicationWorker(
     context: Context,

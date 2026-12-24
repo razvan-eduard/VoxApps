@@ -11,13 +11,12 @@ import androidx.compose.runtime.setValue
 /**
  * What is picked out of a list, and the handful of rules that go with picking things out of a list.
  *
- * Holding one another is what a list, a calendar and an archive were each doing separately, in the
- * same five lines, with the same four rules: holding a row starts a selection, tapping one adds or
- * removes it, unpicking the last one leaves the mode, and back leaves it before it leaves the
- * screen. Written three times they were three chances to get the last one wrong.
+ * The rules are the same for a list, a calendar and an archive, so they stand here once: holding a
+ * row starts a selection, tapping one then adds or removes it, and unpicking the last one leaves the
+ * mode. [VoxSelectionBackHandler] adds back as a way out of it.
  *
  * There is no separate "is a selection happening" flag. It is whether anything is selected — the
- * two were always changed together, and a mode with nothing in it is a mode with nothing to do.
+ * two would always change together, and a mode with nothing in it is a mode with nothing to do.
  */
 @Stable
 class VoxSelection<T> internal constructor() {

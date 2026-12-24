@@ -66,9 +66,9 @@ class ModelDownloader(private val context: Context) {
          * [EntryPoint] declaration.
          *
          * This is the single answer to "where is the loadable artefact", used by both the validator
-         * and the engine. They used to answer it separately and disagree: the validator looked for a
-         * fixed `model.onnx` while Piper archives ship `<voice>.onnx`, so a correctly extracted voice
-         * was judged incomplete and deleted on the next launch.
+         * and the engine. Two answers could disagree, and the validator deletes a model it cannot
+         * resolve: a validator that looked for a fixed `model.onnx` would delete a correctly
+         * extracted Piper voice, whose archive ships `<voice>.onnx`.
          *
          * Searching for the marker rather than trusting a fixed relative path also subsumes
          * [flattenNestedDir]: an archive that wraps its contents in one extra directory resolves to
@@ -156,28 +156,8 @@ class ModelDownloader(private val context: Context) {
     }
 
     /**
-     * Copies a model the user picked into the models directory, and returns where it landed.
-     *
-     * Importing lives here because this class owns where models are kept — the same directory the
-     * resolver reads and the cleanup sweeps. It used to be done in three other places instead: a
-     * copy in the settings view model, a hand-rolled one in the activity, and, for directory-based
-     * engines, no copy at all — those stored `uri.path` of a picked *tree*, which is a document-id
-     * string like `/tree/primary:Download/vosk-model` and not a filesystem path, so nothing could
-     * ever open it. The import reported success and left a value no reader could use.
-     *
-     * Directory-based engines are copied recursively: Vosk's `Model(path)` opens a real directory,
-     * and the picked one is only reachable through the provider that granted it, for as long as
-     * that grant lasts.
-     *
-     * @return the imported artefact, or null if nothing could be read — the caller reports that
-     *         rather than storing a path to something absent.
-     */
-    /**
-     * What became of an import, in enough detail to tell the user.
-     *
-     * A null return said only "no", and the screen turned that into "download failed" — the wrong
-     * words for a file the user picked from their own storage, and no help at all in working out
-     * what was wrong with it.
+     * What became of an import, in enough detail to tell the user: a file of the wrong kind, an
+     * empty directory and a copy that failed each get words of their own on the screen.
      */
     sealed interface ImportOutcome {
         /** [fromArchive] when the model was unpacked here rather than copied as it was found. */
@@ -188,6 +168,20 @@ class ModelDownloader(private val context: Context) {
         data class Failed(val message: String?) : ImportOutcome
     }
 
+    /**
+     * Copies a model the user picked into the models directory.
+     *
+     * Importing lives here because this class owns where models are kept — the same directory the
+     * resolver reads and the cleanup sweeps.
+     *
+     * A picked directory is copied recursively: Vosk's `Model(path)` opens a real directory, and the
+     * picked one is only reachable through the provider that granted it, for as long as that grant
+     * lasts.
+     *
+     * @return [ImportOutcome.Accepted] with the imported artefact and the id it is stored under, or
+     *         why nothing was imported — the caller reports that rather than storing a path to
+     *         something absent.
+     */
     fun importCustomModel(uri: Uri, engineKey: String, langCode: String? = null): ImportOutcome {
         val rootDir = context.getExternalFilesDir(null)
             ?: return ImportOutcome.Failed("no app storage")
@@ -217,8 +211,8 @@ class ModelDownloader(private val context: Context) {
                  * Either the extracted model or the archive it came in.
                  *
                  * What upstream publishes is the archive — a Vosk model is a .zip on the vendor's
-                 * own download page — so requiring the user to unpack it first meant the file they
-                 * actually have was the one thing the import would not take.
+                 * own download page — so an import that took only an unpacked directory would refuse
+                 * the one file the user actually has.
                  */
                 val extension = RemoteModelRegistry.getExtension(engineKey)
                 if (!DocumentsContract.isTreeUri(uri)) {
@@ -371,16 +365,11 @@ class ModelDownloader(private val context: Context) {
     }
 
     /**
-     * Generic delete method.
-     */
-    /**
      * Removes the file or directory a custom import copied in, given the path that was stored.
      *
-     * Clearing the selection used to leave it on disk. Nothing else knew the file: it is not a
-     * registry model, so no delete path reached it, and the cleanup sweep protects exactly the paths
-     * that are still stored — so a cleared model became collectable only if the user happened to run
-     * "delete unused models" afterwards. A Vosk directory is a gigabyte; it should go when the
-     * selection that named it goes.
+     * When the stored path is cleared, nothing else names the file: it is not a registry model, so
+     * [deleteModelFile] cannot resolve it, and the cleanup sweep keeps an import only while its path
+     * is stored. Without this call it stays on disk until the user runs "delete unused models".
      */
     fun deleteCustomModel(path: String) {
         if (path.isBlank()) return
@@ -485,9 +474,9 @@ class ModelDownloader(private val context: Context) {
         onReady: (dirName: String?) -> Unit
     ) {
         // Integrity before installation, while the artefact is still just a file on disk and has
-        // not been handed to a native parser. The hash comes from the schema, which is signed, so
+        // not been handed to a native parser. The hash comes from the same schema as the URL, so
         // this asks "are these the bytes the provider published?" — not "do I approve of this URL".
-        // A model with no declared hash is installed as before; the field is optional on purpose.
+        // A model with no declared hash is installed unchecked; the field is optional on purpose.
         if (!checksumOk(modelId, engineKey)) {
             Logger.log("Refusing $modelId: its bytes do not match the sha256 the schema declares", TAG)
             // Both homes of the refused bytes: the downloaded archive, and whatever reached the
@@ -637,11 +626,6 @@ class ModelDownloader(private val context: Context) {
     }
 
     /**
-     * Checks if a model directory is complete and valid.
-     * Deletes incomplete/corrupt directories (e.g. if app crashed during unzip).
-     * Returns true if the model is valid and ready to use.
-     */
-    /**
      * True when the schema declares no hash, or the downloaded artefact matches it.
      *
      * The artefact is what arrived over the network: for an archive engine that is the archive
@@ -649,11 +633,11 @@ class ModelDownloader(private val context: Context) {
      * single stream of bytes to check — so this runs before extraction. For a file engine it is
      * the file itself.
      *
-     * Deliberately not fatal when absent: `models.json` carries 101 URLs and they cannot all be
-     * hashed at once, so an entry without the field behaves exactly as it did before. Where the
-     * field *is* present, anything that prevents the comparison — artefact missing, unreadable —
-     * counts as unverified, not as verified: a declared expectation that cannot be checked is a
-     * refusal, never a pass.
+     * Deliberately not fatal when absent: the field is optional, so an entry without it is
+     * installed unchecked, and a hash that is not 64 characters long counts as absent. Where one
+     * *is* declared, an artefact that is missing or unreadable is refused like one with other
+     * bytes: a hash that cannot be checked is no pass. The one exception is a file engine on a
+     * device without external storage, where there is no path to look at.
      */
     internal fun checksumOk(modelId: String, engineKey: String): Boolean {
         val expected = RemoteModelRegistry.getModel(modelId, engineKey)?.sha256?.lowercase()
@@ -694,6 +678,11 @@ class ModelDownloader(private val context: Context) {
         digest.digest().joinToString("") { "%02x".format(it) }
     }.getOrNull()
 
+    /**
+     * Checks if a model directory is complete and valid.
+     * Deletes incomplete/corrupt directories (e.g. if app crashed during unzip).
+     * Returns true if the model is valid and ready to use.
+     */
     fun validateModel(modelId: String, engineKey: String): Boolean {
         val targetDir = resolveLocalFile(modelId, engineKey) ?: return false
         val marker = File(targetDir.parentFile, "$modelId.downloading")
@@ -723,7 +712,11 @@ class ModelDownloader(private val context: Context) {
 
     /**
      * Agnostic cleanup of unused models.
-     * Protects only active voice + intent models. Everything else is purged.
+     *
+     * Protects the active voice, intent and wake word models, the fallbacks, the model chosen under
+     * each engine, every import, and the folders for downloads, transcriptions and logs. Everything
+     * else in the models directory is purged, and from the downloads folder every other file with
+     * an engine's extension.
      */
     suspend fun deleteUnusedModels(
         settingsRepo: SettingsRepository,
@@ -735,7 +728,7 @@ class ModelDownloader(private val context: Context) {
         val rootDir = context.getExternalFilesDir(null) ?: return
         val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
 
-        // 1. Build protected set: only active models, resolved against their actual engine
+        // 1. Build protected set, each model id resolved against the engine it belongs to
         val protectedNames = mutableSetOf<String>()
 
         // Essential system items
@@ -760,7 +753,7 @@ class ModelDownloader(private val context: Context) {
 
         // Protect the models the user chose as fallbacks. "Unused" has to mean neither active nor
         // fallback: a model picked precisely so it is there when the primary fails is not unused,
-        // and deleting it silently removed the safety net the user had set up.
+        // and deleting it would silently remove the safety net the user has set up.
         snapshot.defaultVoiceFallbackProcessor?.let { proc ->
             snapshot.defaultVoiceFallbackModel?.let { id ->
                 resolveLocalFile(id, proc)?.let { protectedNames.add(it.name) }
@@ -774,9 +767,8 @@ class ModelDownloader(private val context: Context) {
 
         // Protect the model the user chose under every engine, not just the selected one. The
         // per-engine selection map is what the picker restores when the engine is switched back, so
-        // a model named there is a standing choice — and with more than one on-device LLM engine
-        // available, resolving only against the active engine made switching engines and running a
-        // cleanup delete a gigabyte-class download the user had deliberately fetched.
+        // a model named there is a standing choice. Resolving only against the active engine would
+        // let a cleanup delete the model the user chose under any other one.
         snapshot.engineModelSelections.forEach { (engineKey, modelId) ->
             if (modelId.isNotBlank()) {
                 resolveLocalFile(modelId, engineKey)?.let { protectedNames.add(it.name) }
@@ -786,11 +778,10 @@ class ModelDownloader(private val context: Context) {
         // Protect every model the user imported themselves.
         //
         // These are not "downloaded" in the sense this cleanup means — nothing here can re-fetch
-        // them, and the file the user picked may be the only copy they have. The single-file import
-        // copies into this very directory under a name derived from the engine, so the sweep below
-        // reached it by name; and because the active model id is a registry id rather than that
-        // file, none of the protections above ever resolved to it. Selecting a custom model and
-        // then running cleanup deleted it, with the selection left pointing at nothing.
+        // them, and the file the user picked may be the only copy they have. An import lands in this
+        // very directory under a name derived from the engine, and none of the ids resolved above
+        // leads to that name. Without this block, selecting a custom model and then running cleanup
+        // would delete it, with the selection left pointing at nothing.
         snapshot.customModelPaths.values
             .filter { it.isNotBlank() }
             .forEach { protectedNames.add(java.io.File(it).name) }
@@ -821,11 +812,8 @@ class ModelDownloader(private val context: Context) {
             }
             
             settingsRepo.setModelDownloaded(modelId, false)
-            // No fallback reassignment here any more: a fallback model is now protected above, so
-            // nothing this loop deletes can be one. The block that used to live here moved the
-            // checkbox onto the active model by writing the *primary's* processor as the fallback
-            // processor — a value that can never be a working fallback, since the cascade skips a
-            // fallback equal to the primary and the voice path never reads it at all.
+            // No fallback reassignment here: the fallback models are protected above, so nothing
+            // this loop deletes can be one.
         }
 
         // 3. Clean temporary Downloads

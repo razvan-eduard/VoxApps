@@ -2,20 +2,23 @@
 set -e
 
 # --- COLOR DEFINITIONS ---
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/build_pin.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/build_pin.sh"
 
 # --- PATHS ---
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JNI_DIR="$PROJECT_ROOT/vox-commander/src/main/jniLibs/arm64-v8a"
 
-# Named for the build fingerprint (scripts/llama_build_pin.sh: submodule + JNI bridge + CMake
-# config), so the address the app asks for identifies a build rather than a shelf. Published
-# releases are permanent: a tag's assets are never deleted or replaced, so every address an
-# installed APK carries keeps resolving — which is also why the pin must cover the bridge: a
-# bridge change with an unmoved tag would leave this script nothing valid to publish to.
-# The upstream commit is still resolved separately for the human-facing release notes.
+# Named for the build pin (scripts/llama_build_pin.sh: submodule + JNI bridge + CMake config +
+# OpenCL shim), so the address the app asks for identifies a build rather than a shelf. This script
+# deletes no release, so the one an installed APK asks for stays. It does replace an asset whose
+# digest differs from the local library, and an APK that recorded the replaced digest refuses the
+# new bytes — which is why the pin must cover the bridge: a bridge change with an unmoved tag would
+# replace the library that the installed APKs of that tag expect.
+# The upstream commit is resolved separately, for the human-facing release notes.
 LLAMA_COMMIT=$(git -C "$PROJECT_ROOT" rev-parse "HEAD:vox-commander/src/main/cpp/llama.cpp")
 LLAMA_PIN=$("$PROJECT_ROOT/scripts/llama_build_pin.sh")
 TAG="llama-libs-${LLAMA_PIN:0:12}"
@@ -33,9 +36,8 @@ for arg in "$@"; do
 done
 
 verify_remote() {
-    local repo base lib tmp rc=0
-    repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-    base="https://github.com/$repo/releases/download/$TAG"
+    local base lib tmp rc=0
+    base="https://github.com/$REPO/releases/download/$TAG"
     for lib in "${LIBS[@]}"; do
         tmp=$(mktemp)
         if ! curl -sSLf --max-time 900 -o "$tmp" "$base/$lib"; then
@@ -58,6 +60,12 @@ verify_remote() {
 # engine.
 LIBS=("libllama.so")
 
+# --- PIN INPUTS AS COMMITTED ---
+# The tag above is computed from the index and the libraries below were built from the working
+# tree. With a pin input changed and not committed the two would name different builds, so the
+# publish stops here, before any call to GitHub.
+vox_build_pin_require_committed llama || exit 1
+
 # --- CHECK PREREQUISITES ---
 if ! command -v gh &> /dev/null; then
     log_warn "GitHub CLI (gh) is not installed. Installing via brew..."
@@ -68,6 +76,10 @@ if ! gh auth status &> /dev/null; then
     log_error "Not authenticated with GitHub. Run: gh auth login"
     exit 1
 fi
+
+# The repository the release goes to. It is resolved before anything is created, so a checkout gh
+# finds no repository for stops the publish here.
+REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 
 # --- VERIFY LIBS EXIST ---
 for lib in "${LIBS[@]}"; do
@@ -86,7 +98,7 @@ else
     log_info "Creating release '$TAG'..."
     gh release create "$TAG" \
         --title "llama.cpp Native Library (arm64-v8a) — ${LLAMA_COMMIT:0:12}" \
-        --notes "Compiled from llama.cpp $LLAMA_COMMIT for Android arm64-v8a (CPU backend, static ggml). Downloaded on demand by builds pinning that commit; the tag names the build so an app cannot be served a different one." \
+        --notes "Compiled from llama.cpp $LLAMA_COMMIT for Android arm64-v8a: a hybrid CPU and OpenCL build with ggml linked statically. Downloaded on demand by app builds with the build pin $LLAMA_PIN; the tag names that pin, so an app cannot be served a different build." \
         --target main
 fi
 
@@ -139,6 +151,4 @@ if $VERIFY; then
 fi
 
 log_info "🎉 Published ${#NEEDS_UPLOAD[@]} lib(s) to release '$TAG'"
-# Named from the same place the app builds its download URLs (core/identity VoxRepo), rather than
-# repeating a repository name that has already been changed once.
-log_info "   Download URL: https://github.com/razvan-eduard/VoxApps/releases/download/$TAG/libllama.so"
+log_info "   Download URL: https://github.com/$REPO/releases/download/$TAG/libllama.so"

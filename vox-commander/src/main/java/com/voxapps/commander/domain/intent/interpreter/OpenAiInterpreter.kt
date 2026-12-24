@@ -31,9 +31,10 @@ class OpenAiInterpreter(
     /** Set right before [rawPrompt] returns null, so [LlmHookEngineSelector] can build an accurate
      *  error message instead of a hardcoded, potentially-wrong guess — a 500 `server_error` (OpenAI's
      *  own infrastructure having an issue) is not the same failure as a 401 (an actually-bad key), but
-     *  [rawPrompt]'s `String?` return can't distinguish them without a side channel like this one. Not
-     *  thread-safe against concurrent calls on the same instance, which is fine here: this hook path
-     *  only ever has one in-flight request at a time per engine (see [LlmHookWorker]). */
+     *  [rawPrompt]'s `String?` return can't distinguish them without a side channel like this one.
+     *  Not thread-safe against concurrent calls on the same instance: nothing here serializes them,
+     *  and each hook request is work of its own (see [LlmHookReceiver]), so of two that fail
+     *  together one can read the other's reason. */
     var lastErrorReason: String? = null
         private set
 
@@ -106,9 +107,12 @@ class OpenAiInterpreter(
             .post(jsonBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        // Bounded so a slow or silent service cannot hold the command: whoever asked gets an answer
-        // — here, a null that sends the cascade on to the user's fallback — within the deadline,
-        // even though the blocking call underneath is released by the interceptor a moment later.
+        // Bounded so a silent service cannot hold the caller: whoever asked gets an answer — here,
+        // a null, which sends a command on to the user's fallback and a raw prompt back to its
+        // sender with lastErrorReason. What bounds the call is the interceptor on the client, which
+        // puts the deadline on the connect and on each read and write. run() does not end the
+        // blocking call underneath and returns only when that does, so a service that answers in
+        // slow pieces can take longer than the deadline.
         return CloudDeadline.run(Strings.AiProcessors.OPENAI, settingsRepo) {
             executeChatCompletion(request)
         } ?: run {
@@ -130,10 +134,10 @@ class OpenAiInterpreter(
                     .getString("content")
             } else {
                 // 401/403 is a genuinely bad/revoked key; 429 is a quota/rate-limit issue (also not
-                // fixed by re-checking the key); anything else (5xx in particular — confirmed
-                // on-device: a plain OpenAI-side "server_error", nothing to do with the key at all) is
-                // an OpenAI-side problem, not a local misconfiguration — surfaced as such rather than
-                // guessing "check API key" for every failure the way this used to.
+                // fixed by re-checking the key); a 5xx is an OpenAI-side problem, not a local
+                // misconfiguration — surfaced as such, since "check API key" for every failure
+                // would send the user after a key that works. Any other status is given as its
+                // number.
                 lastErrorReason = when (response.code) {
                     401, 403 -> "API key is invalid or revoked"
                     429 -> "Rate limit or quota exceeded"

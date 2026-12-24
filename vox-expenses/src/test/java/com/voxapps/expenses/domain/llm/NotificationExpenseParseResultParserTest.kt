@@ -38,10 +38,10 @@ class NotificationExpenseParseResultParserTest {
 
     @Test
     fun `a genuine JSON null vendor is treated as null, not the literal string null`() {
-        // Regression test: org.json's JSONObject stores a JSON null as the JSONObject.NULL sentinel,
-        // whose toString() is literally "null" -- a bare optString(key) call stringifies that
-        // sentinel into the text "null" instead of recognizing it as absent. This is exactly what
-        // corrupted a real on-device expense's Vendor field before optCleanString() was used here.
+        // org.json's JSONObject stores a JSON null as the JSONObject.NULL sentinel, whose
+        // toString() is literally "null" -- on Android a bare optString(key) call stringifies that
+        // sentinel into the text "null" instead of recognizing it as absent. optCleanString() asks
+        // isNull() first.
         val json = """{"isPayment":true,"totalAmount":45.9,"vendor":null}"""
         val result = NotificationExpenseParseResultParser.parse(json)!!
 
@@ -86,10 +86,10 @@ class NotificationExpenseParseResultParserTest {
 
     @Test
     fun `a vendor exactly matching the prompt's few-shot example placeholder is stripped to null`() {
-        // Confirmed on-device: a small local model leaked "Acme Mart" (the prompt's fictional example
-        // vendor) into a real notification's parsed vendor even though that notification named a
-        // different, real merchant. A prompt-level "don't copy this" instruction isn't reliable enough
-        // to trust on its own, so this is stripped back out deterministically here.
+        // A small local model can leak "Acme Mart" (the prompt's fictional example vendor) into the
+        // parsed vendor of a notification that names another merchant. A prompt-level "don't copy
+        // this" instruction isn't reliable enough to trust on its own, so the parser strips it back
+        // out deterministically.
         val json = """{"isPayment":true,"totalAmount":45.9,"vendor":"${NotificationExpenseParsePromptBuilder.EXAMPLE_VENDOR_PLACEHOLDER}"}"""
         val result = NotificationExpenseParseResultParser.parse(json)!!
 

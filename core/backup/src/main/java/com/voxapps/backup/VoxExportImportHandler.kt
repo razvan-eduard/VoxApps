@@ -8,22 +8,20 @@ import com.voxapps.logging.Logger
 import org.json.JSONObject
 
 /**
- * The shared skeleton of every satellite's Hub export/import, with the app-specific middle left to
- * subclasses.
+ * The shared skeleton of a satellite's backup export/import, asked for by Vox Hub and by the app's
+ * own backup settings, with the app-specific middle left to subclasses.
  *
- * `:core:backup` had already extracted the *leaves* of this operation — [VoxBiometricGate],
- * [VoxSettingsRoundTrip], [VoxSnapshotReplaceImporter], [VoxAttachmentZipUtil] — but never the order
- * they run in, so each app re-implemented the same sequence: gate, build the envelope, honour the
- * export scope, bundle photos; and on the way back: parse, restore settings, read `exported_at`,
- * unpack photos, merge, summarise. Three copies of a sequence is three places for a step to go
- * missing, and that had already happened once: Calendar's import was for a time missing the
- * `exported_at` gate the other two had, so every import wiped pre-existing entries regardless of
- * when they were created. It was fixed in place, in the copy — which is the failure mode this class
- * removes, since a step that lives here can't be omitted by an app that never mentions it.
+ * The *leaves* of this operation stand on their own — [VoxBiometricGate], [VoxSettingsRoundTrip],
+ * [VoxSnapshotReplaceImporter], [VoxAttachmentZipUtil]. What lives here is the order they run in:
+ * gate, build the envelope, honour the export scope, bundle photos; and on the way back: gate,
+ * parse, restore settings, read `exported_at`, unpack photos, merge, summarise. A step that lives
+ * here can't be omitted by an app that never mentions it. That matters most for `exported_at`,
+ * without which a [VoxImportMode.MERGE] import cannot tell the rows that the backup covers from
+ * those created after it.
  *
  * Notes and Calendar extend this. Expenses deliberately does not: its envelope carries an opt-in
  * secret and *two* attachment archives on separate [VoxResult] fields, so it would need hooks no
- * other app uses. It shares the leaf helpers ([mergeByName], [optStringOrNull]) instead.
+ * other app uses. It calls the leaves itself, as well as [mergeByName] and [optStringOrNull].
  *
  * Subclasses supply data, not control flow: [exportData] fills in the payload and reports which
  * attachment files it referenced, [importData] consumes the payload and returns the user-facing
@@ -34,8 +32,9 @@ abstract class VoxExportImportHandler(
     private val attachmentsDir: String,
     private val fileProviderAuthority: String
 ) {
-    /** Shown when the app is biometric-locked; each app words this itself (its ReadResponder owns
-     *  the string, so export/import and reads stay consistent with each other). */
+    /** Shown when the app is biometric-locked; each app words this itself (its container owns the
+     *  string and hands it to the reads too, so export/import and reads stay consistent with each
+     *  other). */
     protected abstract val lockedMessage: String
 
     /** Whether the biometric gate is currently closed — normally [VoxBiometricGate.isLocked] against
@@ -61,7 +60,8 @@ abstract class VoxExportImportHandler(
      * Restores this app's records from [root].
      *
      * @param exportedAt when the backup was taken, already defaulted (see [import]). Records created
-     *   after this instant are not part of the snapshot being restored and must survive it.
+     *   after this instant are not part of the snapshot being restored, and [VoxImportMode.MERGE]
+     *   must leave them alone.
      * @return the user-facing summary line for [VoxResult.text].
      */
     protected abstract suspend fun importData(root: JSONObject, exportedAt: Long, mode: VoxImportMode): String
@@ -96,10 +96,10 @@ abstract class VoxExportImportHandler(
 
         root.optJSONObject(KEY_SETTINGS)?.let { restoreSettings(it) }
 
-        // Injected by Hub's ExportImportUtil.parseImportDocument() from the outer export document's
-        // timestamp. Defaults to 0L — never true against any real createdAt — so a payload missing
-        // the field fails safe by deleting nothing, rather than reverting to "delete everything that
-        // existed at import time".
+        // Injected from the outer export document's timestamp, by Hub's
+        // ExportImportUtil.parseImportDocument() or, for a local file, by VoxBackupDocument.
+        // Defaults to 0L, which is before any real createdAt, so a MERGE import of a payload
+        // missing the field fails safe by deleting nothing.
         val exportedAt = root.optLong(KEY_EXPORTED_AT, 0L)
 
         // Staged before importData() runs, so records that reference a photo by file name resolve

@@ -1,5 +1,5 @@
 diff --git a/core/wakeword/src/main/kotlin/com/rementia/openwakeword/lib/WakeWordEngine.kt b/core/wakeword/src/main/kotlin/com/rementia/openwakeword/lib/WakeWordEngine.kt
-index a1ec24fa..4ba78f27 100644
+index a1ec24fa..16aef33a 100644
 --- a/core/wakeword/src/main/kotlin/com/rementia/openwakeword/lib/WakeWordEngine.kt
 +++ b/core/wakeword/src/main/kotlin/com/rementia/openwakeword/lib/WakeWordEngine.kt
 @@ -76,15 +76,33 @@ class WakeWordEngine(
@@ -10,10 +10,10 @@ index a1ec24fa..4ba78f27 100644
 +    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
 +    // --- VoxCommander patch: RMS silence gate (battery) — forwarding parameter, no logic here ---
 +    // Forwarded straight to AudioRecorder, which is the only place that acts on it (see the
-+    // "VoxCommander patch" there). Kept on this public constructor so the consuming app's call site
-+    // (OpenWakeWordEngine.kt) doesn't need to change if the gate ever moves again. 0f = disabled,
-+    // preserving upstream behavior. See WakeWordSensitivity in the consuming app for how this is
-+    // derived from the user's sensitivity setting.
++    // "VoxCommander patch" there). It has to pass through this public constructor because
++    // AudioRecorder is internal to this module, out of reach of the consuming app
++    // (OpenWakeWordEngine.kt). 0f = disabled, preserving upstream behavior. See WakeWordSensitivity
++    // in the consuming app for how this is derived from the user's sensitivity setting.
 +    private val rmsGate: Float = 0f,
 +    // --- VoxCommander patch: RMS silence gate (battery) — end ---
 +    // --- VoxCommander patch: adaptive noise-floor margin (battery in noisy environments) — forwarding parameter, no logic here ---
@@ -40,13 +40,15 @@ index a1ec24fa..4ba78f27 100644
      private val modelProcessors = mutableMapOf<WakeWordModel, ModelProcessor>()
      private val detectionCooldowns = mutableMapOf<String, Long>()
      
-@@ -183,6 +201,10 @@ class WakeWordEngine(
+@@ -183,6 +201,12 @@ class WakeWordEngine(
          recordingJob = scope.launch {
              audioRecorder.startRecording()
                  .collect { audioBuffer ->
 +                    // The RMS silence gate lives in AudioRecorder (see "VoxCommander patch" there) —
-+                    // it never emits a below-threshold buffer, so every buffer reaching this point
-+                    // already warrants full ONNX inference.
++                    // it sends zeros in place of a below-threshold buffer in the tail after speech
++                    // and at the start of a session, and nothing once that is over. So every buffer
++                    // reaching this point warrants full ONNX inference, the zeros too: they keep
++                    // the AI window moving.
 +
                      // Process all models in parallel and collect results
                      val detectionResults = models.mapIndexed { index, model ->

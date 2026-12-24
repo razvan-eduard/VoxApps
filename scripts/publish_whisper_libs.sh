@@ -2,25 +2,27 @@
 set -e
 
 # --- COLOR DEFINITIONS ---
-# Colours, logging and PROJECT_ROOT — shared, not re-declared per script.
+# Colours and log functions. PROJECT_ROOT is set below, from this script's own path.
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+# shellcheck source=scripts/lib/build_pin.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/build_pin.sh"
 
 # --- PATHS ---
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JNI_DIR="$PROJECT_ROOT/vox-commander/src/main/jniLibs/arm64-v8a"
 
-# Named for the whisper.cpp commit these libraries were built from, so the address the app asks for
-# identifies a build rather than a shelf. A single reused tag served whatever was published last,
-# which is how an APK compiled against one whisper.cpp came to run another.
+# Named for the build pin (scripts/whisper_build_pin.sh: submodule + JNI wrapper + CMake config +
+# OpenCL shim), so the address the app asks for identifies a build rather than a shelf. The pin and
+# not the submodule commit: the tag must move whenever the bytes can. The APK records its pin with
+# the same script.
 #
-# Scoped to the commit rather than to the app version because many app versions share one whisper
-# build. Published releases are permanent — a tag's assets are never deleted or replaced — so every
-# address an installed APK carries keeps resolving.
-# The build fingerprint (submodule + wrapper + CMake config + OpenCL shim), not the submodule
-# commit: the tag must move whenever the bytes can. Same script the APK records its pin with.
-WHISPER_COMMIT=$("$PROJECT_ROOT/scripts/whisper_build_pin.sh")
-TAG="whisper-libs-${WHISPER_COMMIT:0:12}"
+# Scoped to the build rather than to the app version because many app versions share one whisper
+# build. This script deletes no release, so the one an installed APK asks for stays. It does replace
+# an asset whose digest differs from the local library, and an APK that recorded the replaced digest
+# refuses the new bytes.
+WHISPER_PIN=$("$PROJECT_ROOT/scripts/whisper_build_pin.sh")
+TAG="whisper-libs-${WHISPER_PIN:0:12}"
 
 # --verify: after publishing (or when everything already matches), download each asset over the
 # same anonymous URL every install uses and hash it against the local build. The API digest
@@ -35,9 +37,8 @@ for arg in "$@"; do
 done
 
 verify_remote() {
-    local repo base lib tmp rc=0
-    repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-    base="https://github.com/$repo/releases/download/$TAG"
+    local base lib tmp rc=0
+    base="https://github.com/$REPO/releases/download/$TAG"
     for lib in "${LIBS[@]}"; do
         tmp=$(mktemp)
         if ! curl -sSLf --max-time 900 -o "$tmp" "$base/$lib"; then
@@ -56,10 +57,15 @@ verify_remote() {
 
 # --- LIBS TO UPLOAD (in load order) ---
 #
-# The build links ggml statically into libwhisper.so, so these two are the whole engine. The release
-# also holds libggml*.so assets uploaded by an earlier form of this list; they are left in place for
-# installs that still ask for them, and are not refreshed.
+# The build links ggml statically into libwhisper.so, so these two are the whole engine. An asset
+# under any other name, such as a libggml*.so, is neither uploaded nor removed.
 LIBS=("libomp.so" "libwhisper.so")
+
+# --- PIN INPUTS AS COMMITTED ---
+# The tag above is computed from the index and the libraries below were built from the working
+# tree. With a pin input changed and not committed the two would name different builds, so the
+# publish stops here, before any call to GitHub.
+vox_build_pin_require_committed whisper || exit 1
 
 # --- CHECK PREREQUISITES ---
 if ! command -v gh &> /dev/null; then
@@ -71,6 +77,10 @@ if ! gh auth status &> /dev/null; then
     log_error "Not authenticated with GitHub. Run: gh auth login"
     exit 1
 fi
+
+# The repository the release goes to. It is resolved before anything is created, so a checkout gh
+# finds no repository for stops the publish here.
+REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 
 # --- VERIFY LIBS EXIST ---
 for lib in "${LIBS[@]}"; do
@@ -88,8 +98,8 @@ if gh release view "$TAG" &> /dev/null; then
 else
     log_info "Creating release '$TAG'..."
     gh release create "$TAG" \
-        --title "Whisper Native Libraries (arm64-v8a) — ${WHISPER_COMMIT:0:12}" \
-        --notes "Compiled from whisper.cpp $WHISPER_COMMIT for Android arm64-v8a. Downloaded on demand by builds pinning that commit; the tag names the build so an app cannot be served a different one." \
+        --title "Whisper Native Libraries (arm64-v8a) — build pin ${WHISPER_PIN:0:12}" \
+        --notes "Compiled from whisper.cpp for Android arm64-v8a. Build pin $WHISPER_PIN: a hash over the whisper.cpp submodule, the JNI wrapper, the CMake configuration and the OpenCL shim. Downloaded on demand by app builds with that build pin; the tag names the pin, so an app cannot be served a different build." \
         --target main
 fi
 
@@ -143,6 +153,4 @@ if $VERIFY; then
 fi
 
 log_info "🎉 Published ${#NEEDS_UPLOAD[@]} lib(s) to release '$TAG'"
-# Named from the same place the app builds its download URLs (core/identity VoxRepo), rather than
-# repeating a repository name that has already been changed once.
-log_info "   Download URL: https://github.com/razvan-eduard/VoxApps/releases/download/$TAG/<libname>.so"
+log_info "   Download URL: https://github.com/$REPO/releases/download/$TAG/<libname>.so"

@@ -114,8 +114,7 @@ class ExternalServiceConfigTest {
      * The call itself is declared, not compiled in.
      *
      * This provider takes its key in the path; another takes it as a query parameter and answers
-     * under a different field. Writing either into the code is what stopped anyone pointing this at
-     * a provider of their own — the whole reason the file is served from a repository.
+     * under a different field. Writing either into the code would tie the app to one provider.
      */
     @Test
     fun `the rates call is built from the declaration`() {
@@ -146,8 +145,8 @@ class ExternalServiceConfigTest {
 
     /**
      * `rates_url` resolves exactly as `probe_url` does — one syntax, one meaning. A leading slash
-     * starts at the host, which is what caught a declaration that meant "under the endpoint" and
-     * would have produced `/v1/v1/latest`.
+     * starts at the host and leaves out the path of the endpoint, so a declaration that means "under
+     * the endpoint" goes without one.
      */
     @Test
     fun `a leading slash in rates_url starts at the host`() {

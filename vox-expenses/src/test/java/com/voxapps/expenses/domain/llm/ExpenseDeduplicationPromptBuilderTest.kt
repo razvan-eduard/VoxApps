@@ -46,8 +46,8 @@ class ExpenseDeduplicationPromptBuilderTest {
 
     @Test
     fun `tags each entry with its direction and instructs the model to never cross-group them`() {
-        // Reproduces a real report: an incoming top-up and an outgoing payment of the same amount got
-        // merged — the model had no way to tell them apart since direction wasn't in the prompt at all.
+        // An incoming top-up and an outgoing payment of the same amount are two transactions. The
+        // model can merge them unless the prompt gives it the direction to tell them apart by.
         val prompt = ExpenseDeduplicationPromptBuilder.build(
             listOf(
                 ExpenseSummary(id = 1, title = "Top-up", vendor = null, totalAmount = 1000.0, currencyCode = "RON", dateTime = 0L, direction = TransactionDirection.INCOMING),

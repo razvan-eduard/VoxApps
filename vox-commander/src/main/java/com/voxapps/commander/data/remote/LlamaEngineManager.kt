@@ -10,13 +10,13 @@ import java.io.File
 /**
  * Manages downloading the llama.cpp runtime (libllama.so). Same contract as
  * [WhisperEngineManager], which this is a structural clone of: libraries live in one
- * build-independent directory, are tied to a build by a commit marker beside them, verified
- * against digests the APK's signature covers, and fetched from a release named for the
- * llama.cpp commit they were built from.
+ * build-independent directory, are tied to a build by a marker beside them that holds its build
+ * pin, verified against digests the APK's signature covers, and fetched from a release named for
+ * that pin.
  *
  * No enable/disable pair here: the local LLM has no system-wide toggle the way Whisper does —
- * the libraries are wanted exactly when a local LLM engine is the active intent processor, and
- * the load path (LocalLlmInterpreter) asks [needsRefresh]/[downloadLibs] then.
+ * the load path (LocalLlmInterpreter) asks [needsRefresh]/[downloadLibs] when it has a model to
+ * load, and nothing else fetches the libraries.
  */
 class LlamaEngineManager(
     private val context: Context,
@@ -38,9 +38,9 @@ class LlamaEngineManager(
         private const val LIB_DIR_NAME = "llama_libs"
 
         /** Release tag prefix; the full tag is "$TAG_PREFIX-<build pin12>", the pin being the
-         *  build fingerprint the APK recorded (submodule + JNI bridge + CMake config — see
-         *  scripts/llama_build_pin.sh). Unlike whisper there is no legacy bare tag — no install
-         *  predates the recorded pin. */
+         *  build fingerprint the APK recorded (submodule, JNI bridge, CMake build directory and
+         *  OpenCL shim — see scripts/llama_build_pin.sh). There is no bare tag to fall back on, as
+         *  whisper has for a build that recorded none. */
         private const val TAG_PREFIX = "llama-libs"
 
         /** Written beside the libraries, naming the build pin they were fetched for. */
@@ -64,7 +64,7 @@ class LlamaEngineManager(
     }
 
     /**
-     * The llama.cpp commit this build was compiled against, or null on a build that recorded none.
+     * The build pin of the llama runtime this build expects, or null on a build that recorded none.
      */
     private val llamaCommit: String? by lazy {
         runCatching { context.assets.open(COMMIT_ASSET).bufferedReader().use { it.readText() }.trim() }
@@ -72,8 +72,8 @@ class LlamaEngineManager(
     }
 
     /** The release these libraries come from — named for the build, so it cannot serve another.
-     *  Null when the build recorded no commit: with no per-commit tag to ask, there is nothing
-     *  this build can correctly download. */
+     *  Null when the build recorded no pin: with no tag to ask for, there is nothing this build
+     *  can correctly download. */
     private val releaseTag: String?
         get() = llamaCommit?.let { "$TAG_PREFIX-${it.take(12)}" }
 
@@ -107,7 +107,8 @@ class LlamaEngineManager(
     /**
      * True when the load path should bring the directory in line with this build before loading:
      * the commit marker names another build, or a listed file is missing or empty. False when the
-     * APK carries the libraries itself — the directory is never consulted then.
+     * APK carries the libraries itself, whatever the directory holds: the loader tries those first,
+     * and looks in the directory only when they do not load.
      */
     fun needsRefresh(): Boolean {
         val systemDir = File(context.applicationInfo.nativeLibraryDir)
@@ -206,9 +207,10 @@ class LlamaEngineManager(
 
             // Retry with backoff. GitHub's asset CDN answers a fresh request over a new
             // connection, so a transient HTTP/2 stream reset (REFUSED_STREAM) that aborts one
-            // attempt clears on the next — a single fail-fast attempt stranded the whole runtime
-            // on one hiccup. A 404 or a digest mismatch is definitive, not transient: those stop
-            // immediately rather than burning the budget. Same shape as core:nativelibs' loader.
+            // attempt clears on the next — a single fail-fast attempt would leave the whole
+            // runtime missing on one hiccup. A 404 is definitive, not transient: it stops
+            // immediately rather than burning the budget. A digest mismatch is retried, since a
+            // truncated transfer gives one too. Same shape as core:nativelibs' loader.
             var settled = false
             for (attempt in 1..MAX_DOWNLOAD_ATTEMPTS) {
                 Logger.log("Downloading $libName from $url (attempt $attempt/$MAX_DOWNLOAD_ATTEMPTS)", TAG)

@@ -19,18 +19,20 @@ import com.voxapps.commander.utils.Strings
 /**
  * Orchestrates a one-shot, isolated GPU compatibility test for one engine (whisper or llama —
  * see [SettingsRepository.GPU_WHISPER]/[GPU_LLAMA]). Binds to [GpuProbeService] (separate
- * process) and asks it to run a real GPU inference, reporting the outcome via [onResult]:
+ * process) and asks it to run a real inference with the GPU switched on, reporting the outcome via
+ * [onResult]:
  *
- *  - result ok=true            -> COMPATIBLE
- *  - result ok=false           -> INCOMPATIBLE (GPU produced an error or a wrong answer)
+ *  - RESULT_OK                 -> COMPATIBLE
+ *  - RESULT_NO_GPU             -> NO_GPU_BACKEND (the probe asked for a GPU and there was none)
+ *  - RESULT_FAILED             -> INCOMPATIBLE (the test did not load, threw or answered wrong)
  *  - process died before reply -> attributed via the OS exit record (below)
  *  - bind failed / timeout     -> UNDECIDED (caller may retry later)
  *
  * A death without a reply is not automatically the GPU's fault: the probe process is also an
  * ordinary LMK target. Where the OS can say why it died (API 30+), only a crash reads as
- * INCOMPATIBLE and a kill reads as UNDECIDED; where it cannot (API 29, or no record yet), the
- * death is treated as INCOMPATIBLE — in a process whose only work is the inference under test,
- * that is the overwhelmingly likely cause, and it matches what this probe has always meant.
+ * INCOMPATIBLE and a kill reads as UNDECIDED; where it cannot (API 29, or no record of the probe
+ * process), the death is treated as INCOMPATIBLE — in a process whose only work is the inference
+ * under test, that is the overwhelmingly likely cause.
  *
  * The probe persists nothing itself; the caller decides what to store based on [Outcome].
  */
@@ -41,9 +43,10 @@ class GpuProbe(
     private val onResult: (Outcome) -> Unit
 ) {
     /**
-     * [NO_GPU_BACKEND] is not a judgement on the device: the build carries no GPU backend, or the
-     * backend finds no device, so the workload ran on the CPU and answered correctly. Folding that
-     * into [COMPATIBLE] would record a verified GPU for work no GPU touched.
+     * [NO_GPU_BACKEND] is not a judgement on the device: the probe asked for a GPU ahead of its
+     * workload and there was none, since the build carries no GPU backend or the backend finds no
+     * device. A probe that does not ask runs its workload on the CPU there and passes, which reads
+     * as [COMPATIBLE]: a passed GPU test for work no GPU touched.
      */
     enum class Outcome { COMPATIBLE, INCOMPATIBLE, UNDECIDED, NO_GPU_BACKEND }
 

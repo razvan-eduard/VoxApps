@@ -1,10 +1,10 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
 }
 
 android {
     namespace = "com.voxapps.preferences"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
@@ -20,4 +20,5 @@ dependencies {
     api(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
 }

@@ -13,8 +13,8 @@ import com.voxapps.notes.security.BiometricGate
 import com.voxapps.notes.ui.NotesRoot
 
 /**
- * Hosts the VoxNotes UI and the biometric prompt. Cross-app commands (create/read) are handled
- * headlessly by [com.voxapps.notes.receiver.VoxCommandReceiver], not here.
+ * Hosts the VoxNotes UI and the biometric prompt. Cross-app commands are handled headlessly by
+ * [com.voxapps.notes.receiver.VoxCommandReceiver], not here.
  */
 class NotesActivity : FragmentActivity() {
 

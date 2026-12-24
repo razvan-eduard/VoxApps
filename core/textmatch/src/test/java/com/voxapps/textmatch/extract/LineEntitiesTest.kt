@@ -249,8 +249,8 @@ class LineEntitiesTest {
 
     // --- the line under an address ---
 
-    /** The label the feature met in the wild: the street on one line, the city and postal code on
-     *  the next. Position is the evidence; shape only has to not contradict it. */
+    /** An address printed over two lines: the street on one, the city and postal code on the next.
+     *  Position is the evidence; shape only has to not contradict it. */
     @Test
     fun `a city and postal line continues the address above it`() {
         assertEquals(true, LineEntities.looksLikeAddressContinuation("Cluj-Napoca, 400497"))

@@ -25,9 +25,9 @@ object RecurrenceExpander {
         windowEndMillis: Long,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): List<Occurrence> {
-        // Non-null: this is only ever called on date-bearing entries (the grid's own query already
-        // excludes dateless to-do items — see CalendarEntryDao.observeEntriesWithTags' doc comment —
-        // and reminder scheduling only ever fires for a dated entry to begin with).
+        // Throws on an entry without a date. The grid's own query excludes dateless to-do items (see
+        // CalendarEntryDao.observeEntriesWithTags' doc comment), and reminder scheduling comes here
+        // for a recurring entry alone.
         val startMillis = entry.startMillis!!
         val durationMillis = entry.endMillis?.let { it - startMillis }
 
@@ -145,10 +145,11 @@ object RecurrenceExpander {
     }
 
     /**
-     * The single next occurrence starting at-or-after [fromMillis], or `null` if [entry] is
-     * non-recurring and its one-shot [CalendarEntry.startMillis] already passed, or recurrence has
-     * been exhausted via [CalendarEntry.recurrenceUntilMillis]. Used by reminder scheduling, which
-     * needs one specific future fire point rather than a windowed list.
+     * The earliest occurrence that [expand] finds for a recurring [entry] from [fromMillis] on — one
+     * with an end counts while it runs, so its start can lie before [fromMillis]. A non-recurring
+     * [entry] is matched by its start alone. `null` if that one-shot [CalendarEntry.startMillis]
+     * already passed, or recurrence has been exhausted via [CalendarEntry.recurrenceUntilMillis].
+     * Used by reminder scheduling, which needs one specific fire point rather than a windowed list.
      */
     fun nextOccurrenceOnOrAfter(
         entry: CalendarEntry,

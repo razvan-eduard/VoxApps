@@ -29,9 +29,10 @@ import java.util.Locale
  * over individual notes/expenses — so this is a simple offset, not a per-day item-count sum.
  *
  * The previous month's grayed peek is an item of its own when it is shown, so it shifts every day
- * below it. Both directions of the mapping live here, and every caller goes through one of them:
- * written out by hand at a call site, the offset is the kind of thing that is remembered in the
- * place that scrolls and forgotten in the place that reads the scroll back.
+ * below it. Both directions of the mapping live here, and [CalendarView] goes through them: written
+ * out by hand at a call site, the offset is the kind of thing that is remembered in the place that
+ * scrolls and forgotten in the place that reads the scroll back. [HybridMonthView] shows no peek,
+ * so it has no offset and counts by the day of the month alone.
  */
 internal fun dayIndexInList(month: YearMonth, date: LocalDate, hasPrevPeek: Boolean): Int {
     val prevOffset = if (hasPrevPeek) 1 else 0
@@ -141,8 +142,8 @@ private fun <T : CalendarItem> GrayedPeekSection(
             Box {
                 // itemContent is caller-supplied and typically an already-clickable card (its own
                 // onClick opens the normal edit flow) — a click modifier wrapping it here would never
-                // fire, since the inner, more specific clickable always wins the touch. An opaque
-                // overlay on top, matching its size, intercepts the tap first so peek items navigate
+                // fire, since the inner, more specific clickable always wins the touch. An overlay
+                // on top, matching its size, intercepts the tap first so peek items navigate
                 // instead of opening the editor.
                 itemContent(item)
                 Box(

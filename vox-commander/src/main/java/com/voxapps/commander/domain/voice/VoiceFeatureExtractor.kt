@@ -204,9 +204,8 @@ object VoiceFeatureExtractor {
     }
 
     /**
-     * Average multiple template sequences into a single reference template.
-     * Aligns all sequences to the median length using DTW path, then averages.
-     * For simplicity, we just pick the medoid (sequence with lowest total DTW to all others).
+     * Reduces several template sequences to a single reference template: the medoid, the sequence
+     * with the lowest total DTW distance to all others.
      */
     fun averageSequences(sequences: List<Array<FloatArray>>): Array<FloatArray>? {
         if (sequences.isEmpty()) return null

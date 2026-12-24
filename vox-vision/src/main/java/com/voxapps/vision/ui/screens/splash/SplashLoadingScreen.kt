@@ -54,8 +54,7 @@ fun SplashLoadingScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // Logo (using a placeholder or generic logo if splash_logo missing)
-            // Logo (using launcher foreground as splash logo for Vision to avoid AdaptiveIcon crash)
+            // Logo: the launcher foreground, since painterResource cannot draw an adaptive icon.
             Image(
                 painter = painterResource(id = R.drawable.ic_launcher_foreground),
                 contentDescription = null,

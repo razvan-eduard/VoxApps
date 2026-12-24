@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Reading the fields no sum can confirm, on the letterhead of a real scan.
+ * Reading the fields no sum can confirm, off a letterhead.
  *
  * This is the weakest reading in the module and is meant to be: a wrong vendor costs a word in a
  * field a person sees, while a wrong amount costs a record they do not. What it must not do is
@@ -84,12 +84,12 @@ class HeaderReaderTest {
         assertNull(HeaderReader.read(header, shippedHeaders()).vendor)
     }
 
-    // --- The letterhead as it actually arrives ------------------------------------------------
+    // --- A letterhead as recognition returns it ----------------------------------------------
 
     /**
-     * Verbatim from a real scan. Two things about it defeat a reading built on captions alone: the
-     * word introducing the supplier came through as "umnizor", and the person being billed is named
-     * on the page in the same shape as the company billing them.
+     * Two things about it defeat a reading built on captions alone: the word introducing the
+     * supplier is damaged, and the person being billed is named on the page in the same shape as
+     * the company billing them. The person's name in it is invented.
      */
     private val realLetterhead = """
         umnizor SC BIN GO SOLUTIONS SRL
@@ -184,8 +184,8 @@ class HeaderReaderTest {
     }
 
     /**
-     * Both parties on one line — a compact letterhead, and what a real scan produced. Skipping the
-     * line would lose the seller; keeping it whole names both in a field meant for one.
+     * Both parties on one line, as a compact letterhead prints them. Skipping the line would lose
+     * the seller; keeping it whole names both in a field meant for one.
      */
     @Test
     fun `a line naming both parties yields only the seller`() {

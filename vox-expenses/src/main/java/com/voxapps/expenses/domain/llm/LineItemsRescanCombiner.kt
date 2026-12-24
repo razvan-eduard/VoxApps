@@ -5,18 +5,17 @@ import com.voxapps.expenses.di.ExpensesContainer
 import java.io.File
 
 /**
- * Combines a group's per-photo OCR `.txt` siblings into one `--- Page N ---`-separated text — shared
- * by every place that needs "the whole document's read," never a single page in isolation, since a
- * group represents one physical multi-page document:
- * - [com.voxapps.expenses.receiver.OcrResultReceiver]'s async path (manual rescan tap on an OLDER
- *   group whose members' headless-OCR requests race in parallel — waits until every sibling exists).
- * - [com.voxapps.attachments.ui.rememberVisionCaptureLauncher]'s synchronous "End" path (a live-capture
- *   burst is sequential, so by the time End is tapped every already-taken shot's OCR is guaranteed
- *   complete — no waiting needed).
- * - Stub "retry" (whatever is currently attached to a never-reviewed stub, whole-group if grouped).
- * - A pending (not-yet-saved) multi-shot scan, whose pages have no AttachmentEntity rows to read
- *   fileNames off yet — hence this operates on plain filenames, not entities, so every caller (DB-backed
- *   or not) can use it the same way.
+ * Combines a group's per-photo OCR texts into one `--- Page N ---`-separated text — shared by every
+ * place that needs "the whole document's read," never a single page in isolation, since a group
+ * represents one physical multi-page document. [com.voxapps.expenses.receiver.OcrResultReceiver]
+ * combines here:
+ * - An attachment group that is rescanned, from the `.txt` siblings of its members.
+ * - Stub "retry" (whatever is currently attached to a never-reviewed stub), from the siblings too.
+ * - The pages of a picked file, straight from the texts of Vision's reply (see [combinePageTexts]).
+ *   They have no AttachmentEntity rows to read fileNames off yet.
+ *
+ * It works on plain filenames and texts, not entities, so every caller (DB-backed or not) can use
+ * it the same way.
  */
 object LineItemsRescanCombiner {
 
@@ -53,8 +52,8 @@ object LineItemsRescanCombiner {
 
     /** Null if [fileNames] (expected pre-sorted by capture order) has no OCR-eligible member, or any
      *  eligible member is missing its `.txt` sibling — the caller decides whether that means "wait
-     *  and re-check later" (async path) or "log and bail" (synchronous path, where it should never
-     *  actually happen). A PDF member is not waited on — see [ocrEligible]. */
+     *  and re-check later" (each photo has a reply of its own) or "log and bail" (one reply held
+     *  the whole group). A PDF member is not waited on — see [ocrEligible]. */
     fun combineGroupText(context: Context, dirName: String, fileNames: List<String>): String? {
         val eligible = ocrEligible(fileNames)
         if (eligible.isEmpty()) return null

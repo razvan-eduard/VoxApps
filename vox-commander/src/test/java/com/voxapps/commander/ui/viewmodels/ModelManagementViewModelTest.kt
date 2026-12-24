@@ -176,7 +176,7 @@ class ModelManagementViewModelTest {
         coVerify { settingsRepo.setEngineModelSelection("stt_whisper", "base") }
         // No refreshAll(): the STT engine reloads reactively via VoiceManager's observer on
         // activeVoiceModelId, and the UI derives from uiState — bumping refreshTrigger here
-        // churned the model dropdown (a re-fire loop), so it was removed.
+        // would rebuild the model lists that are keyed on it for nothing.
         verify(exactly = 0) { appStateManager.refreshAll() }
     }
 
@@ -356,8 +356,8 @@ class ModelManagementViewModelTest {
     /**
      * A directory-based engine is copied, and what is stored is where the copy landed.
      *
-     * This used to store `uri.path` of the picked tree — a document-id string, not a filesystem
-     * path — so the import reported success and left a value nothing could open.
+     * `uri.path` of the picked tree is a document-id string, not a filesystem path: stored in its
+     * place, it would be a value nothing could open.
      */
     fun `selectCustomModel stores the copied directory, not the picked tree`() = runTest {
         val uri = mockk<Uri>()

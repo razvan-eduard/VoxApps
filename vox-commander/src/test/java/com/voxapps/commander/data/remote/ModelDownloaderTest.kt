@@ -240,10 +240,10 @@ class ModelDownloaderTest {
 
     /**
      * A model the user imported themselves is the one file here that cannot be fetched again — it
-     * may be their only copy. The single-file import writes it into this very directory under a
-     * name derived from the engine, and the active model id is a registry id rather than that file,
-     * so nothing the cleanup protects ever resolved to it: selecting a custom model and then running
-     * cleanup deleted it, leaving the selection pointing at nothing.
+     * may be their only copy. The import writes it into this very directory under a name derived
+     * from the engine, which no active model id resolves to, so only its stored path protects it.
+     * Without that, selecting a custom model and then running cleanup would delete it and leave the
+     * selection pointing at nothing.
      */
     @Test
     fun `deleteUnusedModels keeps a model the user imported`() = runBlocking {
@@ -272,8 +272,8 @@ class ModelDownloaderTest {
     /**
      * The per-engine selection map is what the picker restores when an engine is switched back, so
      * a model named there is a standing choice rather than an unused download. Resolving only
-     * against the *active* engine meant that with more than one on-device LLM engine available,
-     * switching engines and running a cleanup deleted a gigabyte-class model the user had chosen.
+     * against the *active* engine would let a cleanup delete the model the user chose under any
+     * other one.
      */
     @Test
     fun `deleteUnusedModels keeps the model chosen under an inactive engine`() = runBlocking {

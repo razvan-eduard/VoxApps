@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
  *  enough that a subscribed calendar feels current, well above WorkManager's 15-min floor, and cheap
  *  to always keep scheduled (a no-op tick when no calendar is subscribed yet) — same
  *  always-scheduled-unconditionally convention as [com.voxapps.calendarapp.domain.widget
- *  .WidgetMidnightRefreshScheduler]/[com.voxapps.calendarapp.domain.llm.PendingLlmRequestScheduler]. */
+ *  .WidgetMidnightRefreshScheduler]/[com.voxapps.ipc.PendingLlmRequestScheduler]. */
 object CalendarSubscriptionSyncScheduler {
     private const val UNIQUE_WORK_NAME = "calendar_subscription_sync"
 

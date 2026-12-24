@@ -34,8 +34,9 @@ object TtsManager {
 
     private const val TAG = Strings.Tags.TTS_MANAGER
 
-    /** Swapped on Main (init/settings observation), but read from Dispatchers.IO in speak() and
-     *  from the TTS binder thread in the onDone callback's resetRuntimeSpeechRate(). */
+    /** Swapped on Main (init/settings observation), but read in speak() on whichever thread asks
+     *  for speech, and from the TTS binder thread in the onDone callback's
+     *  resetRuntimeSpeechRate(). */
     @Volatile private var engine: ITtsEngine? = null
     private var context: Context? = null
     private var appStateManager: AppStateManager? = null
@@ -45,33 +46,36 @@ object TtsManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var settingsObservationJob: kotlinx.coroutines.Job? = null
 
-    /** Written on Main by the settings observation, read on Dispatchers.IO at the top of speak(). */
+    /** Written on Main by the settings observation, read at the top of speak() on whichever thread
+     *  asks for speech. */
     @Volatile private var ttsEnabled = true
     private var ttsEngineType: String = "android"
     /** Written on Main, read from the TTS binder thread via resetRuntimeSpeechRate() in onDone. */
     @Volatile private var speechRate: Float = 1.0f
     private var pitch: Float = 1.0f
-    /** Written on Main by ensureEngine, read on Dispatchers.IO in speak()'s text normalization. */
+    /** Written on Main by ensureEngine, read in speak()'s text normalization on whichever thread
+     *  asks for speech. */
     @Volatile private var currentTtsLanguage: String = ""
-    /** Written on Main, read on Dispatchers.IO (requestAudioFocus) and on the binder thread
-     *  (abandonAudioFocus). */
+    /** Written on Main, read on whichever thread asks for speech (requestAudioFocus) and on the
+     *  binder thread (abandonAudioFocus). */
     @Volatile private var audioFocusMode: String = "duck"
     private var piperVoiceModelId: String? = null
-    /** The Piper voice id the *currently live* engine instance was actually built with — distinct
-     *  from [piperVoiceModelId] (the latest desired setting) so [ensureEngine] can tell a pure
-     *  voice-only change apart from "nothing relevant changed" and rebuild only when needed. */
+    /** The Piper voice id that [ensureEngine] last ran with; [piperVoiceModelId] is the latest
+     *  desired setting. */
     private var currentPiperVoiceModelId: String? = null
 
-    /** Assigned once on Main in init(), read from Dispatchers.IO and the TTS binder thread. */
+    /** Assigned once on Main in init(), read on whichever thread asks for speech and on the TTS
+     *  binder thread. */
     @Volatile private var audioManager: AudioManager? = null
     /**
      * Unlike its neighbours this can't be fixed with @Volatile: [abandonAudioFocus] reads it, hands
      * it to AudioFocusHelper, then nulls it — a read-modify-write — and the three writers really do
-     * run on three different threads (requestAudioFocus from speak() on Dispatchers.IO,
-     * abandonAudioFocus from the engine's onDone on a TTS binder thread or Piper's IO job, and both
-     * again from stop()/release() on Main). @Volatile would publish the value without making the
-     * pair atomic, so two overlapping utterances could abandon the same request twice or drop one.
-     * Guarded by [audioFocusLock] instead; the critical sections are two AudioManager calls.
+     * run on different threads (requestAudioFocus from speak() on whichever thread asks for speech,
+     * abandonAudioFocus from the engine's onDone on a TTS binder thread or Piper's IO job, and
+     * again from stop()/release(), on Main or, at a barge-in, on the wake-word engine's IO
+     * coroutine). @Volatile would publish the value without making the pair atomic, so two
+     * overlapping utterances could abandon the same request twice or drop one. Guarded by
+     * [audioFocusLock] instead; the critical sections are two AudioManager calls.
      */
     private var audioFocusRequest: AudioFocusRequest? = null
 
@@ -160,11 +164,10 @@ object TtsManager {
     /**
      * Brings the engine in line with the current selection, whatever changed.
      *
-     * One path, not two. This used to be an `engine == null` branch and an "did anything change"
-     * branch with the same body written twice — and the change detection compared engine *types*,
-     * which is how selecting Piper stayed a no-op: the key never matched, so the desired type came
-     * out as Android, which the engine already was. Now the engine decides: loading the same spec is
-     * a no-op inside [com.voxapps.commander.domain.engine.BaseVoxEngine], so this can always ask.
+     * One path for the first load and for every later change: another engine key builds a new
+     * engine, one that cannot load gives way to Android TTS, and the engine decides the rest.
+     * Loading the same spec is a no-op inside
+     * [com.voxapps.commander.domain.engine.BaseVoxEngine], so this can always ask.
      */
     private suspend fun ensureEngine(language: String) {
         val ctx = context ?: return
@@ -201,13 +204,12 @@ object TtsManager {
     /**
      * The model the user picked for [engineKey], falling back to any downloaded one.
      *
-     * The fallback preserves the old behaviour for someone who downloaded a voice but never
-     * explicitly selected it — the engine used to find it by scanning for `vits-piper-*` directory
-     * names and guessing by quality suffix. This asks the registry and the downloaded set instead,
-     * so it holds for any engine rather than for one naming convention.
+     * The fallback is for someone who downloaded a voice but never explicitly selected it. It asks
+     * the registry and the downloaded set, so it holds for any engine rather than for one naming
+     * convention.
      */
     private fun selectedModelFor(engineKey: String): String? {
-        // Stored under an engine-specific key for historical reasons; it is the TTS model id.
+        // The setting is named after one engine, but what it holds is the TTS model id.
         piperVoiceModelId?.takeIf { it.isNotBlank() }?.let { return it }
 
         val downloaded = settingsRepo?.getSettingsSnapshot()?.downloadedModelIds ?: return null
@@ -215,19 +217,11 @@ object TtsManager {
     }
 
     /**
-     * Brings the engine in line with the current selection, whatever changed.
-     *
-     * One path, not two. This used to be an `engine == null` branch and an "did anything change"
-     * branch with the same body written twice — and the change detection compared engine *types*,
-     * which is how selecting Piper stayed a no-op: the key never matched, so the desired type came
-     * out as Android, which the engine already was. Now the engine decides: loading the same spec is
-     * a no-op inside [com.voxapps.commander.domain.engine.BaseVoxEngine], so this can always ask.
-     */
-
-    /**
      * Speaks the given text. If TTS is disabled, this is a no-op.
      * @param text The text to speak.
-     * @param onComplete Optional callback invoked when playback finishes or is interrupted.
+     * @param onComplete Optional callback invoked when playback finishes or cannot start. When
+     *   playback is cut short, such as by [stop], by another [speak] or by
+     *   [releaseForMemoryPressure], it may not come.
      */
     fun speak(text: String, onComplete: (() -> Unit)? = null) {
         if (!ttsEnabled) {
@@ -263,8 +257,8 @@ object TtsManager {
         }
 
         // The model was released under memory pressure, or has not been loaded yet. Reloading is
-        // this manager's job now: the engine used to do it inside speak(), which meant a blocking
-        // model load on whatever thread happened to ask for speech.
+        // this manager's job: an engine that did it inside speak() would put a blocking model load
+        // on whatever thread happens to ask for speech.
         scope.launch {
             ensureEngine(currentTtsLanguage)
             val ready = engine
@@ -334,9 +328,9 @@ object TtsManager {
     }
 
     /**
-     * Releases the active TTS engine's heavy native model (e.g. Piper's sherpa-onnx
-     * model) on system memory pressure. Transparently reloaded on next speak(); no-op
-     * for lightweight engines (Android TTS) or if currently speaking.
+     * Passes system memory pressure on to the active TTS engine, which gives up what it holds:
+     * Piper its sherpa-onnx model, unless it is speaking, and Android TTS its service connection.
+     * The next [speak] loads the engine again.
      */
     fun releaseForMemoryPressure() {
         engine?.releaseForMemoryPressure()

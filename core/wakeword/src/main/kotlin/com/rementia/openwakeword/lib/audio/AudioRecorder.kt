@@ -23,12 +23,13 @@ import android.annotation.SuppressLint
 internal class AudioRecorder(
     private val context: Context,
     // --- VoxCommander patch: RMS silence gate (battery) — start ---
-    // Buffers whose (normalized) RMS energy falls below this floor are dropped here, at the
-    // earliest possible point — before the short->float conversion/allocation and before anything
-    // is emitted into the Flow — so WakeWordEngine's ONNX inference (mel-spectrogram + embedding +
-    // classifier, the dominant CPU/battery cost of always-on wake word detection) never even sees
-    // silence. 0f preserves upstream behavior (gate disabled). See WakeWordSensitivity in the
-    // consuming app for how this is derived from the user's sensitivity setting.
+    // Buffers whose (normalized) RMS energy falls below this floor are held back here, before the
+    // short->float conversion/allocation. For a short tail after speech, and at the start of a
+    // session, zeros go into the Flow in their place. After that nothing does, so WakeWordEngine's
+    // ONNX inference (mel-spectrogram + embedding + classifier, the dominant CPU/battery cost of
+    // always-on wake word detection) does not run on lasting silence. 0f preserves upstream
+    // behavior (gate disabled). See WakeWordSensitivity in the consuming app for how this is
+    // derived from the user's sensitivity setting.
     private val rmsGate: Float = 0f,
     // --- VoxCommander patch: RMS silence gate (battery) — end ---
     // --- VoxCommander patch: adaptive noise-floor margin (battery in noisy environments) — start ---
@@ -93,12 +94,13 @@ internal class AudioRecorder(
         
         val audioBuffer = ShortArray(BUFFER_SIZE_IN_SHORTS)
         // Seeded to "now", not 0L: this flow re-executes from scratch on every start()/re-arm (it's
-        // a cold Flow), so a 0L seed made every session's lead-in silence fall outside the tail
-        // window below (now - 0 is always huge) and get dropped outright — a real gap in the stream
-        // that left AudioProcessor's continuous internal buffers either frozen on their construction-
-        // time placeholder (first-ever start) or stale (later re-arms) until the first loud buffer
-        // spliced discontinuously onto them. Seeding to "now" means the lead-in is treated as tail
-        // period from the first buffer, so it gets zero-emitted (kept continuous) instead of dropped.
+        // a cold Flow), so with a 0L seed every session's lead-in silence would fall outside the
+        // tail window below (now - 0 is always huge) and get dropped outright — a gap in the stream
+        // that leaves AudioProcessor's continuous internal buffers either frozen on their
+        // construction-time placeholder (first-ever start) or stale (later re-arms) until the first
+        // loud buffer splices discontinuously onto them. Seeding to "now" means the lead-in is
+        // treated as tail period from the first buffer, so it gets zero-emitted (kept continuous)
+        // instead of dropped.
         var lastSpeechMs = android.os.SystemClock.elapsedRealtime()
         val TAIL_DURATION_MS = 1500L
         // Fresh per start()/re-arm, same reasoning as lastSpeechMs above — a stale rolling noise-
@@ -124,7 +126,7 @@ internal class AudioRecorder(
                         val rms = kotlin.math.sqrt(energy.toDouble() / readCount).toFloat()
                         val effectiveThreshold = noiseGate.effectiveThreshold(rms, now)
 
-                        // Log RMS occasionally (approx every 1s of audio) to see levels
+                        // Log RMS occasionally (about one buffer in 100) to see levels
                         if (java.util.Random().nextInt(100) == 0) {
                             android.util.Log.v("AudioRecorder", "RMS: ${String.format(java.util.Locale.US, "%.6f", rms)} (Gate: $rmsGate, Effective: ${String.format(java.util.Locale.US, "%.6f", effectiveThreshold)})")
                         }

@@ -33,9 +33,9 @@ class ExpenseScanCleanupPromptBuilderTest {
 
         assertTrue(prompt.contains("DISTRIBUTIVE"))
         assertTrue(prompt.contains("CUMULATIVE"))
-        // The invariant now comes from the shared DistributiveCumulativeRule (see
-        // ExpenseParsePromptBuilder, which teaches the identical rule for spoken utterances) rather
-        // than being hand-copied text local to this builder.
+        // The invariant comes from the shared DistributiveCumulativeRule (see
+        // ExpenseParsePromptBuilder, which teaches the identical rule for spoken utterances): text
+        // hand-copied into this builder could drift from it.
         assertTrue(prompt.contains(DistributiveCumulativeRule.INVARIANT))
         assertTrue(prompt.contains("does not apply to \"totalAmount\""))
     }

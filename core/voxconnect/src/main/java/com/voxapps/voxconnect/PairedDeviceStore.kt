@@ -6,8 +6,8 @@ import androidx.security.crypto.MasterKey
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A desktop VoxConnect instance that has completed pairing. [sessionKey] is the real secret — every
- *  request from this device is [AesGcmCipher]-encrypted with it. */
+/** A desktop VoxConnect instance that has completed pairing. [sessionKey] is the real secret — the
+ *  command bodies from this device and the responses to it are [AesGcmCipher]-encrypted with it. */
 data class PairedDevice(
     val deviceId: String,
     val label: String,
@@ -17,8 +17,9 @@ data class PairedDevice(
 
 /**
  * Persists confirmed [PairedDevice]s. Backed by EncryptedSharedPreferences (Keystore-backed
- * MasterKey), same pattern as vox-hub's `SyncPeerStore` / each satellite's `DbKey` — [PairedDevice.sessionKey]
- * is a real secret, not app config, so it doesn't belong in plain DataStore.
+ * MasterKey), same pattern as vox-hub's `SyncPeerStore` and :core:preferences' `VoxDbKey` —
+ * [PairedDevice.sessionKey] is a real secret, not app config, so it doesn't belong in plain
+ * DataStore.
  */
 class PairedDeviceStore(context: Context) {
 

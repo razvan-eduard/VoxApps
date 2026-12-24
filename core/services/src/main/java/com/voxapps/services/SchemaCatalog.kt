@@ -4,13 +4,11 @@ import com.voxapps.logging.Logger
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Every schema this app actually loads, without anyone writing the list down.
+ * Every [RemoteSchema] this app actually loads, without anyone writing the list down.
  *
  * A [RemoteSchema] enters here by existing — each registry constructs one, which is the thing it
  * would do anyway — so "refresh the schemas" and "reset the schemas" mean *all of them* by
- * construction. The list used to be typed out at each call site, and the moment two of them existed
- * they disagreed: a refresh button that synced four of the six schemas the app had, because the two
- * newest were wired into startup and nobody remembered the button.
+ * construction. A list typed out at each call site would miss any schema that nobody added to it.
  *
  * Only initialised schemas take part: an app links a module whose registry it never starts, and a
  * schema nothing has claimed is one this app does not read.
@@ -36,7 +34,7 @@ object SchemaCatalog {
      */
     suspend fun refreshAll(baseUrl: String): Map<String, RemoteSchema.Refreshed> {
         // Once per cycle, not once per schema: every file is covered by the same signed manifest, so
-        // fetching it here means one extra request for the whole refresh rather than one each.
+        // fetching it here costs its requests once for the whole refresh rather than once a file.
         SchemaSignature.fetchManifest(baseUrl)
         return all().associate { it.fileName to it.refresh(baseUrl) }
     }
@@ -45,16 +43,15 @@ object SchemaCatalog {
     fun resetAll(): List<String> = all().filter { it.resetToBundled() }.map { it.fileName }
 
     /**
-     * Deletes saved copies left by an older scheme, once.
+     * Deletes every saved copy, once.
      *
-     * A previous loader wrote into `filesDir` for two different reasons — a repository copy it
-     * adopted, *and* a bundled copy it pushed forward when the app shipped a newer version. Nothing
-     * in the file says which, so a copy left by that code cannot honestly be called "accepted from
-     * the repository". Rather than label it wrongly, the app starts from what it shipped with; the
+     * [RemoteSchema] takes a copy in `filesDir` for one that the repository served. A copy left by
+     * an older scheme can also be one that the app wrote there from its assets, and nothing in the
+     * file says which. Rather than label it wrongly, the app starts from what it shipped with; the
      * next check re-adopts anything the repository genuinely offers.
      *
      * [alreadyDone] is the caller's stored flag, and [markDone] records that this ran, so it happens
-     * exactly once per install rather than on every launch.
+     * once per install rather than on every launch.
      */
     fun discardCopiesFromOlderScheme(alreadyDone: Boolean, markDone: () -> Unit) {
         if (alreadyDone) return

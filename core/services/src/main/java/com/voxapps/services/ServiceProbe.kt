@@ -11,17 +11,14 @@ import okhttp3.Request
 /**
  * Asks a [ProbeSpec] whether its service answers — the one implementation, for every family.
  *
- * There were three. A search provider ran a real query with a dummy term and then special-cased
- * OpenAI to list models instead, because a GET against chat-completions can only fail; an engine
- * probed a declared URL; an API integration was not tested at all and reported success from a token
- * sitting in local storage. Three answers to one question, and the one that mattered most —
- * "is this token still accepted?" — was the one nobody asked.
+ * The answer comes from the service: that a key or a token sits in local storage does not say
+ * whether it is accepted.
  *
- * Deliberately separate from loading an engine. Loading happens at startup and on every switch, so
- * it must not make a request: a real call there costs money, can rate-limit the user, and tells a
- * third party the app launched. Loading checks only that a credential is *present*, which cannot
- * tell a valid key from a mistyped one. This closes that gap at the moment it is worth a request —
- * when someone asks.
+ * Deliberately separate from loading a cloud engine. That happens at startup and on every switch,
+ * so it must not make a request: a real call there costs money, can rate-limit the user, and tells
+ * a third party the app launched. Of a credential it learns only that one is *present*, which
+ * cannot tell a valid key from a mistyped one. This closes that gap at the moment it is worth a
+ * request — when a screen shows the service.
  */
 object ServiceProbe {
 
@@ -29,8 +26,8 @@ object ServiceProbe {
 
     private val client by lazy { OkHttpClient() }
 
-    /** What a probe waits before deciding the service is not answering, when the caller says
-     *  nothing. Callers that own a configured timeout pass it instead. */
+    /** The deadline of a probe when the caller names none. Callers that own a configured timeout
+     *  pass it instead. [bounded] says what a deadline ends. */
     const val DEFAULT_TIMEOUT_SECONDS = 15
 
     /**
@@ -38,16 +35,16 @@ object ServiceProbe {
      *
      * A probe fires when its card composes, which on a fresh launch races the network stack — the
      * request goes out before the system has validated a route, fails on the phone rather than the
-     * service, and the card blames the endpoint. This module cannot observe connectivity itself
+     * service, and the card can blame the endpoint. This module cannot observe connectivity itself
      * (that is app-side machinery), so the app installs the wait once at startup and every probe
-     * gets it. Null — an app that never sets it — means probes behave as before.
+     * gets it. Null — an app that never sets it — means a probe goes out at once.
      */
     @Volatile
     var awaitNetwork: (suspend () -> Unit)? = null
 
     /**
      * Cap on that wait. A phone that is genuinely offline must still produce a verdict rather than
-     * a spinner: after this, the probe proceeds, fails on the socket, and reports offline.
+     * a spinner: after this, the probe proceeds and fails, which [detailed] reports as offline.
      */
     private const val NETWORK_WAIT_MS = 3000L
 
@@ -55,16 +52,6 @@ object ServiceProbe {
         awaitNetwork?.let { withTimeoutOrNull(NETWORK_WAIT_MS) { it() } }
     }
 
-    /**
-     * Requests [spec]'s URL and reports whether it answered.
-     *
-     * [timeoutSeconds] is the same budget the caller's other outbound calls obey, so a silent
-     * endpoint reports failure instead of leaving a spinner on screen.
-     *
-     * Note what a declaration can do here: the credential is sent to whatever host the schema names,
-     * and these schemas can be served from a user-configured repository. The host is logged on every
-     * probe for exactly that reason.
-     */
     /** What a probe found: whether it answered, and — for HTTP — with what. */
     data class Outcome(val ok: Boolean, val code: Int? = null, val offline: Boolean = false) {
         /** The one status worth acting on: a credential the service will not accept. An OAuth token
@@ -74,16 +61,27 @@ object ServiceProbe {
     }
 
     /**
-     * How long to wait before the one retry a name resolution gets.
+     * How long to wait before the one retry of a request that did not reach its service.
      *
-     * A probe runs when its card appears, which on a fresh launch can be a second after the process
-     * started — before Wi-Fi has associated or DNS is answering. The request then fails on the name,
-     * not on the service, and the card said "not reachable" about something it never reached. One
-     * short retry covers the gap; a second would be a reconnection strategy, which is not this
-     * object's job.
+     * A probe runs when its card appears, which on a fresh launch can be right after the process
+     * started — before Wi-Fi has associated or DNS is answering. The request then fails on the
+     * phone, not on the service, and without a retry the card would report on something it never
+     * reached. One short retry covers the gap; a second would be a reconnection strategy, which is
+     * not this object's job.
      */
     private const val OFFLINE_RETRY_DELAY_MS = 1500L
 
+    /**
+     * Requests [spec]'s URL and reports whether it answered.
+     *
+     * [timeoutSeconds] is the same budget the caller's other outbound calls obey, where it has one.
+     * It does not end the request, which blocks its thread: on a silent endpoint OkHttp's own
+     * timeouts do, and the probe then reports failure.
+     *
+     * Note what a declaration can do here: the credential is sent to whatever host the schema
+     * names, and these schemas can be served from a user-configured repository. The host is logged
+     * on every probe for exactly that reason.
+     */
     suspend fun run(spec: ProbeSpec, timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS): Boolean =
         detailed(spec, timeoutSeconds).ok
 
@@ -117,9 +115,9 @@ object ServiceProbe {
 
         var ok = bounded(spec.id, timeoutSeconds, onUnresolvable = { offline = true }, block = call)
 
-        // The service was never reached, so nothing was learned about it. Asked once more, because
-        // the commonest reason is a network that came up a moment later — and reporting "not
-        // reachable" for that blames the endpoint for the phone.
+        // The service counts as never reached, so nothing was learned about it. Asked once more,
+        // because the commonest reason is a network that came up a moment later — and reporting
+        // "not reachable" for that blames the endpoint for the phone.
         if (!ok && offline) {
             Logger.log("${spec.id} could not be resolved — retrying once", TAG)
             kotlinx.coroutines.delay(OFFLINE_RETRY_DELAY_MS)
@@ -135,8 +133,9 @@ object ServiceProbe {
      *
      * NewPipe is the case: a library driving YouTube, whose test is a real search whose *results*
      * are inspected — an answer no HTTP status can give, since scraping breaks while the host keeps
-     * returning 200. Routed through here so it is bounded and reported like every other test, and so
-     * the UI never has to know which kind of thing it is showing.
+     * returning 200. Routed through here so it waits for the network and is logged as the test of a
+     * [ProbeSpec] is. The answer is yes or no alone: a failed test is not run again, and nothing
+     * says whether the phone was offline, which [detailed] reports.
      */
     suspend fun run(
         id: String,
@@ -150,13 +149,18 @@ object ServiceProbe {
 
     /**
      * What both kinds share: a deadline, one log line per failure, and any exception reported as a
-     * plain false. Written once because it is the part that must not differ — a test that hangs is
-     * a spinner that never stops, whichever kind of test it was.
+     * plain false. Written once because it is the part that must not differ.
+     *
+     * The deadline ends a [block] that suspends. It does not end one that blocks its thread, as the
+     * OkHttp call and the NewPipe search do: the spinner then turns until the call returns. On a
+     * silent endpoint the timeouts of their HTTP clients end it; nothing cuts short an answer that
+     * comes in slow pieces.
      */
     private suspend fun bounded(
         id: String,
         timeoutSeconds: Int,
-        /** Called when the failure was "no such host" — the network, not the service. */
+        /** Called when the host did not resolve, or on a SocketException: no route, or a connection
+         *  refused or reset. The service then counts as not reached. A timeout does not call it. */
         onUnresolvable: () -> Unit = {},
         block: suspend () -> Boolean
     ): Boolean = try {
@@ -172,10 +176,11 @@ object ServiceProbe {
         onUnresolvable()
         false
     } catch (e: java.net.SocketException) {
-        // Same class of failure by a different route: ConnectException and NoRouteToHostException
-        // both extend this, and all of them mean the connection never left the phone — a route that
-        // is not up yet, not a service that declined. A timeout is deliberately NOT here: it already
-        // spent the full budget, so retrying it doubles the wait for a spinner someone is watching.
+        // Taken for the same class of failure: ConnectException and NoRouteToHostException both
+        // extend this, and on a fresh launch they mean a route that is not up yet, not a service
+        // that declined. A host that refuses or resets the connection ends up here too. A timeout
+        // is deliberately NOT here: it already waited in full, so retrying it doubles the wait for
+        // a spinner someone is watching.
         Logger.log("Probe for $id never reached the network: ${e.message}", TAG)
         onUnresolvable()
         false

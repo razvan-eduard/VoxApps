@@ -19,14 +19,13 @@ import com.voxapps.hub.R
  * a genuine Android foreground service instead of a plain background component. A persistent
  * notification is the standard Android contract for "the user can see this is running, don't kill
  * it" — it puts this process in a materially higher priority tier against both the stock LMK and,
- * to whatever extent an OEM battery manager honors it at all, proprietary freezers like Honor's
- * "Fast App Hibernation" (the confirmed root cause of the bridge going unreachable while backgrounded
- * — see VoxConnect desktop's discovery-retry logic for the other half of that mitigation). This is
- * the same mechanism KDE Connect's Android app relies on for the identical problem.
+ * to whatever extent an OEM battery manager honors it at all, proprietary freezers: a frozen process
+ * leaves the bridge unreachable while Hub is in the background. This is the same mechanism KDE
+ * Connect's Android app relies on for the identical problem.
  *
- * Lifecycle is still driven from [HubApplication]'s settings-flow collector (voxConnectEnabled /
- * voxConnectPort) exactly as before — only the entry point changed from calling
- * `VoxConnectServer.start()/stop()` directly to `start()/stop()` here, which do so from inside a
+ * Lifecycle is driven from [HubApplication] (voxConnectEnabled / voxConnectPort, at process start and
+ * from its settings-flow collector), through `start()/stop()` here and not
+ * `VoxConnectServer.start()/stop()` directly, so that the server starts from inside a
  * foreground-service context.
  */
 class VoxConnectForegroundService : Service() {
@@ -43,9 +42,9 @@ class VoxConnectForegroundService : Service() {
         }
         startForeground(NOTIFICATION_ID, buildNotification(port))
         val server = (application as HubApplication).container.voxConnectServer
-        // Mirrors the restart-on-port-change behavior the settings-flow collector previously
-        // implemented directly — every start() call here (toggle-on, port change, or process
-        // restart with the toggle already on) should reflect the requested port.
+        // VoxConnectServer.start() does nothing while the server runs, so a running one is stopped
+        // first — every start() call here (toggle-on, port change, or process restart with the
+        // toggle already on) should reflect the requested port.
         if (server.isRunning()) server.stop()
         server.start(port)
         return START_STICKY

@@ -29,13 +29,12 @@ import com.voxapps.design.ConnectionTestState
  * Everything a declared service says about its own health, in one place.
  *
  * The same container wherever a service is chosen or configured: under an engine picklist, under a
- * search provider picklist, inside an API integration's card. Before this each screen answered
- * "is it working?" in its own way — a search provider ran a dummy query, an engine probed a URL, an
- * integration only checked whether a token existed locally — so the same question looked different
- * and meant different things depending on where you were standing.
+ * search provider picklist, inside an API integration's card. "Is it working?" then looks the same
+ * and means the same wherever it is asked: what [testFn] found. A credential that is merely stored
+ * does not count as a yes.
  *
  * Shows, in order and only when it applies:
- *  - where to obtain a credential, for a service that needs one and says where;
+ *  - where to obtain a credential, for a caller that passes [helpUrl];
  *  - what is known locally about a token, which needs no request to answer;
  *  - whether the service actually answered, which does.
  */
@@ -82,8 +81,8 @@ fun ConnectionTestCard(
  * key is validated inside its SDK with no URL to call. Showing a permanently failing test for those
  * would be worse than showing none.
  *
- * [extraKeys] carries whatever else should force a re-test — a credential's length, never the
- * credential, since these become composition keys.
+ * [extraKeys] carries whatever else should force a re-test, beside the id, the URL and the length of
+ * the credential in [spec] — never a credential itself, since these become composition keys.
  */
 @Composable
 fun ConnectionTestCard(
@@ -134,8 +133,8 @@ fun ConnectionTestCard(
  * What is known about an OAuth token without asking anyone.
  *
  * Kept separate from the probe result because the two answer different questions and fail
- * differently: a token can be present and rejected, or expired and still refreshable. The screen
- * that used to show one green dot for "a token exists" is what this replaces.
+ * differently: a token can be present and rejected, or expired and still refreshable. One mark for
+ * both would show a token that the service rejects as a working one.
  */
 data class TokenState(val present: Boolean, val expiresAtMillis: Long = 0L) {
     val expired: Boolean get() = present && expiresAtMillis > 0L && expiresAtMillis < System.currentTimeMillis()

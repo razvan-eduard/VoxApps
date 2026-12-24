@@ -182,10 +182,10 @@ private data class LiveReading(
  * deliberately a separate screen from [VisionScreen]: no capture modes, no send-to buttons, no
  * shutter, no auto-capture. The camera looks at a document, and once the framing holds still the
  * recognized lines come back as tappable chips pinned over the text they were read from — a phone
- * number dials, an email opens a draft, a web address opens, an address searches the map, anything
- * else offers search and copy.
+ * number dials, an email opens a draft, a web address opens, an address searches the map, an account
+ * number or a match of the person's own categories copies, anything else searches the web.
  *
- * The document detector keeps running underneath exactly as in the scan screen, whether or not its
+ * The document detector keeps running underneath, at the pace chosen in settings, whether or not its
  * rectangle is drawn: it is the stability gate that decides when reading is worth a second of the
  * one native thread, and the motion anchor that lets chips ride small hand movement between reads
  * instead of re-running recognition per frame.
@@ -306,8 +306,8 @@ fun LiveViewScreen(
     // handler sits inside the double-back one and wins only while enabled.
     androidx.activity.compose.BackHandler(enabled = frozenFrame != null) { unfreeze() }
 
-    // The engine is resolved once and handed to the analyzer through state — the analyzer callback
-    // is registered once and cannot suspend, so it cannot resolve the engine itself.
+    // Set by the pre-warm below. The analyzer callback, registered once, sees through this state
+    // whether there is an engine at all; each read then looks the engine up again.
     var engine by remember { mutableStateOf<OcrEngine?>(null) }
     val engineState = rememberUpdatedState(engine)
     val engineReadyState = rememberUpdatedState(engineReady)
@@ -330,7 +330,7 @@ fun LiveViewScreen(
     val cameraController = remember {
         LifecycleCameraController(context).apply {
             // Analysis only: this screen never takes a picture. Same forced resolution as the scan
-            // screen — the default 640x480 is as much too coarse for text as it was for contours.
+            // screen — the library's default is as much too coarse for text as it is for contours.
             setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
             imageAnalysisResolutionSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                 .setResolutionStrategy(
@@ -659,9 +659,8 @@ fun LiveViewScreen(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         PreviewView(ctx).apply {
-                            // Same two deliberate choices as the scan screen, for the same
-                            // on-device reasons: SurfaceView rendering, and FIT_CENTER so
-                            // remapForPreviewCrop's letterbox math holds.
+                            // Same two deliberate choices as the scan screen: TextureView rendering,
+                            // and FIT_CENTER so remapForPreviewCrop's letterbox math holds.
                             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                             scaleType = PreviewView.ScaleType.FIT_CENTER
                             controller = cameraController

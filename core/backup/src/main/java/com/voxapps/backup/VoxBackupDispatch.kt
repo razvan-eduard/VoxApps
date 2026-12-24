@@ -10,11 +10,10 @@ import kotlinx.coroutines.launch
 private const val TAG = "VoxBackupDispatch"
 
 /**
- * The `goAsync()` + `CoroutineScope(Dispatchers.IO).launch { try { pending.setResultData(...) }
- * finally { pending.finish() } }` glue duplicated in every `VoxCommandReceiver.onReceive()`'s
- * `OP_EXPORT`/`OP_IMPORT` branches (8 near-identical copies across the 4 apps). Scoped to exactly
- * those two ops — the same shape exists for `OP_READ`/`OP_SYNC_EXPORT`/etc. too, left untouched to
- * keep this refactor's blast radius to the backup path.
+ * Runs the `OP_EXPORT` or `OP_IMPORT` work of a `VoxCommandReceiver` in the background and answers
+ * the broadcast with its result: `goAsync()`, a coroutine on [Dispatchers.IO], and `finish()` on
+ * every way out. Only these two ops go through here; for their other asynchronous ones (`OP_READ`,
+ * `OP_SYNC_EXPORT`, etc.) the receivers write the shape out by hand, without the catch below.
  *
  * Must use the [android.content.BroadcastReceiver.PendingResult]'s own `setResultData`, not the
  * inherited `BroadcastReceiver.setResult()` — the latter throws once called outside `onReceive()`'s

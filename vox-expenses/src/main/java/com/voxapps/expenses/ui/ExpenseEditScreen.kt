@@ -240,15 +240,15 @@ fun ExpenseEditScreen(
     var currency by remember { mutableStateOf(existing?.expense?.currencyCode ?: defaultCurrency) }
     var vendor by remember { mutableStateOf(existing?.expense?.vendor ?: "") }
     var namingBank by remember { mutableStateOf(false) }
-    // What the record says about where its own fields came from. A field the user edits below stops
-    // claiming anything, since from that moment the answer is "you did".
+    // What the stored record says about where its own fields came from. An edit below leaves these
+    // claims as they are: attemptSaveAndClose marks the edited fields of its list as typed, since
+    // from the save on the answer is "you did".
     val origins = remember(existing?.expense?.originsJson) {
         ExpenseOrigins.decode(existing?.expense?.originsJson)
     }
     var namingVendor by remember { mutableStateOf(false) }
     val bankScope = rememberCoroutineScope()
-    // The issuer vocabulary, merged the way every reader of it merges: supplied, less what this
-    // device switched off, plus its own.
+    // Holds the shops this device named and the ones it switched off, for the vendor list below.
     val settingsSnapshot by settingsRepository.settingsFlow
         .collectAsStateWithLifecycle(initialValue = ExpensesSettings())
     val accounts by stateManager.bankAccountsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -272,9 +272,9 @@ fun ExpenseEditScreen(
     val cardsOffered = remember(accounts, accountId, cardId) {
         accounts.filter { !it.isAccount && (it.parentId == accountId || it.id == cardId) && (!it.archived || it.id == cardId) }
     }
-    // Who a transaction paid — see Recipient. The link IS the transaction flag: a banner announces
-    // it while a recipient is set, and the section is reachable otherwise only through the explicit
-    // mark-as-transaction action. transactionOpen is deliberately transient UI state, never saved.
+    // Who a transaction paid — see Recipient. The link IS the transaction flag: the section is open
+    // from the start for a record that has a recipient, and reachable otherwise only through the
+    // switch below. transactionOpen is deliberately transient UI state, never saved.
     val recipients by stateManager.recipientsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     var recipientId by remember { mutableStateOf(existing?.expense?.recipientId) }
     var transactionOpen by remember { mutableStateOf(existing?.expense?.recipientId != null) }
@@ -285,11 +285,10 @@ fun ExpenseEditScreen(
     val names = rememberFieldNameLists(stateManager, settingsSnapshot)
     val vendorNames = names.vendors
     var location by remember { mutableStateOf(existing?.expense?.location ?: "") }
-    // New expense only (never overrides a real edit) — resolveCurrentCity's own first step is a
-    // synchronous cache check, so this resolves near-instantly when a fresh city is already cached,
-    // and only falls through to an actual GPS/network round-trip otherwise. Checks location.isBlank()
-    // right before writing so a user who typed their own location first (however unlikely, given
-    // this runs immediately on open) never gets overwritten.
+    // New expense only (never overrides a real edit). The city comes from a live fix, or from a
+    // cached one that is still fresh where there is none, so it can arrive well after the screen
+    // opened. Checks location.isBlank() right before writing, so a user who typed their own location
+    // first never gets overwritten.
     if (existing == null && locationPrefillEnabled) {
         LaunchedEffect(Unit) {
             val city = resolveCurrentCityName(context, settingsRepository)
@@ -299,16 +298,15 @@ fun ExpenseEditScreen(
     var comments by remember { mutableStateOf(existing?.expense?.comments ?: "") }
     var dateTime by remember { mutableStateOf(existing?.expense?.dateTime ?: System.currentTimeMillis()) }
     var categoryId by remember { mutableStateOf(existing?.expense?.categoryId) }
-    // From a line-items rescan on this (already-saved) expense — see PendingFieldSuggestion's doc
-    // comment. Null on a brand-new expense (nothing to observe yet). Only fields differing from the
-    // current local value below render a chip; tapping one sets the local field to match, which
-    // makes that field's diff go to false on the next recomposition — the chip just disappears, no
-    // separate "applied" tracking needed.
+    // What a rescan, a capture or a learned correction offers for this (already-saved) expense — see
+    // OfferedSuggestion. Empty on a brand-new expense (nothing to observe yet). A single field renders
+    // a chip only while the offer differs from its local value below; tapping one sets the local
+    // field to match, which makes that field's diff go to false on the next recomposition — the chip
+    // just disappears, no separate "applied" tracking needed.
     // remember(...) here is load-bearing, not style: without it this Flow is a NEW object every
     // recomposition, and collectAsStateWithLifecycle's internal produceState is keyed on the Flow
     // instance — a fresh object every recomposition cancels and restarts the collection every single
-    // recomposition, which made this look like it never updated on an already-open screen (confirmed
-    // bug report: neither the line-items nor any other field's suggestion ever appeared live).
+    // recomposition, and a suggestion that arrives while the screen is open may then never show.
     val pendingSuggestionFlow = remember(existing?.expense?.id) {
         existing?.expense?.id?.let { stateManager.observeSuggestions(it) } ?: emptyFlow()
     }
@@ -316,10 +314,10 @@ fun ExpenseEditScreen(
     // Keyed by field: the screen reads what it needs by name and never has to know what else was
     // offered.
     //
-    // Taking one of these puts its value in the draft below and nowhere else. This screen reaches
-    // the database through Save and through nothing else, so a proposal accepted and then abandoned
-    // is abandoned with the rest of the edit — see ExpenseSuggestionTarget, which refuses to write
-    // for the same reason.
+    // Taking one of these puts its value in the draft below and nowhere else. The draft reaches the
+    // record through Save and through nothing else, so a proposal accepted and then abandoned is
+    // abandoned with the rest of the edit — see ExpenseSuggestionTarget, which declares that it
+    // stages for the same reason.
     val suggested = remember(offeredSuggestions) {
         offeredSuggestions.associate { it.field.key to it.proposed }
     }
@@ -327,16 +325,17 @@ fun ExpenseEditScreen(
         offeredSuggestions.firstOrNull { it.sourceTag != null }?.sourceTag
     }
     // Per-field "no thanks" — tapping a chip's x hides just that field's suggestion without applying
-    // it. Keyed on the whole pendingSuggestion object so a genuinely new rescan (a new DB row) starts
-    // with a clean slate rather than inheriting dismissals aimed at the old suggestion's values.
+    // it. Keyed on the whole list of offers, so a rescan that changes any of them starts with a clean
+    // slate rather than inheriting dismissals aimed at other values.
     val dismissedSuggestionFields = remember(offeredSuggestions) { mutableStateSetOf<String>() }
-    // Attachment groups added (by a Vision capture or gallery multi-pick) during THIS screen visit —
-    // tracked so "Discard" can remove them along with the pending suggestion instead of leaving newly
-    // scanned photos permanently attached to a record the user chose not to keep changes on. A capture
-    // session's photos land via OcrResultReceiver's own broadcast handling (see
-    // ExpenseAttachmentsSection's takePhotoSingle/Stitch/Batch doc comment), with no direct callback
-    // into this screen for "a new group was just added" — so this compares each attachments emission
-    // against whatever was already there the first time this screen saw them instead.
+    // Attachment groups added (by a stitched capture, a gallery multi-pick or a picked PDF) during
+    // THIS screen visit — tracked so "Discard" can remove them along with the pending suggestion
+    // instead of leaving newly scanned photos permanently attached to a record the user chose not to
+    // keep changes on. A photo without a group, such as a single pick or a shot of a batch, is not
+    // tracked and stays attached. A capture session's photos land via OcrResultReceiver's own
+    // broadcast handling (see ExpenseAttachmentsSection's takePhotoSingle/Stitch/Batch doc comment),
+    // with no direct callback into this screen for "a new group was just added" — so this compares
+    // each attachments emission against whatever was there when the screen opened.
     val attachmentsFlow = remember(existing?.expense?.id) {
         existing?.expense?.id?.let { stateManager.observeAttachments(it) } ?: emptyFlow()
     }
@@ -344,12 +343,10 @@ fun ExpenseEditScreen(
     val knownGroupIdsAtOpen = remember { mutableStateOf<Set<String>?>(null) }
     val sessionAddedGroupIds = remember { mutableStateListOf<String>() }
     // Establishes the baseline from one real, awaited DB read — NOT from currentAttachments' state
-    // above, whose collectAsStateWithLifecycle(initialValue = emptyList()) placeholder fires
-    // (synchronously, before the Flow's real first emission) on every composition. Using that as the
-    // baseline made reopening a record that already had a saved stitch group treat the whole
-    // (pre-existing, legitimate) group as "added this session" — confirmed bug: Save, reopen, tap
-    // back with nothing touched, and the discard-confirm dialog still offered to delete those old
-    // photos. A direct read of the same rows always returns their true current value.
+    // above, which holds the collectAsStateWithLifecycle(initialValue = emptyList()) placeholder
+    // until the Flow's real first emission. With that placeholder as the baseline, a group that the
+    // record had when it was opened would count as "added this session", and going back with nothing
+    // touched would offer to delete it. A direct read of the same rows returns their true value.
     LaunchedEffect(existing?.expense?.id) {
         knownGroupIdsAtOpen.value = existing?.expense?.id?.let { id ->
             stateManager.getAttachments(id).mapNotNull { it.groupId }.toSet()
@@ -380,13 +377,13 @@ fun ExpenseEditScreen(
 
     fun saveExpense(expense: Expense, lineItems: List<ExpenseLineItem>) {
         if (existing != null) {
-            // Genuine manual edits only — voice/scan/notification capture never routes through
-            // this screen, so these observers see exactly what a human changed by hand.
+            // Edits made on this screen only — voice/scan/notification capture never routes through
+            // it, so these observers see what a person changed here, a suggestion they took included.
             stateManager.recordFieldEditPatterns(existing, expense)
             stateManager.recordFieldCorrections(existing, expense, lineItems)
             stateManager.updateExpense(expense, lineItems)
-            // Whatever the rescan suggested is now moot either way — applied suggestions are
-            // already reflected in `expense`, and anything left un-applied shouldn't linger past
+            // Whatever was suggested is moot either way — applied suggestions are already
+            // reflected in `expense`, and anything left un-applied shouldn't linger past
             // this save to be offered again against a record that's moved on.
             stateManager.clearSuggestions(expense.id)
         } else {
@@ -440,10 +437,9 @@ fun ExpenseEditScreen(
 
     val itemsSum = items.sumOf { it.subtotal(useComma) }
 
-    // Exact name+price duplicates are already merged before items ever reach this screen (see
-    // ExpenseParseResultParser.dedupeItems) — this only flags NAME-similar rows that weren't merged
-    // (different price, or a near-miss OCR spelling), which is deliberately ambiguous enough that a
-    // human should look rather than have it silently merged or silently ignored.
+    // Flags the rows whose names match or nearly do, an exact repeat included; the price has no part
+    // in it. That is deliberately ambiguous enough that a human should look rather than have it
+    // silently merged or silently ignored.
     val possibleDuplicateIndices = remember(items.toList()) {
         val flagged = mutableSetOf<Int>()
         for (i in items.indices) {
@@ -465,7 +461,8 @@ fun ExpenseEditScreen(
 
     // Snapshot of every editable field at screen-open time, so back can tell whether there's
     // actually anything to prompt about — closing an untouched screen (just viewing, or a
-    // freshly-created blank draft) shouldn't interrupt with a dialog.
+    // freshly-created blank draft) shouldn't interrupt with a dialog. A location that the prefill
+    // above writes later counts as a change.
     val initialSnapshot = remember {
         EditSnapshot(
             title, totalText, currency, vendor, location, comments, dateTime, categoryId,
@@ -482,32 +479,30 @@ fun ExpenseEditScreen(
         EditSnapshot(title, totalText, currency, vendor, location, comments, dateTime, categoryId, bankAccountId, recipientId, direction, items.toList()) != initialSnapshot ||
             // A pending suggestion row surviving means there's still something Discard needs to
             // clear even if no field's been touched — a chip left untapped changes no local value,
-            // so the diff above alone would silently miss it (the exact bug: chips visible, back
-            // closes with no prompt, suggestion row untouched, still there on reopen).
+            // so the diff above alone would silently miss it: back would close with no prompt and
+            // leave the suggestion row for the next time the record is opened.
             offeredSuggestions.isNotEmpty() ||
-            // Same reasoning for photos captured/picked this session (see sessionAddedGroupIds' doc
+            // Same reasoning for photo groups added this session (see sessionAddedGroupIds' doc
             // comment) — they're written straight to the DB, not staged, so nothing in the
             // EditSnapshot diff above ever reflects them. Without this, a session that only ever
-            // added a scan (rescan still pending, or never landed at all — e.g. it crashed) reads as
-            // "not dirty", back skips the confirm dialog entirely, and the photos are stuck attached
-            // with no chance to discard them.
+            // added a scan (rescan still pending, or never answered) reads as "not dirty", back skips
+            // the confirm dialog entirely, and the photos are stuck attached with no chance to
+            // discard them.
             sessionAddedGroupIds.isNotEmpty()
     var showDiscardConfirm by remember { mutableStateOf(false) }
 
-    // Shared by the checkmark button, the back arrow, and the system back gesture/button — this
-    // screen has no separate "discard changes" path, so leaving it any way always tries to save
-    // first. No valid amount (the one mandatory field) has nothing meaningful to save, so that case
-    // just closes without writing anything, matching the old Save button's
-    // `enabled = parseDecimalOrNull(totalText, useComma) != null` guard.
+    // Shared by the checkmark button and the Save of the discard prompt. No valid amount (the one
+    // mandatory field) has nothing meaningful to save, so that case just closes without saving the
+    // record. The checkmark is disabled for it, so only the prompt leads here without an amount.
     fun attemptSaveAndClose() {
         val total = parseDecimalOrNull(totalText, useComma)
         if (total == null) {
             // Nothing will ever link these now — a no-op when editing an existing expense, since
             // pendingAttachments is only ever populated for a new, not-yet-saved one.
             discardPendingAttachments(pendingAttachments, context)
-            // Nothing is actually being saved here (no valid total), so this is a discard in
-            // everything but name — same sessionAddedGroupIds cleanup as the real Discard path (see
-            // isDirty()'s doc comment), otherwise photos captured this visit orphan permanently.
+            // Nothing is actually being saved here (no valid total), so the photo groups added this
+            // visit go as they do on Discard (see sessionAddedGroupIds' doc comment), otherwise they
+            // stay attached permanently. Pending suggestions are left standing.
             existing?.expense?.id?.let { expenseId ->
                 sessionAddedGroupIds.forEach { groupId -> stateManager.deleteAttachmentGroup(expenseId, groupId, context) }
             }
@@ -540,8 +535,9 @@ fun ExpenseEditScreen(
             recipientId = recipientId,
             direction = direction,
             isStub = false,
-            // Whatever was edited is the editor's from now on: a value a person changed carries no
-            // claim about a document or a model, and a later pass must not re-explain it.
+            // A field of this list that was edited is the editor's from now on: a value a person
+            // changed carries no claim about a document or a model. The amount, the date and the
+            // line items are not in the list and keep the origin they had.
             originsJson = ExpenseOrigins.withTyped(
                 existing?.expense?.originsJson,
                 buildSet {
@@ -566,9 +562,9 @@ fun ExpenseEditScreen(
         }
     }
 
-    // Back arrow / system back / gesture: prompt only if something actually changed since opening —
-    // an untouched screen (nothing typed, or just viewing an existing expense) closes straight away,
-    // same as before this dialog existed.
+    // Back arrow / system back / gesture: prompt only if isDirty() finds something to save or to
+    // discard — a changed field, a pending suggestion or a photo group added this visit. Otherwise
+    // the screen closes straight away.
     fun handleBackPress() {
         if (isDirty()) {
             showDiscardConfirm = true
@@ -638,10 +634,11 @@ fun ExpenseEditScreen(
                             { FieldSuggestionChip(suggested, onDismiss = { dismissedSuggestionFields += "title" }) { title = suggested } }
                         }
                     )
-                    // The shops you named, looked up rather than retyped. Nobody supplies this list
-                    // — merchants are unbounded and personal — so it is yours entirely, and a shop
-                    // named here is one a later capture can be recognised by. Whatever this record
-                    // already says stays on offer even when it was never listed.
+                    // The shops you named and those on your records, looked up rather than retyped.
+                    // Nobody supplies this list — merchants are unbounded and personal — so it is
+                    // yours entirely, and a shop named here is one a later capture can be recognised
+                    // by. Whatever this record already says stays on offer even when it was never
+                    // listed.
                     suggested[ExpenseSuggestionTarget.KEY_VENDOR]?.takeIf { it != vendor && "vendor" !in dismissedSuggestionFields }?.let { proposed ->
                         FieldSuggestionChip(proposed, onDismiss = { dismissedSuggestionFields += "vendor" }) { vendor = proposed }
                     }
@@ -670,8 +667,9 @@ fun ExpenseEditScreen(
                         searchPlaceholder = languageManager.getString("filter_search_hint"),
                         actionLabel = languageManager.getString("expense_vendor_new"),
                         onAction = { namingVendor = true },
-                        // Corrected where it is noticed. The list is the same list everywhere, so
-                        // the correction reaches every record read by it, not only this one.
+                        // Corrected where it is noticed. The list is the same list everywhere, so a
+                        // later capture is read by the corrected name too; the other records that are
+                        // already saved keep the name they have.
                         onRename = { from, to ->
                             vendor = to
                             bankScope.launch {
@@ -681,8 +679,8 @@ fun ExpenseEditScreen(
                     )
                     // One field, because there is one fact: the account the money moved through.
                     // A bank is the name of an account, not something a record carries beside it —
-                    // so choosing here answers both, and [bank] is written from what was chosen
-                    // rather than asked for a second time.
+                    // so choosing here answers both, and the bank is read from the account rather
+                    // than asked for a second time.
                     suggested[ExpenseSuggestionTarget.KEY_BANK]
                         ?.takeIf { "bank" !in dismissedSuggestionFields }
                         ?.let { proposed -> BankAccounts.accountNamed(proposed, accountsOffered) }
@@ -729,9 +727,6 @@ fun ExpenseEditScreen(
                         onRename = { account, to ->
                             bankScope.launch { stateManager.updateBankAccount(account.copy(label = to)) }
                         },
-                        // A record whose bank named two accounts, or none, still says which bank it
-                        // was — so the closed field shows that rather than "None", while the row
-                        // that clears it goes on saying exactly what it does.
                         anchor = { label, onClick, _ ->
                             PicklistButtonAnchor(
                                 label = label,
@@ -826,9 +821,9 @@ fun ExpenseEditScreen(
                         )
                     }
                     // Search-first entry (OpenStreetMap place search + GPS lock). The GPS lambda
-                    // routes through resolveCurrentCityName — live fix, then the TTL'd cache,
-                    // then Home Town, the exact chain commander uses; the rescan suggestion chip
-                    // keeps its slot above the field.
+                    // routes through resolveCurrentCityName — live fix, then the TTL'd cache. Where
+                    // that chain ends at Home Town it has no name to give, and nothing is filled in.
+                    // The suggestion chip keeps its slot above the field.
                     suggested[ExpenseSuggestionTarget.KEY_LOCATION]?.takeIf { it != location && "location" !in dismissedSuggestionFields }?.let { suggested ->
                         FieldSuggestionChip(suggested, onDismiss = { dismissedSuggestionFields += "location" }) { location = suggested }
                     }
@@ -1015,13 +1010,16 @@ fun ExpenseEditScreen(
                         }
                     }
 
-                    // Line items found by a rescan (see PendingFieldSuggestion.itemsJson's doc
-                    // comment) — a full-list "apply all" action, not a per-field diff like the
-                    // scalar fields above, since there's no meaningful per-item comparison against
-                    // whatever's already in the draft. appliedItemsJson (NOT remember(key)-scoped —
-                    // deliberately a single persistent slot, compared by value against the current
-                    // suggestion) hides the banner once tapped/dismissed for that exact itemsJson
-                    // content; a genuinely new suggestion (different itemsJson) still shows it again.
+                    // Line items offered for this record (see ExpenseSuggestionTarget.KEY_ITEMS) — a
+                    // full-list "apply all" action, not a per-field diff like the scalar fields
+                    // above, since there's no meaningful per-item comparison against whatever's
+                    // already in the draft. appliedItemsJson (NOT remember(key)-scoped —
+                    // deliberately a single slot, compared by value against the current suggestion)
+                    // hides the banner once tapped/dismissed for that exact list; a genuinely new
+                    // suggestion (a different list) still shows it again. The slot lasts only while
+                    // this item of the LazyColumn is composed: after the card has scrolled out of
+                    // view, the banner of an applied list is back, and a second tap adds its lines
+                    // twice.
                     val suggestedItems = remember(suggested[ExpenseSuggestionTarget.KEY_ITEMS]) {
                         PendingLineItemsJson.decode(suggested[ExpenseSuggestionTarget.KEY_ITEMS])
                     }
@@ -1037,10 +1035,14 @@ fun ExpenseEditScreen(
                             FieldSuggestionChip(
                                 String.format(languageManager.getString("lineitems_suggestion_apply_n"), suggestedItems.size),
                                 onDismiss = {
-                                    // Dismissing the suggestion also removes the scan that produced it
-                                    // (see PendingFieldSuggestion.sourceGroupId's doc comment) — the
-                                    // user rejected the rescan's findings, so the photos it was based on
-                                    // shouldn't linger attached with no suggestion left to act on them.
+                                    // Dismissing refuses every suggestion of this record, not the
+                                    // line items alone. It also removes the photo group named by
+                                    // suggestionSource, the first tag among them — the user rejected
+                                    // the rescan's findings, so its photos shouldn't linger attached
+                                    // with no suggestion left to act on them. That tag can stand on
+                                    // another field, left by another rescan than the one that found
+                                    // these line items. Where no suggestion carries a tag, as after
+                                    // the rescan of a photo without a group, no photo is removed.
                                     val groupId = suggestionSource
                                     if (existing != null && groupId != null) {
                                         stateManager.deleteAttachmentGroup(existing.expense.id, groupId, context)
@@ -1223,17 +1225,16 @@ fun ExpenseEditScreen(
             onDiscard = {
                 showDiscardConfirm = false
                 discardPendingAttachments(pendingAttachments, context)
-                // Photos captured/picked during this visit are exactly the kind of not-yet-committed
+                // Photo groups added during this visit are exactly the kind of not-yet-committed
                 // change "discard" should throw away too (see sessionAddedGroupIds' doc comment) —
-                // without this they stayed permanently attached even though the scan they existed for
-                // was rejected.
+                // without this they would stay attached although the scan they exist for is rejected.
                 existing?.expense?.id?.let { expenseId ->
                     sessionAddedGroupIds.forEach { groupId -> stateManager.deleteAttachmentGroup(expenseId, groupId, context) }
                 }
-                // A pending rescan suggestion (chips + line-items banner) is exactly the kind of
+                // A pending suggestion (chips + line-items banner) is exactly the kind of
                 // not-yet-applied change "discard" should throw away too — otherwise it just
-                // reappears next time this record is opened, since it's a separate DB row that
-                // saving (not discarding) is the only other thing that clears.
+                // reappears next time this record is opened, since it's stored in rows of its own
+                // and not in the draft that closes here.
                 existing?.expense?.id?.let { stateManager.clearSuggestions(it) }
                 onDone()
             },
@@ -1358,13 +1359,11 @@ private fun SectionTitle(text: String) {
     Text(text, style = MaterialTheme.typography.titleMedium)
 }
 
-/** No more picker — retry now always operates on everything currently attached to this never-
- *  reviewed stub, exactly like rescan operates on a photo's whole group elsewhere: there is nothing
- *  left to distinguish "the original scan" from "a manually-added photo," since every Expenses
- *  attachment already gets its own OCR text at capture time. [imageName] is only still meaningful for
- *  a legacy (pre-attachment-model) stub that has no manual attachments at all — its OCR text was
- *  already saved next to that scan photo at creation time, so retrying it needs no fresh Vision round
- *  trip; a stub with manual attachments retries all of them together instead. */
+/** Retries the reading of a never-reviewed stub. There is nothing to pick: a retry takes every photo
+ *  attached to the stub, as a rescan takes the whole group of a photo, and leaves a PDF to the
+ *  rendered pages beside it. [imageName], the receipt photo, is used only for a stub without any
+ *  attachment: the OCR text saved next to that photo goes through the scan cleanup again, with no
+ *  fresh Vision round trip. */
 @Composable
 private fun StubRetryBanner(expenseId: Long, imageName: String?, stateManager: ExpensesStateManager, onDone: () -> Unit) {
     val context = LocalContext.current
@@ -1375,9 +1374,13 @@ private fun StubRetryBanner(expenseId: Long, imageName: String?, stateManager: E
 
     fun sendRetry() {
         if (manualAttachments.isNotEmpty()) {
-            // Fires a fresh headless-OCR retry request per attachment — OcrResultReceiver's
-            // isRetryWithPhoto branch waits for every one of them, then combines the whole batch
-            // (--- Page N --- separated, same shape as a group rescan) into one direct-overwrite.
+            // Fires a headless-OCR request per attached photo. Vision drops the one in flight when
+            // the next arrives, so of several photos only the last is read again. OcrResultReceiver's
+            // isRetryWithPhoto branch saves the text of a reply next to its photo. A reply that then
+            // finds a text beside every photo of the record, one from an earlier scan included, hands
+            // them combined (--- Page N --- separated, same shape as a group rescan) to the scan
+            // cleanup, which drops the id of this stub, since no image name goes with it. Whether a
+            // request to the model follows is up to the scan level and to what the text proves.
             retrying = true
             manualAttachments.filterNot { it.fileName.endsWith(".pdf", ignoreCase = true) }.forEach { entity ->
                 val uri = AttachmentFileStore.uriFor(context, ExpensesAttachments.FILE_PROVIDER_AUTHORITY, ExpensesAttachments.DIR, entity.fileName)
@@ -1393,10 +1396,9 @@ private fun StubRetryBanner(expenseId: Long, imageName: String?, stateManager: E
             retrying = true
             val container = (context.applicationContext as ExpensesApplication).container
             scope.launch {
-                // Same staged AI copy OcrResultReceiver already prepared for the original scan (if
-                // Vision's own setting produced one) — gated on its own attachPhotoOnRetry toggle,
-                // separate from attachPhotoOnScan (see ExpensesSettings' doc comments for why retry is
-                // treated as a distinct decision).
+                // The downscaled AI copy beside the receipt photo, where one stands there — gated
+                // on its own attachPhotoOnRetry toggle, separate from attachPhotoOnScan (see
+                // ExpensesSettings' doc comments for why retry is treated as a distinct decision).
                 val attachOnRetry = container.settingsRepository.getSnapshot().attachPhotoOnRetry
                 val attachmentUri = MultimodalAttachmentResolver.resolve(context, imageName, attachOnRetry)
                 ExpenseScanCleanupRequestSender.send(
@@ -1439,8 +1441,8 @@ private fun StubRetryBanner(expenseId: Long, imageName: String?, stateManager: E
     }
 }
 
-/** Unifies the original receipt scan (if any — first, non-removable) with manually-added
- *  attachments (see :core:attachments) into one section, per the shared AttachmentsSection UI. */
+/** Unifies the original receipt scan (if any — first, non-removable) with the attachment rows of the
+ *  expense (see :core:attachments) into one section, per the shared AttachmentsSection UI. */
 @Composable
 private fun ExpenseAttachmentsSection(
     expenseId: Long,
@@ -1454,11 +1456,13 @@ private fun ExpenseAttachmentsSection(
     val manualEntities by stateManager.observeAttachments(expenseId).collectAsStateWithLifecycle(initialValue = emptyList())
     // Blocks a second rescan trigger (manual icon or auto-trigger-on-first-photo) while one is
     // already in flight for this expense — without this, rescanning two different attachments back
-    // to back races two LLM replies against PendingFieldSuggestion's single per-expense row, and
-    // whichever lands second silently discards everything the first one found (REPLACE, not merge).
-    // Cleared once a fresh suggestion reply actually lands (pendingSuggestion changes); the timeout
-    // below is a safety net so a lost/failed request (Commander crash, dropped broadcast) doesn't
-    // leave rescanning permanently blocked for the rest of this screen visit.
+    // to back races two LLM replies against the one suggestion stored per field, and whichever lands
+    // second silently replaces what the first one offered for a field that both found. The requests
+    // that OcrResultReceiver sends for a live capture do not pass through here.
+    // Cleared once the offers change; the timeout below is a safety net so a rescan that changes none
+    // (a lost/failed request, a dropped broadcast, a reply with nothing new) doesn't leave rescanning
+    // permanently blocked for the rest of this screen visit. The flag lasts only while this section is
+    // composed: scrolling it out of the screen's LazyColumn drops the guard as well.
     var rescanInFlight by remember { mutableStateOf(false) }
     LaunchedEffect(offeredSuggestions) {
         rescanInFlight = false
@@ -1496,22 +1500,22 @@ private fun ExpenseAttachmentsSection(
             )
         }
     }
-    // Extracts fields/line items from an attached photo into this already-saved expense — the photo
+    // Reads fields/line items for this already-saved expense off an attached photo — the photo
     // may have been added well after the expense was created (voice/notification-created expenses
     // have no receipt at all). Vision OCRs it headlessly first, no camera UI (see
     // ExpenseScanRequestSender.sendHeadlessRescan) — OcrResultReceiver's EXPENSE_LINEITEMS_RESCAN
-    // branch then sends that text, plus the photo itself gated on attachPhotoOnRetry, to the LLM: the
-    // exact same two-step "OCR then LLM" shape "Retry cleanup" already uses, just staged as a review
-    // suggestion on reply instead of a direct overwrite (see LlmTasks.EXPENSE_LINEITEMS_RESCAN's doc
-    // comment for why). Shared by the manual per-attachment chip and the auto-trigger setting below.
+    // branch then sends that text, plus the photo itself gated on attachPhotoOnRetry, to the LLM. The
+    // reply is staged as a review suggestion and never written to the record (see
+    // LlmTasks.EXPENSE_LINEITEMS_RESCAN's doc comment for why). Shared by the rescan icon of the zoom
+    // view and the auto-trigger setting below.
     // Takes every group member at once (not one call per photo) since [rescanInFlight] gates one
     // LOGICAL rescan operation per expense at a time — a group's photos all belong to the same
     // operation, so they share a single guard check/set instead of each racing it independently
-    // (which would silently drop every member after the first). See OcrResultReceiver's
-    // EXPENSE_LINEITEMS_RESCAN branch for how the resulting per-photo OCR replies get recombined.
+    // (which would silently drop every member after the first). Several images go out as one request,
+    // and OcrResultReceiver's handleGroupRescan combines the texts of its one reply.
     fun triggerRescan(dirName: String, rescanFileNames: List<String>, silent: Boolean) {
-        // A group born from a picked PDF carries the PDF itself beside its rendered pages — the
-        // pages hold every pixel of it, and Vision's headless path can only decode images.
+        // A group born from a picked PDF carries the PDF itself beside its rendered pages — Vision's
+        // headless path can only decode images, so the pages alone are sent.
         val fileNames = LineItemsRescanCombiner.ocrEligible(rescanFileNames)
         if (fileNames.isEmpty()) return
         if (rescanInFlight) {
@@ -1548,11 +1552,9 @@ private fun ExpenseAttachmentsSection(
     fun settingsSnapshot() = (context.applicationContext as ExpensesApplication).container.settingsRepository.getSnapshot()
     fun autoRescanEnabled() = settingsSnapshot().autoRescanOnFirstAttachment
 
-    // Gallery multi-select: several photos picked at once become one group (a single pick stays
-    // groupId = null, identical to today's one-photo attach). `wasEmpty`/whether to auto-rescan is
-    // decided once for the whole batch — synchronous within this one call, so there's no Flow-timing
-    // gap to worry about (unlike the live-capture burst below, where shots land asynchronously across
-    // several recompositions).
+    // Gallery multi-select: several photos picked at once become one group, a single pick stays
+    // groupId = null. `wasEmpty`/whether to auto-rescan is decided once for the whole batch —
+    // synchronous within this one call, so there's no Flow-timing gap to worry about.
     fun handlePickedUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val wasEmpty = items.isEmpty()
@@ -1567,12 +1569,13 @@ private fun ExpenseAttachmentsSection(
         }
     }
 
-    // OcrResultReceiver's EXPENSE_ATTACHMENT_CAPTURE branch now owns the whole "stage the captured
-    // photo(s), OCR whatever doesn't already have text, and — only when this was the expense's very
-    // first attachment and auto-rescan is on — auto-combine+send" flow entirely on its own (mirrors
-    // handlePickedUris' own wasEmpty/autoRescanEnabled gate for a gallery pick). Nothing left for this
-    // composable to react to once capture finishes — Vision's own capture session owns the whole
-    // "keep shooting" loop too, so these calls are just "launch and forget."
+    // OcrResultReceiver's EXPENSE_ATTACHMENT_CAPTURE branch handles the reply of a capture entirely on
+    // its own: it stages the captured photo(s), saves the text that Vision read off them, and sends
+    // it to the LLM — for a batch one request per photo with a text, for a single or stitched capture
+    // only when this was the expense's very first attachment and auto-rescan is on (mirrors
+    // handlePickedUris' own wasEmpty/autoRescanEnabled gate for a gallery pick). This composable has
+    // nothing to react to once capture finishes — Vision's own capture session owns the whole "keep
+    // shooting" loop too, so these calls are just "launch and forget."
     val takePhotoSingle = rememberVisionCaptureLauncher(
         baseTask = "${LlmTasks.EXPENSE_ATTACHMENT_CAPTURE}:$expenseId", hint = null, produceOCR = true,
         captureMode = VoxOcrRequest.CAPTURE_MODE_SINGLE, tableMode = true
@@ -1585,15 +1588,17 @@ private fun ExpenseAttachmentsSection(
         baseTask = "${LlmTasks.EXPENSE_ATTACHMENT_CAPTURE}:$expenseId", hint = null, produceOCR = true,
         captureMode = VoxOcrRequest.CAPTURE_MODE_BATCH, tableMode = true
     )
-    // Zero attachments yet: offer single + stitch — either one triggers the "first attachment
-    // updates the record" auto-flow above (a stitch group here is genuinely one document, one JSON —
-    // see OcrResultReceiver.handleAttachmentCapture). Already has attachments: switch to single +
-    // batch — a single addition just stages passively (no auto-rescan, matches today's behavior for
-    // an n-th photo), while batch gives each new photo its own independent rescan suggestion, never
-    // combined with the existing data (see the same receiver branch's batch sub-path).
-    // Attaching a photo never requires Vision: the plain system camera is always first (it goes
-    // through the same path as a gallery pick, rescan gate included), and Vision's cropped-document
-    // modes (crop-rectangle icon) appear only while Vision is installed.
+    // Zero attachments yet: offer single + stitch — either one triggers the first-attachment rescan
+    // above, where auto-rescan is on (a stitch group here is genuinely one document, one JSON — see
+    // OcrResultReceiver.handleAttachmentCapture). Already has attachments: switch to single + batch —
+    // a single addition just stages passively (no auto-rescan), while batch sends each photo with a
+    // text to a rescan of its own, never combined with the other photos (see the same receiver
+    // branch's batch sub-path). The receiver counts attachment rows alone: on a synced expense that
+    // names a receipt and has no row, a single addition is still the first one and is rescanned where
+    // auto-rescan is on.
+    // Attaching a photo never requires Vision: the plain system camera is offered without it too (it
+    // goes through the same path as a gallery pick, rescan gate included), and Vision's own capture
+    // modes appear only while Vision is installed.
     val visionInstalled = rememberVisionInstalled()
     val takeStandardPhoto = rememberCameraCaptureLauncher(ExpensesAttachments.FILE_PROVIDER_AUTHORITY) { uri ->
         handlePickedUris(listOf(uri))
@@ -1615,8 +1620,8 @@ private fun ExpenseAttachmentsSection(
 
     // "From files" — the documents picker, for what the photo picker can't offer. An image picked
     // this way joins exactly the gallery path; a PDF stages its original plus one rendered image per
-    // page as ONE group (document first), so the existing group-rescan machinery reads the pages
-    // while the file itself stays attached and openable.
+    // page, up to PdfPageRenderer's cap, as ONE group (document first), so the group-rescan machinery
+    // reads the pages while the file itself stays attached and openable.
     val pickFileForAttach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val isPdf = context.contentResolver.getType(uri) == "application/pdf" ||
@@ -1721,9 +1726,9 @@ private fun PendingExpenseAttachmentsSection(pendingAttachments: List<String>, o
         items = items,
         canAdd = pendingAttachments.size < 10,
         onPickFromGallery = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-        // Draft (not-yet-saved) expense attachments still use the plain system camera, not Vision —
-        // out of scope for the single/stitch/batch speed dial (no OCR/record concept exists yet for
-        // a draft), so this is just the one existing "take photo" action, unchanged behavior.
+        // A draft (not-yet-saved) expense's one capture action is the plain system camera, not Vision:
+        // OcrResultReceiver files a Vision capture under the expense id in its task (see
+        // ExpenseAttachmentsSection), and a draft has no id yet.
         captureActions = listOf(SpeedDialAction(Icons.Filled.PhotoCamera, languageManager.getString("attachment_take_photo"), takePhoto)),
         galleryLabel = languageManager.getString("attachment_choose_gallery"),
         cancelLabel = languageManager.getString("cancel"),
@@ -1779,9 +1784,8 @@ private fun PaperField(
     minLines: Int = 1,
     valueColor: Color = MaterialTheme.colorScheme.primary,
     dividerColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-    // A rescanned photo's suggested replacement for this field — see FieldSuggestionChip's doc
-    // comment. Null (the default) renders nothing, so every other caller of this shared field is
-    // unaffected.
+    // The chip that offers a replacement for this field — see FieldSuggestionChip's doc comment.
+    // Null (the default) renders nothing.
     suggestion: (@Composable () -> Unit)? = null,
     /** Where this field's value came from, when the record says — see [FieldOriginMark]. */
     origin: FieldOrigin? = null

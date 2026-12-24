@@ -14,7 +14,10 @@ import com.voxapps.logging.Logger
 /**
  * Provides hydrated prompt templates for AI agents.
  * Loads the static template from models.json and injects dynamic placeholders:
- * - ${installedApps}: list of installed apps per domain (with user default markers)
+ * - ${domains}, ${actions}: the words the reply has to choose its domain and its action from
+ * - ${installedApps}: the apps the user picked for each domain, or one best guess where none is
+ *   picked, with the user's default marked (see [buildAppsSection])
+ * - ${searchProviders}: search categories with their providers (see [buildSearchSection])
  * - ${spokenText}: user's voice/text command (stripped for system prompt)
  */
 object PromptProvider {
@@ -29,12 +32,13 @@ object PromptProvider {
 
     /**
      * Returns only the system instructions (without the input line).
-     * Used by all engines (OpenAI, Gemini Cloud, Local LLM) — they add user input separately.
+     * Used by every engine that runs a model (OpenAI and the on-device ones) — they add user input
+     * separately.
      *
      * [engineKey] selects the template — see [templateFor]. It is passed by the caller rather than
      * derived from `settings.aiProcessor`, because the level running the command is not always the
-     * active processor: the fallback stage runs a different engine entirely, and would otherwise be
-     * handed the prompt written for the one that just failed.
+     * active processor: the fallback stage can run another engine, and would otherwise be handed
+     * the prompt written for the one that just failed.
      *
      * [spokenText] and [fastMapRules] exist purely to scope the apps/domains sections down to
      *  what's actually relevant to this utterance — see [relevantDomains]'s doc comment for why
@@ -77,13 +81,12 @@ object PromptProvider {
      * its runtime, else the single standard prompt.
      *
      * A computed key rather than a `when` over engine names, since `prompts` is already a map — so a
-     * new engine or a new runtime needs a JSON entry and no code. What differs between engines is
-     * how much prompt they can take and how literally they follow it: a hosted model and a
-     * half-gigabyte on-device one are not the same audience, and today they are read the same text.
+     * prompt of its own for an engine or a runtime is a JSON entry and no code. What differs
+     * between engines is how much prompt they can take and how literally they follow it: a hosted
+     * model and a small on-device one are not the same audience.
      *
-     * Nothing declares either of the first two yet, so every caller currently lands on
-     * [ID_STANDARD_NLU] — the resolution ships ahead of the content deliberately, because writing a
-     * second prompt is a judgement about model behaviour, not a refactor.
+     * With a schema that has neither of the first two, as the shipped one, every engine lands on
+     * [ID_STANDARD_NLU].
      */
     private fun templateFor(engineKey: String?): String? {
         val declared = engineKey?.let { RemoteModelRegistry.declaredPromptId(it) }
@@ -154,8 +157,9 @@ object PromptProvider {
     /**
      * Returns the rules-only portion of the template: everything before the "Examples:" section
      * (and its trailing `Input: "${spokenText}"` placeholder). The anatomy rules are
-     * self-describing, so few-shot examples are intentionally excluded. Cutting at the first
-     * "Input:" (old behaviour) left a dangling "Examples:" header — a malformed tail.
+     * self-describing, so few-shot examples are intentionally excluded. The cut is at "Examples:"
+     * and not at the first "Input:", which would leave a dangling "Examples:" header — a malformed
+     * tail.
      */
     internal fun stripToRules(template: String): String {
         val examplesCut = template.indexOf("Examples:")
@@ -220,7 +224,8 @@ object PromptProvider {
 
     /**
      * Builds a section listing available search categories and their providers.
-     * Only includes providers that don't require an API key, or have one configured.
+     * Only includes providers that don't require an API key, or have one stored under their own
+     * name.
      * This helps the LLM choose the right category for search intents.
      */
     private fun buildSearchSection(settingsRepo: SettingsRepository?): String {

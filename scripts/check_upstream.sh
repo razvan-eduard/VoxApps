@@ -6,12 +6,12 @@ set -uo pipefail
 #
 #     ./scripts/check_upstream.sh              # everything
 #     ./scripts/check_upstream.sh vosk opencv  # just these
+#     ./scripts/check_upstream.sh opencv vosk --report  # each one's key=value report, in this order
 #
-# Deliberately NOT wired into any build. Three of these checks used to run in `preBuild`, which
-# meant every compile made network calls, behaved differently offline, and — in OpenWakeWord's case
-# — ran a check that swaps upstream files into the working tree to dry-run a patch. Asking about
-# upstream is a maintenance question; the answer belongs in a weekly PR (the sync-*.yml bots) or in
-# this command when you want it, not attached to a compile.
+# This command is deliberately NOT wired into any build. There it would add network calls to every
+# compile, and a compile would behave differently offline. Asking about upstream is a maintenance
+# question; the answer belongs in a PR (each upstream below but docquad has a sync-*.yml bot that
+# opens one) or in this command when you want it, not attached to a compile.
 #
 # Each check script also answers in machine-readable form (`--report`), which is how the sync
 # workflows consume the same detection rather than carrying their own copy of it.
@@ -26,9 +26,9 @@ cd "$PROJECT_ROOT" || exit 1
 
 # name : script : what a "version" means for it
 CHECKS=(
-    "vosk:check_vosk_version.sh:JitPack coordinate"
+    "vosk:check_vosk_version.sh:Maven Central coordinate"
     "newpipe-extractor:check_newpipe_extractor_version.sh:JitPack coordinate"
-    "openwakeword:check_openwakeword_version.sh:submodule tag (fork + 3 patches)"
+    "openwakeword:check_openwakeword_version.sh:submodule tag (fork + patches)"
     "opencv:check_opencv_version.sh:submodule tag (built from source)"
     "ppocr-sdk:check_ppocr_sdk_version.sh:submodule commit (fork + 4 patches)"
     "whisper:check_whisper_version.sh:submodule tag (built from source)"
@@ -36,9 +36,13 @@ CHECKS=(
     "docquad:check_docquad_sdk_version.sh:vendored SDK"
 )
 
-# --report passes the named check's machine-readable output straight through, instead of printing
+# --report passes the named checks' machine-readable output straight through, instead of printing
 # the human table. That is what `vox check <name> --report` resolves to, and it keeps the
 # name -> script mapping in this one file rather than duplicating it in the dispatcher.
+#
+# The reports come one after the other in the order of the names, one for each name given. A report
+# does not say whose it is, so its place is what tells: a name given twice is reported twice. The exit
+# status is that of the last check that failed.
 REPORT=false
 WANTED=()
 for arg in "$@"; do
@@ -48,16 +52,26 @@ for arg in "$@"; do
     esac
 done
 
-if [ "$REPORT" = true ]; then
-    [ ${#WANTED[@]} -gt 0 ] || { log_error "--report needs a name: e.g. vox check vosk --report"; exit 1; }
+# The script of each name, in the order given. A name that is no check ends the run before any check,
+# with --report and without.
+SCRIPTS=()
+for w in ${WANTED[@]+"${WANTED[@]}"}; do
+    FOUND=""
     for entry in "${CHECKS[@]}"; do
         IFS=':' read -r NAME SCRIPT _KIND <<< "$entry"
-        for w in "${WANTED[@]}"; do
-            [ "$w" = "$NAME" ] && exec bash "scripts/$SCRIPT" --report
-        done
+        [ "$w" != "$NAME" ] || FOUND=$SCRIPT
     done
-    log_error "Unknown check: ${WANTED[*]}"
-    exit 1
+    [ -n "$FOUND" ] || { log_error "Unknown check: $w"; exit 1; }
+    SCRIPTS+=("$FOUND")
+done
+
+if [ "$REPORT" = true ]; then
+    [ ${#WANTED[@]} -gt 0 ] || { log_error "--report needs a name: e.g. vox check vosk --report"; exit 1; }
+    STATUS=0
+    for SCRIPT in "${SCRIPTS[@]}"; do
+        bash "scripts/$SCRIPT" --report || STATUS=$?
+    done
+    exit "$STATUS"
 fi
 
 printf "${BLUE}%s${NC}\n\n" "🔍 Checking every vendored/pinned upstream…"
@@ -80,11 +94,16 @@ for entry in "${CHECKS[@]}"; do
     fi
 
     # stdout is the report; the script's human commentary goes to stderr and is hidden here.
-    OUT=$(bash "scripts/$SCRIPT" --report 2>/dev/null) || { FAILED+=("$NAME"); }
+    # A check that fails has no result, whatever it printed first.
+    OUT=$(bash "scripts/$SCRIPT" --report 2>/dev/null) || OUT=""
 
     HAS=$(echo "$OUT" | grep -E '^has_update=' | cut -d= -f2)
-    CUR=$(echo "$OUT" | grep -E '^current(_tag|_sha|_version)?=' | head -1 | cut -d= -f2)
+    # A pin that is no release has an empty current_tag, and its commit names it.
+    CUR=$(echo "$OUT" | grep -E '^current(_tag|_sha|_version)?=.' | head -1 | cut -d= -f2)
     LAT=$(echo "$OUT" | grep -E '^latest(_tag|_sha|_version)?=' | head -1 | cut -d= -f2)
+    # A check says `unknown` itself when it cannot compare the pin with the latest version. "No update"
+    # without that version means it had none to compare with, which is no answer either.
+    [ "$HAS" = false ] && [ -z "$LAT" ] && HAS=""
 
     case "$HAS" in
         true)
@@ -95,7 +114,7 @@ for entry in "${CHECKS[@]}"; do
             printf "  %-20s ${GREEN}%-14s${NC} %s\n" "$NAME" "up to date" "${CUR:-}"
             ;;
         *)
-            printf "  %-20s ${RED}%-14s${NC} %s\n" "$NAME" "unknown" "(no has_update in report — network?)"
+            printf "  %-20s ${RED}%-14s${NC} %s\n" "$NAME" "unknown" "(could not determine whether there is an update — network?)"
             FAILED+=("$NAME")
             ;;
     esac
@@ -106,7 +125,7 @@ if [ ${#UPDATES[@]} -gt 0 ]; then
     printf "${YELLOW}%s${NC}\n" "⬆️  Updates available: ${UPDATES[*]}"
     echo "   The weekly sync-*.yml bots open a PR for these on their own schedule —"
     echo "   see docs/BUILD_TIME_DEPENDENCIES.md for which day each one runs."
-else
+elif [ ${#FAILED[@]} -eq 0 ]; then
     printf "${GREEN}%s${NC}\n" "✅ Everything is on its pinned version."
 fi
 [ ${#FAILED[@]} -gt 0 ] && printf "${RED}%s${NC}\n" "⚠️  Could not determine: ${FAILED[*]}"

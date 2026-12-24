@@ -11,13 +11,13 @@ object SearchProviderRegistry {
 
     private const val TAG = "SearchProviderRegistry"
 
-    /** Held so the chosen provider can be *read* where it is used rather than pushed in from
-     *  startup and from the settings screen — the API keys below are pushed, and every push site is
-     *  another place that can be forgotten when a third one appears. */
+    /** Held so the chosen provider and the API keys can be *read* where they are used rather than
+     *  pushed in from startup and from the settings screen: every push site is another place that
+     *  can be forgotten when a third one appears. */
     @Volatile private var settingsRepo: SettingsRepository? = null
 
-    /** Written whenever the schema is adopted (Main via init, IO via fetchRemote); read from Compose
-     *  on Main and from SearchIntentHandler on IO. */
+    /** Written whenever the schema is adopted (Main via [init], IO via RemoteSchema.refresh); read
+     *  from Compose on Main and from SearchIntentHandler on IO. */
     @Volatile private var providersByCategory: Map<String, Map<String, DynamicSearchProvider>> = emptyMap()
     /** Same write/read threads as providersByCategory — the two are rebuilt together. */
     @Volatile private var defaultProviderNames: Map<String, String> = emptyMap()
@@ -77,10 +77,11 @@ object SearchProviderRegistry {
 
     /**
      * Whichever provider answers this category — the user's choice when they made one, the
-     * category's declared default when they did not.
+     * category's declared default when they did not. Either gives way to a provider that needs no
+     * key when it lacks the one it needs, if the category has such a provider.
      *
-     * The choice used to reach no further than the settings screen's own test box: a spoken query
-     * always went to the declared default, so picking a provider changed nothing that mattered.
+     * The choice is read here because a spoken query asks here. Without it, picking a provider
+     * would change nothing outside the settings screen.
      */
     fun getProvider(category: String): DynamicSearchProvider? {
         val providers = providersByCategory[category] ?: return generalProvider()

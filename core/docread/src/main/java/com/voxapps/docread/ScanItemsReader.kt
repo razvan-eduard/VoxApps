@@ -7,11 +7,11 @@ private const val TAG = "ScanItemsReader"
 /**
  * The one place a scan's line items are read deterministically.
  *
- * Three readings are tried against the same document, in order of how much of the page's structure
+ * Two readings are tried against the same document, in order of how much of the page's structure
  * they rely on: the geometric column reconstruction first, then the text patterns
- * ([LineItemBattery]). Every one of them has to end at the same place — rows whose own arithmetic
- * holds and whose sum is a figure the document prints — so which one answered does not change how
- * far the result can be trusted, only how it was obtained.
+ * ([LineItemBattery]), over the items section and over the plain reading-order text. Every one of
+ * them has to end at the same place, rows that sum to a figure the document prints. The looser a
+ * text pattern is, the likelier it reaches one by chance.
  *
  * Callers get items or nothing. A document none of the readings can explain produces no items at
  * all, which is the outcome that matters: an empty list is a record a person can complete, while an
@@ -19,7 +19,7 @@ private const val TAG = "ScanItemsReader"
  */
 object ScanItemsReader {
 
-    /** @property templateId which reading answered — kept so a vendor's winner can be tried first. */
+    /** @property templateId which reading answered; [read] takes it as preferredTemplateId. */
     data class Result(val items: List<TableItemsPreParse.Item>, val templateId: String)
 
     fun read(
@@ -32,16 +32,16 @@ object ScanItemsReader {
         val sections = ReceiptSections.split(rawText)
         val targets = LineItemBattery.Targets(
             invoiceTotal = totals.invoiceTotal ?: totals.total,
-            // A document that separates its own charges from a carried balance also tends to print
-            // the pre-tax subtotal its rows add up to; where it does not, these stay null and the
-            // invoice total carries the check alone.
+            // The pre-tax subtotal and the tax are not told by their captions here, so both stay
+            // null. Where the document prints them they come in below, among the bare figures.
             netSubtotal = null,
             vatTotal = null,
-            // Every amount printed in the foot, labelled or not. A subtotal is routinely printed
-            // above its totals block with the caption to one side, and OCR loses captions far more
-            // readily than it loses figures — a real invoice arrived with "18.36" intact and the
-            // words beside it gone. Admitting the bare figures costs nothing, because a candidate
-            // still has to reconstruct every row's own amount and sum to one of them exactly.
+            // The amounts printed in the foot, labelled or not, and those of a totals row inside
+            // the table. A subtotal is routinely printed above its totals block with the caption to
+            // one side, and OCR loses captions far more readily than it loses figures. Admitting
+            // the bare figures costs little, because a candidate still has to reconstruct every
+            // row's own amount and sum to one of them, and a figure that the page shows to be the
+            // tax on another is taken out (see LineItemBattery.Targets).
             labelledOther = footerAmounts(sections.footer) + totalsRowAmounts(sections.itemBlocks)
         )
 
@@ -61,12 +61,12 @@ object ScanItemsReader {
         // Two bodies of text are worth reading, and which one carries the rows varies by scan.
         //
         // The items section holds the column reconstruction, whose cells are separated by " | " and
-        // whose gaps are "-" — a shape the patterns cannot match, so it is flattened back to plain
-        // spacing for them. The plain reading-order text is the other: it sits before the markers,
-        // belongs to no section, and on a well-photographed page it already reads
-        // "… pers 2 2.35 4.70 0.99", exactly what the strict pattern wants. A reconstruction that
-        // fragmented a row can leave the plain text the better of the two, so both are offered and
-        // the arithmetic decides.
+        // whose gaps are "-" — a shape the stricter patterns cannot match, so it is flattened back
+        // to plain spacing for them. The plain reading-order text is the other: it sits before the
+        // markers, belongs to no section, and on a well-photographed page a row of it already ends
+        // in its quantity, unit price and value, exactly what the strict pattern wants. A
+        // reconstruction that fragmented a row can leave the plain text the better of the two, so
+        // both are offered and the arithmetic decides.
         val candidates = (sections.itemBlocks.map { flattenColumns(it) } + sections.plain)
             .filter { it.isNotBlank() }
 
@@ -139,11 +139,10 @@ object ScanItemsReader {
      *
      * A subtotal line is part of the table to the eye — same columns, same ruling — so the
      * reconstruction files it among the rows, and it arrives with its description cell empty
-     * because a total names no product. That empty description is the signal, and this codebase
-     * already reads it that way: [TableItemsPreParse] discards such rows rather than treating them
-     * as items. They are discarded as *items* and kept as *evidence* — a real scan put "18.36 3.85"
-     * there, the exact figure its twelve rows add up to, while the footer that caption belongs to
-     * held only the grand totals.
+     * because a total names no product. That empty description is the signal, and
+     * [TableItemsPreParse] reads it the same way: it makes no item of such a row. The row is no
+     * *item*, but it is *evidence*: a foot can hold the grand totals alone, and then this row is
+     * where the document prints what its rows add up to.
      */
     private fun totalsRowAmounts(itemBlocks: List<String>): List<Double> =
         itemBlocks.flatMap { block ->

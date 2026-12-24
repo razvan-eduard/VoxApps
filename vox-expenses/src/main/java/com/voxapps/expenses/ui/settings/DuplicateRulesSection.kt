@@ -40,8 +40,8 @@ import com.voxapps.expenses.domain.localization.LanguageManager
 /**
  * The "which fields count as a duplicate" rule builder — the email-filter model: any number of named
  * rules (each a set of fields ANDed or ORed together), combined with one global AND/OR across all the
- * enabled rules. Replaces the old fixed "amount+title-or-vendor" hardcoded behavior; the two rules
- * seeded on first install reproduce that exact behavior as a starting point, fully editable/deletable.
+ * enabled rules. The rules that the database is seeded with are a starting point, and are edited and
+ * deleted here like any other.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

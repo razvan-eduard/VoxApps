@@ -18,8 +18,11 @@ sealed interface Finding {
     /** The exact substring this was read from, for display and for auditing a wrong result. */
     val raw: String
 
-    /** Zero-based line the match started on, so a caller can weigh position — a document's header
-     *  block and its footer carry different meaning for the same shape. */
+    /** Where the match stands, so a caller can weigh position — a document's header block and its
+     *  footer carry different meaning for the same shape. It is the zero-based line, with two
+     *  exceptions: an amount found on a line below its label has the line of the label, and a
+     *  vocabulary match has the index of the field that was searched, whatever line of it holds the
+     *  term (see [VocabularyClassifier.classifyFields]). */
     val lineIndex: Int
 }
 
@@ -36,9 +39,9 @@ data class TimeFinding(
 ) : Finding
 
 /**
- * An amount that appeared under one of the labels the caller asked about. [label] is the label text
- * that admitted it, so a caller ranking by specificity can tell "total due" from "subtotal" without
- * re-scanning the document.
+ * An amount, with what admitted it. Under one of the labels the caller asked about, [label] is that
+ * label's text in lower case, so a caller ranking by specificity can tell "total due" from
+ * "subtotal" without re-scanning the document. Beside a currency marker, it is the word "currency".
  */
 data class AmountFinding(
     val value: Double,

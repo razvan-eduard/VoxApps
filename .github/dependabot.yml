@@ -2,14 +2,14 @@ version: 2
 
 # Dependabot opens the pull requests; nothing merges them.
 #
-# There was an auto-merge workflow that squashed any Dependabot PR whose unit tests passed. It went
-# because "the tests passed" is a weak claim in this repo: R8 strips Gson-only classes and that
-# surfaces in release builds alone, and no unit test loads a native model — so the bumps most likely
-# to break something (OkHttp, Gson, MediaPipe, onnxruntime) were exactly the ones being merged
-# unattended. A bump that needs code changes is not a bump that should land by itself.
+# "The tests passed" is a weak claim in this repo: R8 strips Gson-only classes and that surfaces in
+# release builds alone, and no unit test loads a native model — so a bump of Gson, or of a library
+# with native code such as LiteRT-LM, can pass them and break an app all the same. A bump that needs
+# code changes is not a bump that should land by itself.
 #
-# CI still runs on every pull request, Dependabot's included: the full test suite and an assemble of
-# each app. The result is visible on the PR; merging is a decision someone makes.
+# CI runs on every pull request against main, Dependabot's included: the unit tests of every module
+# and a debug build of each app. The result is visible on the PR; merging is a decision someone
+# makes.
 updates:
   # Grouped so a week of routine upgrades is one pull request to read rather than ten. Majors are
   # deliberately left out of the group: those are the ones that change behaviour or an API, and each
@@ -30,20 +30,20 @@ updates:
           - "patch"
     ignore:
       # Not ours to choose. vox-commander links sherpa-onnx for Piper TTS, and that artifact carries
-      # its own build of ONNX Runtime at the same packaged path — the copy AGP keeps, because
-      # libsherpa-onnx-jni.so is linked against it. core:wakeword declares this artifact for its Java
-      # API and JNI bridge, and the bridge resolves against sherpa's runtime, so the version has to
-      # equal whatever sherpa bundles. A newer release is therefore wrong until sherpa moves first,
-      # and this bump has already shipped a broken wake word twice.
-      #
-      #     sherpa-onnx v1.13.4  →  ONNX Runtime 1.27.0
+      # its own build of ONNX Runtime at the same packaged path, which is the copy Commander runs
+      # on. core:wakeword declares this artifact for its Java API and JNI bridge, and the bridge
+      # resolves against sherpa's runtime, so the version has to equal whatever sherpa bundles. A
+      # newer release is therefore wrong until sherpa moves first: the bridge does not load beside a
+      # runtime of another version, and the wake word never runs.
       #
       # `vox check pairing` fails the build when the two disagree; this keeps the proposal from being
       # raised at all.
+      #
+      # The ignore goes by name, so it stops proposals for Vision's pin of this artifact in
+      # gradle/libs.versions.toml too, which sherpa does not bind.
       - dependency-name: "com.microsoft.onnxruntime:onnxruntime-android"
 
-  # The workflows pin action versions too, and nothing was watching them: `actions/setup-java@v4`
-  # already prints a deprecation warning on every run. Same weekly grouping.
+  # The workflows pin action versions too. Same weekly grouping.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

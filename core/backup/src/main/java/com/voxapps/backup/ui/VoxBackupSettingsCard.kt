@@ -22,10 +22,10 @@ import androidx.compose.ui.unit.sp
 import com.voxapps.backup.VoxImportMode
 
 /**
- * The shared Backup & Restore settings section for every app (and Hub itself). Pure
- * values-in/callbacks-out (no repo/SAF/zip logic inside the card itself) — the host app owns its
- * own `CreateDocument`/`OpenDocument` launchers and, inside their callbacks, calls its own
- * `*ExportImportHandler` plus `VoxLocalBackupFile.write`/`readForDomain` (see
+ * The shared Backup & Restore settings section of Commander, Expenses, Notes, Calendar and Hub.
+ * Pure values-in/callbacks-out (no repo/SAF/zip logic inside the card itself) — the host app owns
+ * its own `CreateDocument`/`OpenDocument` launchers and, inside their callbacks, calls its own
+ * export/import code plus `VoxLocalBackupFile.write`/`readForDomain` (see
  * `core/location/.../VoxLocationSettingsCard.kt` for the identical convention this mirrors).
  */
 @OptIn(ExperimentalMaterial3Api::class)

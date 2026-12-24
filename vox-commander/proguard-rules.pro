@@ -18,10 +18,9 @@
 
 # Whisper.cpp JNI bridge: native-lib.cpp's JNIEXPORT functions are named
 # Java_com_whispercpp_whisper_WhisperLib_00024Companion_* — JNI's automatic native-method linking
-# matches by this exact literal class name, so if R8 renames WhisperLib (completely unprotected
-# before this rule), every native call (initContext/fullTranscribe/getTextSegment/...) would fail
-# with UnsatisfiedLinkError at runtime. Same class of bug as the ai.onnxruntime fix below, just not
-# yet triggered/reported since it only surfaces when actually transcribing audio.
+# matches by this exact literal class name, so if R8 renames WhisperLib, every native call
+# (initContext/fullTranscribe/getTextSegment/...) fails with UnsatisfiedLinkError at runtime, the
+# first one when a Whisper model is loaded or when the benchmark reads the system info.
 -keep class com.whispercpp.whisper.WhisperLib { *; }
 -keep class com.whispercpp.whisper.WhisperLib$Companion { *; }
 
@@ -38,11 +37,10 @@
 
 # Sherpa-ONNX / ONNX Runtime
 # The onnxruntime-android AAR's actual Java package is ai.onnxruntime.* (com.microsoft.onnxruntime
-# is just the Maven groupId, not a real package here) -- this rule targeted the wrong name entirely,
-# so R8 was freely renaming ai.onnxruntime.* classes while their native JNI counterpart
+# is just the Maven groupId, not a real package here). Its native JNI counterpart
 # (libonnxruntime4j_jni.so) does FindClass()/GetMethodID() lookups by hardcoded original class name,
-# aborting with "JNI DETECTED ERROR IN APPLICATION: java_class == null" (confirmed on-device, native
-# tombstone crash starting WakeWordService with the OpenWakeWord engine, which runs ONNX inference).
+# so a renamed class aborts the process with "JNI DETECTED ERROR IN APPLICATION: java_class ==
+# null". The OpenWakeWord engine runs its ONNX inference through it.
 -keep class ai.onnxruntime.** { *; }
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn ai.onnxruntime.**
@@ -51,10 +49,9 @@
 # Vosk (and its transitive JNA dependency — org.vosk's own native bridge is built on top of
 # com.sun.jna, not a direct JNI bridge. JNA's Native.initIDs() native method looks up
 # com.sun.jna.Pointer's "peer" field by exact class/field name at class-init time; with no keep rule
-# for it, R8 was free to rename/strip that field, crashing with "UnsatisfiedLinkError: Can't obtain
-# peer field ID for class com.sun.jna.Pointer" the moment org.vosk.Model was ever constructed —
-# confirmed on-device starting the Vosk wake word service. Same class of bug as the ai.onnxruntime
-# and Whisper JNI fixes above: a library whose only "usage" R8 can see statically is a plain field
+# for it, R8 is free to rename/strip that field, and constructing org.vosk.Model crashes with
+# "UnsatisfiedLinkError: Can't obtain peer field ID for class com.sun.jna.Pointer". Same reason as
+# for ai.onnxruntime above: a library whose only "usage" R8 can see statically is a plain field
 # reference, but whose actual consumer is native code doing a lookup by literal name.)
 -keep class org.vosk.** { *; }
 -dontwarn org.vosk.**
@@ -65,8 +62,8 @@
 -keep class org.schabi.newpipe.** { *; }
 -dontwarn org.schabi.newpipe.**
 
-# Picovoice Porcupine / its android-voice-processor dependency — same class of bug as onnxruntime/
-# Whisper/Vosk above (native libpv_porcupine.so bridge), had zero protection before this rule.
+# Picovoice Porcupine / its android-voice-processor dependency — same reason as onnxruntime/
+# Whisper/Vosk above: libpv_porcupine.so is a native bridge that is bound by literal name.
 -keep class ai.picovoice.** { *; }
 -dontwarn ai.picovoice.**
 
@@ -76,17 +73,18 @@
 -keep class com.voxapps.**.service.** { *; }
 
 # OpenWakeWord (Numerical Stability)
-# Completely disable optimizations for this package to prevent precision loss.
+# Completely disable optimizations to prevent precision loss in this package. -dontoptimize takes
+# no class filter, so it holds for the whole app.
 -keep class com.rementia.openwakeword.** { *; }
 -dontwarn com.rementia.openwakeword.**
 -dontoptimize
 
-# Gson: the @SerializedName rule below only protects fields, not the class itself — R8's class
-# merging/inlining optimizations can still turn a POJO that's *only* ever reached via
-# gson.fromJson(json, X::class.java) reflection (invisible to R8's static analysis) into something
-# Gson's ConstructorConstructor can't instantiate at all ("Abstract classes cannot be instantiated" /
-# "Adjust R8 config or register an InstanceCreator" at runtime — confirmed on-device for
-# search_definitions.json/models.json/intents.json/AppSettings alike, every JSON asset in the app).
+# Gson: the @SerializedName rule below only protects annotated fields, not the class itself. A POJO
+# without such a field that's *only* ever reached via gson.fromJson(json, X::class.java) reflection
+# (invisible to R8's static analysis) loses its constructor and its fields and is made abstract,
+# with -dontoptimize too — something Gson's ConstructorConstructor can't instantiate at all
+# ("Abstract classes can't be instantiated! Adjust the R8 configuration or register an
+# InstanceCreator" at runtime).
 # Official Gson-recommended baseline:
 -keepattributes Signature
 -keepattributes *Annotation*
@@ -105,23 +103,28 @@
 -keepclassmembers,allowobfuscation class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }
-# Plus explicit keeps for every class actually passed to gson.fromJson(...)/gson.toJson(...) in this
-# app — @SerializedName-only protection isn't enough, these need to survive intact (fields AND a
-# usable constructor), not just have their field names preserved.
+# Plus explicit keeps for classes passed to gson.fromJson(...)/gson.toJson(...) in this app —
+# @SerializedName-only protection isn't enough, these need to survive intact (fields AND a usable
+# constructor), not just have their field names preserved.
 #
 # This list must grow with every new schema type, INCLUDING types only reached as a nested field of
 # one already listed here: R8 judges each class on its own, and a class Gson alone instantiates has
-# no visible constructor call, so it gets abstracted away. Adding EntryPoint to models.json without
-# this line made the bundled schema unparseable in release builds only — which then read as
-# "asset version 0", losing the no-downgrade comparison and silently handing the app an older remote
-# schema. Debug builds and unit tests cannot see any of it; only a release install can.
+# no visible constructor call. A type without its line here breaks in release builds only, in one of
+# three ways. With a @SerializedName field, Gson's own rules keep the class, but its other fields
+# are renamed and read as their defaults: silently in a nested type, while a schema type arrives
+# empty and RemoteSchema refuses it. Without one, the class is made abstract, so a schema with a
+# value of that type does not parse, and RemoteSchema refuses the bundled copy and the repository's
+# alike. The element type of a list or a map can be removed instead: the schema then parses, and the
+# first use of an element throws a ClassCastException. Debug builds cannot see any of it, and
+# CommanderGsonKeepRulesTest checks only the types that the source names in a class literal or a
+# TypeToken, not the nested ones.
 -keep class com.voxapps.commander.data.preferences.AppSettings { *; }
 -keep class com.voxapps.commander.data.preferences.AppAliasRule { *; }
 -keep class com.voxapps.commander.data.remote.RemoteModelSchema { *; }
 -keep class com.voxapps.commander.data.remote.RemoteEngineConfig { *; }
 -keep class com.voxapps.commander.data.remote.RemoteModelItem { *; }
 -keep class com.voxapps.commander.data.remote.EntryPoint { *; }
-# AuthDeclaration now ships in :core:services and is kept by that module's consumer rules.
+# AuthDeclaration is in :core:services and is kept by that module's consumer rules.
 -keep class com.voxapps.commander.data.remote.VirtualModelItem { *; }
 -keep class com.voxapps.commander.domain.intent.model.NluIntent { *; }
 -keep class com.voxapps.commander.domain.intent.registry.IntentCatalog$IntentsSchema { *; }

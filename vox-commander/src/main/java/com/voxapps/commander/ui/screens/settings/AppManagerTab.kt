@@ -52,7 +52,7 @@ fun AppManagerTab(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // --- SECTION 1: Default Apps (moved from ServiceSettingsTab) ---
+        // --- SECTION 1: Default Apps ---
         SettingsSectionCard(languageManager.getString("tab_default_apps")) {
             Text(
                 text = languageManager.getString("default_apps_description") ?: "Select which apps VoxCommander can use and set defaults per category.",
@@ -95,14 +95,12 @@ fun AppManagerTab(
 
         }
 
-        // --- SECTION 3: Media Session Permission (moved from DefaultAppsTab) ---
+        // --- SECTION 3: Media Session Permission ---
         SettingsSectionCard(languageManager.getString("app_control_section")) {
             // Notification listener access can only be granted via the system Settings screen (no
             // in-app permission dialog exists for it), so the check has to re-run when this screen
-            // resumes — the old `remember { ... }` with no key ran isPermissionGranted() exactly once
-            // on first composition and never again, meaning the switch stayed stuck at whatever it read
-            // that first time (usually "off") no matter what the user did in Settings afterward, and
-            // tapping it just kept reopening Settings instead of ever reflecting the real state.
+            // resumes. The `remember` alone runs isPermissionGranted() on the first composition
+            // only: the switch would stay at what it read then, whatever the user does in Settings.
             var permissionGranted by remember { mutableStateOf(MediaSessionListenerService.isPermissionGranted(context)) }
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                 permissionGranted = MediaSessionListenerService.isPermissionGranted(context)
@@ -130,8 +128,8 @@ fun AppManagerTab(
                         // Android has no API for an app to revoke its own notification listener
                         // access — only Settings can do that — so once granted there's nothing useful
                         // an in-app tap can do. Only navigate to Settings for the "not yet granted"
-                        // direction; tapping an already-granted switch previously reopened Settings
-                        // every time regardless, which just looked like the switch was stuck/broken.
+                        // direction; a granted switch that opened Settings as well, and stayed on,
+                        // would look stuck.
                         if (!permissionGranted) MediaSessionListenerService.requestPermission(context)
                     }
                 )
@@ -194,7 +192,7 @@ fun AppManagerTab(
     }
 }
 
-// --- DEFAULT APPS CONTENT (moved from DefaultAppsTab) ---
+// --- DEFAULT APPS CONTENT ---
 
 @Composable
 private fun DefaultAppsContent(

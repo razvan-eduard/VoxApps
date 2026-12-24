@@ -59,9 +59,9 @@ import java.util.Locale
 
 private data class ResolvedGroup(val group: DuplicateGroup, val keep: Expense, val duplicates: List<Expense>)
 
-/** Semantic emphasis palette for [HowItWorksCard] and the fuzziness feedback: green = safe/under
- *  your control, amber = automatic/attention, red = destructive/permanent. Mid-tone values chosen
- *  to stay readable on the secondaryContainer card in both themes. */
+/** Semantic emphasis palette for [HowItWorksCard]: green = safe/under your control, amber =
+ *  automatic/attention, both mid-tone values chosen to stay readable on the secondaryContainer card
+ *  in both themes. Red, for destructive/permanent, is the theme's error color. */
 internal val EmphasisSafe = Color(0xFF4CAF50)
 internal val EmphasisCaution = Color(0xFFFFA000)
 
@@ -126,10 +126,13 @@ private fun HowItWorksCard(text: String) {
 
 /**
  * Duplicates page of the "Expense cleanup and rules" submenu: one unified duplicate-detection
- * surface — a 3-way engine choice (Local/Local+AI/AI) for both automatic (insert-time) protection
- * and the manual "Check for duplicates now" trigger, the schedule, the tuning rules, plus a review
- * section shared by whichever engine found something. Real financial records aren't cheaply
- * reversible, so nothing is deleted until the user explicitly approves specific groups here.
+ * surface — a 3-way engine choice (Local/Local+AI/AI) for both automatic (insert-time) protection,
+ * which has an Off as well, and the manual "Find duplicate expenses" trigger, the schedule, the
+ * tuning rules, plus a review section shared by whichever engine found something. Real financial
+ * records aren't cheaply reversible, so a match can be made to wait there until the user explicitly
+ * approves its group rather than be merged at once: see
+ * [ExpensesSettings.automaticProtectionReviewOnly], [ExpensesSettings.autoAcceptDuplicateMerges] and
+ * [ExpensesSettings.batchCleanupManualReview].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -167,8 +170,9 @@ fun DuplicatesSettingsPage(
         Toast.makeText(context, languageManager.getString(toastKey), Toast.LENGTH_SHORT).show()
     }
 
-    // Resolved against the *current* expenses — a group shrinks or disappears if an expense it
-    // referenced was edited/deleted since the suggestion arrived, rather than showing stale content.
+    // Resolved against the *current* [expenses] — a group shrinks or disappears if an expense it
+    // references is not among them, such as one deleted since the suggestion arrived, rather than
+    // showing stale content.
     val resolvedGroups = remember(pendingGroups, expenses) {
         val byId = expenses.associateBy { it.id }
         pendingGroups.mapNotNull { group ->
@@ -191,13 +195,12 @@ fun DuplicatesSettingsPage(
         })
     }
 
-    // Only these paths actually consult the configured rules (ExpensesRepository.buildDuplicateChecker /
-    // findLocalDuplicateGroups / findLocalDuplicateGroupForRow): automatic protection's Local component
-    // (Local or Local+AI — both run the local silent-merge/review-only pass), and manual/scheduled check
-    // when set to pure Local. Manual/scheduled Local+AI's recall step deliberately does NOT use these
-    // rules — it groups candidates by a fixed amount+currency+direction match (ExpensesRepository.
-    // duplicateCandidateClusters), casting an intentionally wider net than the precise rules before the
-    // AI judges the result, so it's excluded here too.
+    // Whether the rule cards below are drawn at full strength: while automatic protection has a Local
+    // component (Local or Local+AI — both run the local silent-merge/review-only pass), or the
+    // manual/scheduled check is set to pure Local. A manual/scheduled Local+AI consults the configured
+    // rules too — they pick the candidates that the AI judges (ExpensesRepository.
+    // ruleBasedCandidateClusters) — but does not count here, so on its own it leaves the cards dimmed.
+    // They can be used either way.
     val localTuningRelevant = settings.duplicateCheckModeManual == ExpensesSettings.MODE_LOCAL ||
         settings.duplicateCheckModeAutomatic == ExpensesSettings.MODE_LOCAL ||
         settings.duplicateCheckModeAutomatic == ExpensesSettings.MODE_LOCAL_AND_AI
@@ -213,7 +216,7 @@ fun DuplicatesSettingsPage(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // --- Rules manager — relevant whenever either trigger below includes Local ---
+        // --- Rules manager — dimmed, not disabled, while localTuningRelevant is false ---
         val subAlpha = if (localTuningRelevant) 1f else 0.4f
         SettingsSectionCard(
             title = languageManager.getString("near_duplicate_time_window_label"),
@@ -390,8 +393,9 @@ fun DuplicatesSettingsPage(
             SettingsSectionCard(languageManager.getString("duplicate_expenses_pending_title")) {
                 resolvedGroups.forEachIndexed { index, resolved ->
                     // All group members in one list so "which one survives" is just which radio
-                    // button is selected, rather than a fixed keep/duplicates split — the detector's
-                    // pick (resolved.group.keepId) is only the initial selection, not forced.
+                    // button is selected, rather than a fixed keep/duplicates split. The selection
+                    // starts at the member with the best data (see selectedKeepIdByGroup), which need
+                    // not be the detector's pick (resolved.group.keepId), and is not forced.
                     val members = remember(resolved) { listOf(resolved.keep) + resolved.duplicates }
                     val selectedId = selectedKeepIdByGroup[resolved.group.keepId] ?: resolved.group.keepId
                     Card(modifier = Modifier.fillMaxWidth()) {

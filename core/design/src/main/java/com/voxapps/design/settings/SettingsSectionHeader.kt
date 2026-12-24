@@ -13,11 +13,11 @@ import androidx.compose.ui.unit.dp
 /**
  * The name of a group of settings — a subheader, not a band.
  *
- * This used to be a full-width strip in a darker surface colour, which separated the groups by
- * building a wall between them. Walls read louder than what they enclose: with several on a screen
- * the eye lands on the labels and the page stripes, and the switches and options they are supposed
- * to be organising become the quieter thing. Worse, a screen using them alongside dividers and
- * spacing ends up separating content three different ways at once.
+ * A full-width strip in a darker surface colour would separate the groups by building a wall between
+ * them. Walls read louder than what they enclose: with several on a screen the eye lands on the
+ * labels and the page stripes, and the switches and options they are supposed to be organising
+ * become the quieter thing. Worse, a screen using them alongside dividers and spacing ends up
+ * separating content three different ways at once.
  *
  * So the separation is space, and the label is only a label: accented, small, with enough room above
  * it that the gap does the dividing. A divider belongs above one of these only where the groups

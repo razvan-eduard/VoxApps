@@ -4,25 +4,23 @@ import org.json.JSONObject
 
 /**
  * Vision's async reply to a [VoxOcrRequest]. [imageUris] allows passing references to the saved
- * receipt image(s) without bloating the IPC payload — a single-shot reply is a one-element list.
- * For [VoxOcrRequest.CAPTURE_MODE_BATCH], [rawText] is null (no OCR ran — see that mode's own doc
- * comment). For [VoxOcrRequest.CAPTURE_MODE_STITCH], Vision itself has already joined every accepted
- * shot's OCR text into one `rawText` (same `--- Page N ---`-separator convention
- * [com.voxapps.ipc]'s other page-combining call sites use) *before* replying — callers never see
- * per-shot text, only one string and the LLM only ever produces one JSON result, exactly like a
- * plain single-shot reply. This keeps every consumer's "one text in, one record out" assumption
- * intact regardless of which capture mode produced it.
+ * receipt image(s) without bloating the IPC payload — a single-shot reply lists one at most.
+ * For [VoxOcrRequest.CAPTURE_MODE_BATCH], [rawText] is null and the texts are in [rawTexts]. For
+ * [VoxOcrRequest.CAPTURE_MODE_STITCH], Vision itself has already joined every accepted shot's OCR
+ * text into one `rawText` (with the seam marker of its ContinuityMatcher between two shots) *before*
+ * replying — callers never see per-shot text, only one string, and the LLM only ever produces one
+ * JSON result. A stitch reply is thus "one text in, one record out", exactly like a plain
+ * single-shot reply.
  *
  * [rawTexts], when non-empty, carries one already-recognized text per [imageUris] entry (same
- * index) for [VoxOcrRequest.CAPTURE_MODE_BATCH] specifically — Vision now runs OCR on every batch
- * photo itself before replying (still while in the foreground), instead of relying on the caller to
- * relaunch Vision headlessly once per photo afterward. That relaunch pattern is fundamentally broken
- * on modern Android: a caller's OcrResultReceiver (a BroadcastReceiver, no visible Activity) gets
- * silently BAL-blocked calling `startActivity()`, and starting a foreground service instead hits the
- * same wall (`ForegroundServiceStartNotAllowedException`) once the caller's process has no recent
- * foreground presence — both confirmed via ActivityTaskManager/ActivityManager logs on-device. A
- * batch reply's [rawText] itself stays null (unlike stitch, batch entries are never combined into
- * one string) — callers zip [imageUris] with [rawTexts] directly, no round trip needed.
+ * index, an empty string for a photo whose OCR failed) for [VoxOcrRequest.CAPTURE_MODE_BATCH]
+ * specifically — Vision runs OCR on every batch photo itself before replying, while it is still in
+ * the foreground. The caller cannot relaunch Vision headlessly for each photo afterward: a caller's
+ * OcrResultReceiver (a BroadcastReceiver, no visible Activity) gets silently BAL-blocked calling
+ * `startActivity()`, and starting a foreground service instead hits the same wall
+ * (`ForegroundServiceStartNotAllowedException`) once the caller's process has no recent foreground
+ * presence. A batch reply's [rawText] itself stays null (unlike stitch, batch entries are never
+ * combined into one string) — callers zip [imageUris] with [rawTexts] directly, no round trip needed.
  *
  * A headless multi-source request ([VoxOcrRequest.imageUris]) replies in that same batch shape, with
  * one difference in what aligns with what: [rawTexts] is index-aligned with the REQUEST's sources
@@ -34,9 +32,10 @@ import org.json.JSONObject
  * (downscaled to the user's configured "photo detail for AI" setting) — kept distinct from
  * [imageUris] (which stays full-resolution, for the caller's own receipt/record display) since a
  * multimodal LLM call doesn't need or want the same resolution a human viewing the record does.
- * Only ever covers the first captured photo (matches today's single-shot semantics) — null when
- * Vision's own "send photo to AI" setting is off, or downscaling failed. Callers must not fall back
- * to an [imageUris] entry for LLM attachment in that case, since that silently defeats the setting.
+ * It covers one photo at most: the shot of a single capture, or the first source of a headless
+ * request that has a copy. It is null in a batch or stitch reply, when Vision's own "send photo to
+ * AI" setting is off, or when downscaling failed. Callers must not fall back to an [imageUris] entry
+ * for LLM attachment in that case, since that silently defeats the setting.
  */
 data class VoxOcrResult(
     val task: String,

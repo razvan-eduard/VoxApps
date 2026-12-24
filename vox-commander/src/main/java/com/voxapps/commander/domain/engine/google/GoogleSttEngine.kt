@@ -9,8 +9,9 @@ import com.voxapps.commander.domain.engine.SttEngine
 import com.voxapps.commander.utils.Strings
 
 /**
- * Google STT Engine using Intent-based approach to avoid rate limiting.
- * This engine delegates to MainActivity's speechLauncher for actual speech recognition.
+ * Google STT, as far as an [SttEngine] can carry it: whether the platform recogniser can be used.
+ * The recognition itself runs in `VoiceManager`, on Android's `SpeechRecognizer`, which records
+ * for itself. [transcribe] does not reach it and returns no text.
  */
 class GoogleSttEngine(
     private val context: Context,
@@ -42,8 +43,8 @@ class GoogleSttEngine(
 
     /**
      * There is no model to load — "loading" is asking the OS whether it can recognise speech at all.
-     * The platform service can be absent on a device, which is exactly what this reports, and a
-     * caller can now see that through [state] instead of reaching for a public flag.
+     * The platform service can be absent on a device, and the user can have Google services
+     * switched off: a caller can read which of the two from [state].
      */
     override suspend fun unavailableReason(spec: ModelSpec): String? {
         // Schema-driven: the "google_service" capability is what the Google-services toggle

@@ -48,7 +48,8 @@ class BenchmarkEngine(
         appStateManager.setVoiceState(VoiceState.BENCHMARKING)
         appStateManager.clearBenchmarkResults()
 
-        // 5 seconds dummy audio (silence — measures init + inference overhead)
+        // Dummy audio: silence, DUMMY_AUDIO_DURATION_MS long. A local model is loaded ahead of the
+        // clock, so what is timed is the transcription.
         val dummyAudio = ByteArray(SAMPLE_RATE * 2 * (DUMMY_AUDIO_DURATION_MS / 1000).toInt()) { 0 }
 
         val diagInfo = StringBuilder()
@@ -57,10 +58,9 @@ class BenchmarkEngine(
         // --- 1. HARDWARE INFO ---
         diagInfo.append("--- HARDWARE CAPABILITIES ---\n")
         // getSystemInfo() is a native method, so the Whisper libraries have to be loaded before it
-        // is reached. Nothing loads them at startup — they are downloaded on demand and loaded when
-        // Whisper is actually used — so calling it cold threw an UnsatisfiedLinkError that took the
-        // whole app down from a settings button. The other two callers (WhisperCppSttEngine,
-        // GpuProbeService) already load first; this one didn't.
+        // is reached. They are loaded together with a Whisper model, so with another voice engine
+        // selected they may not be in this process yet, and a call without them throws an
+        // UnsatisfiedLinkError that nothing on the way up to the settings button catches.
         val whisperLibDir = com.voxapps.commander.data.remote.WhisperEngineManager.libDir(context).absolutePath
         diagInfo.append(
             if (WhisperLib.load(whisperLibDir)) WhisperLib.getSystemInfo()
@@ -68,7 +68,7 @@ class BenchmarkEngine(
         )
         diagInfo.append("\n")
 
-        // --- 2. VULKAN STATUS ---
+        // --- 2. WHISPER GPU STATUS ---
         diagInfo.append("--- WHISPER VULKAN COMPATIBILITY ---\n")
         if (snapshot.whisperGpuIncompatible) {
             diagInfo.append("Status: INCOMPATIBLE (GPU crashes during Whisper inference)\n")
@@ -215,7 +215,7 @@ class BenchmarkEngine(
     private suspend fun runVoskBenchmark(modelId: String, modelLabel: String, langCode: String, audioData: ByteArray) {
         try {
             val engine = VoskSttEngine(context)
-            // Engines no longer load themselves on first use, so the benchmark must load the model
+            // This engine does not load itself on first use, so the benchmark must load the model
             // it means to measure — and it measures *this* model, not whichever one is selected.
             val spec = com.voxapps.commander.domain.engine.EngineSpecs.build(
                 context, settingsRepo, engine.engineKey, modelId, langCode, langCode
@@ -270,13 +270,12 @@ class BenchmarkEngine(
     }
 
     /**
-     * Both backends, two cases each. CPU always runs; GPU runs unless the device is already
-     * ruled out (then a symmetric "Skipped" row, like whisper's). Everything goes through the
-     * one shared interpreter (its mutex the sole serializer), never a second instance loading
-     * the same multi-GB model. The prompt-eval / decode split — where the backends differ most —
-     * is written to the detailed report; the table row carries the total.
-     */
-    /**
+     * With llama.cpp: both backends, two cases each. The CPU cases always run, the GPU cases unless
+     * the device is already ruled out (then a symmetric "Skipped" row, like whisper's). Everything
+     * goes through the one shared interpreter (its mutex the sole serializer), never a second
+     * instance loading the same multi-GB model. The prompt-eval / decode split — where the backends
+     * differ most — is written to the detailed report; the table row carries the total.
+     *
      * The CPU/GPU pair and its per-stage token timings come from llama.cpp's own instrumentation,
      * so an engine on another backend is measured the only way it can be: one CPU row per case,
      * timed end to end. Reporting a GPU row it has no path for would be an invented measurement.

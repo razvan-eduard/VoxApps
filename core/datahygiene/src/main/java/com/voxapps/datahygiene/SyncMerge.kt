@@ -31,12 +31,13 @@ data class SyncMergePlan<T>(
  *
  * - A remote entry whose uid isn't in [local] is a straight insert.
  * - A remote entry whose uid IS present locally only wins if its `updatedAt` is strictly newer — a
- *   tie or an older remote value is silently ignored (the peer will self-correct on its own next
- *   sync, since both sides exchange deltas symmetrically in the same session).
+ *   tie or an older remote value is silently ignored. The side with the older value gets the newer
+ *   one where the other's delta carries it; on a tie each side keeps its own.
  * - A remote tombstone only deletes a uid that's still present locally — deleting something already
  *   gone (or never synced here at all) is a silent no-op, not an error.
- * - A tombstone wins over an update for the same uid within the same delta (an edit-after-delete
- *   race across two independent syncs is a known, accepted v1 limitation).
+ * - A tombstone wins over an update for the same uid within the same delta. No deletion time is
+ *   weighed: a tombstone also deletes a row that was edited here after the peer deleted it, and an
+ *   entry brings back a row that was deleted here.
  */
 fun <T> SyncIdentity<T>.planMerge(
     local: List<T>,

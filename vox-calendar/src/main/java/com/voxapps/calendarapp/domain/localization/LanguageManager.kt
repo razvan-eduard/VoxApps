@@ -1,7 +1,7 @@
 package com.voxapps.calendarapp.domain.localization
 
 /**
- * The implementation lives in :core:i18n — one loader, one plural convention, six apps. The alias
- * keeps this app's historical import path alive so call sites did not have to move.
+ * The implementation lives in :core:i18n — one loader and one plural convention for every Vox app.
+ * The alias gives it a path in this app's own package, the one the call sites here import.
  */
 typealias LanguageManager = com.voxapps.i18n.LanguageManager

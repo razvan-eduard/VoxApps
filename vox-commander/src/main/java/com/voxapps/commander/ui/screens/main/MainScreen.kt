@@ -168,7 +168,7 @@ fun MainScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Show transcription only, "Recording" status is now handled visually by the button
+                // Show transcription only: the button shows the recording state by its colour
                 Text(
                     text = if (isProcessing && transcription.isEmpty()) "" else transcription,
                     style = MaterialTheme.typography.bodyMedium

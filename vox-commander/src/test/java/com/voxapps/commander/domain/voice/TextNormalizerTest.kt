@@ -144,9 +144,9 @@ class TextNormalizerTest {
     /**
      * A language the file declares works without the code being told about it.
      *
-     * The loader walked a list of four language codes written beside it, so adding a fifth to
-     * normalization.json — including from a repository-served copy — silently normalised nothing
-     * for it, which looks exactly like the rules being wrong.
+     * A loader with a list of languages of its own would skip one that only normalization.json
+     * names, and the text would come out without that language's rules, which looks exactly like
+     * the rules being wrong.
      */
     @Test
     fun `a language the file declares is loaded without being listed in code`() {

@@ -5,18 +5,19 @@ import androidx.compose.ui.graphics.toArgb
 import kotlin.random.Random
 
 /**
- * Shared color math + preset palette for every satellite's category/layer color picker
- * (vox-notes, vox-expenses, vox-calendar previously each carried a byte-for-byte copy of this).
- * No Compose dependency, so the data layer of any app can pick a color without a UI dependency.
+ * Shared color math + preset palette for the category/layer color pickers of vox-notes,
+ * vox-expenses and vox-calendar. Picking a color takes and returns packed ARGB Longs, so the data
+ * layer of an app can do it without a Compose type in hand; [paletteColors], [toStored] and
+ * [fromStored] are where a Compose [Color] comes in.
  */
 object VoxColorPalette {
 
     /** Number of presets, and the fixed hue step between them — generated rather than hand-picked
-     *  hex values, so every pair is guaranteed exactly [PRESET_HUE_STEP] apart instead of relying on
-     *  named colors (red/brown/deep-orange etc.) that can drift close together in hue despite looking
-     *  distinct by name; [PRESET_SATURATION]/[PRESET_VALUE] match the same vivid, mid-brightness style
-     *  [unusedOrRandomColor]'s fallback phase already generates, so presets and generated colors are
-     *  visually consistent with each other. */
+     *  hex values, so no two are closer than [PRESET_HUE_STEP] (give or take the rounding of a color
+     *  channel), where named colors (red/brown/deep-orange etc.) can drift close together in hue
+     *  despite looking distinct by name; [PRESET_SATURATION]/[PRESET_VALUE] match the same vivid,
+     *  mid-brightness style [unusedOrRandomColor]'s fallback phase already generates, so presets
+     *  and generated colors are visually consistent with each other. */
     private const val PRESET_COUNT = 10
     private const val PRESET_HUE_STEP = 360f / PRESET_COUNT
     private const val PRESET_SATURATION = 0.55f
@@ -26,9 +27,9 @@ object VoxColorPalette {
         hsvToArgb(hue = index * PRESET_HUE_STEP, saturation = PRESET_SATURATION, value = PRESET_VALUE)
     }
 
-    /** Random-hue candidates sampled per call to [unusedOrRandomColor] — the one farthest in hue
-     *  from every existing color wins, so two fresh random colors don't end up looking near-identical
-     *  just by chance. */
+    /** Random-hue candidates sampled for each color that [unusedOrRandomColor] generates — of those
+     *  far enough from the preceding color, if any, the one farthest in hue from every existing color
+     *  wins, so two fresh random colors don't end up looking near-identical just by chance. */
     private const val RANDOM_HUE_CANDIDATES = 24
 
     /** How far in hue (of 360°) a freshly generated color must land from [unusedOrRandomColor]'s
@@ -129,10 +130,10 @@ object VoxColorPalette {
      * A packed ARGB int widened to Long for storage.
      *
      * Masked to the low 32 bits rather than a plain `Int.toLong()` widening, which sign-extends the
-     * alpha byte into a large negative Long — numerically different from the positive literals in
-     * [presets] for the very same colour, so a stored colour would stop matching the preset it came
-     * from and no swatch would show as selected. Every app repeated this pair with the same comment;
-     * it belongs beside the palette whose encoding it is.
+     * alpha byte into a large negative Long — numerically different from the positive values in
+     * [presets] for the very same colour. A stored colour would then stop matching the preset it came
+     * from: the picker would draw it as a custom one ahead of the presets, and [unusedOrRandomColor]
+     * could hand that preset out again.
      */
     fun toStored(color: Color): Long = color.toArgb().toLong() and 0xFFFFFFFFL
 

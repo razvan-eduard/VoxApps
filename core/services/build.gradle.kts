@@ -1,10 +1,10 @@
 plugins {
     alias(libs.plugins.android.library)
+    id("voxapps.android")
 }
 
 android {
     namespace = "com.voxapps.services"
-    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
@@ -26,7 +26,6 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
-    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 // SchemaSigningKeyTest reads remote-schemas/signing-key.pub — a file outside this module, so Gradle

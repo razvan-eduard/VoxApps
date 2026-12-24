@@ -1,14 +1,13 @@
 package com.voxapps.commander.domain.intent.interpreter
 
 /**
- * An on-device LLM interpreter, of which there is now more than one.
+ * An on-device LLM interpreter, one implementation for each local backend.
  *
- * The suite ships two local backends with different characteristics, and every engine key the
- * schema marks `local_llm` names one of them through its `backend` field. This interface is what
- * lets the rest of the app hold "the on-device LLM" without naming a backend: [AiEngineResolver]
- * maps a key to the implementation whose [backendId] matches, and callers that used to reach for a
- * concrete class — the hook's failure text, the startup warm-up, the benchmark rows — ask here
- * instead.
+ * The backends have different characteristics, and an engine key the schema marks `local_llm` names
+ * the one it runs on through its `backend` field. This interface is what lets the rest of the app
+ * hold "the on-device LLM" without naming a backend: [AiEngineResolver] maps a key to the
+ * implementation whose [backendId] matches, and callers such as the hook's failure text and the
+ * startup warm-up ask here rather than for a concrete class.
  */
 interface LocalLlmEngine : SelectableModelEngine {
 
@@ -16,10 +15,10 @@ interface LocalLlmEngine : SelectableModelEngine {
     val backendId: String
 
     /**
-     * Why the last request produced nothing, in words a satellite app can show its user. Null when
-     * the last request succeeded, or when nothing has run yet. Failures on this path are ordinary
-     * (no model downloaded, engine busy, generation refused) and a bare "it failed" leaves the user
-     * with nothing to act on.
+     * Why the last [rawPrompt] produced nothing, in words a satellite app can show its user. Null
+     * when the last one succeeded, or when none has run yet; [processCommand] leaves it alone.
+     * Failures on this path are ordinary (no model downloaded, engine busy, generation refused) and
+     * a bare "it failed" leaves the user with nothing to act on.
      */
     val lastErrorReason: String?
 

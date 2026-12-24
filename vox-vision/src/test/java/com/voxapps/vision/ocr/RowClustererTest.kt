@@ -10,8 +10,8 @@ class RowClustererTest {
 
     @Test
     fun `column-first detector order becomes row order`() {
-        // The shape a real tabular invoice produced: the detector emitted the whole label column,
-        // then the whole value column, and every label arrived separated from its own figure.
+        // A table read column by column: the detector emits the whole label column, then the whole
+        // value column, and every label arrives separated from its own figure.
         val results = listOf(
             box("Total Factura", 0f, 0f),
             box("Sold Anterior", 0f, 30f),

@@ -17,35 +17,38 @@ object LlmTasks {
      *  vox-notes, where the equivalent auto-applies) — see [PendingCategoryMergeRepository]. */
     const val CATEGORY_DEDUPLICATION = "CATEGORY_DEDUPLICATION"
 
-    /** Expense list -> proposed duplicate groups. Confirmation-gated, mirrors vox-notes' dedup. */
+    /** Expense list -> proposed duplicate groups, mirrors vox-notes' dedup. The groups wait for
+     *  review unless a setting has them merged at once — see
+     *  [ExpenseDeduplicationRequestSender]. */
     const val EXPENSE_DEDUPLICATION = "EXPENSE_DEDUPLICATION"
 
-    /** A payment-app notification's title+text -> structured fields, or "not a payment" (discarded).
-     *  Strictest confirmation gate of all three input channels — there's no explicit user action at
-     *  all triggering this one. See [PendingNotificationExpenseRepository]. */
+    /** A payment-app notification's title+text -> structured fields, or "not a payment". Strictest
+     *  confirmation gate of all three input channels — there's no explicit user action at all
+     *  triggering this one. See [PendingNotificationExpenseRepository]. */
     const val NOTIFICATION_EXPENSE_PARSE = "NOTIFICATION_EXPENSE_PARSE"
 
     /** A photo attached to an ALREADY-SAVED expense (after the fact, e.g. the expense was created
-     *  from a voice utterance or an auto-accepted bank notification with no receipt). Vision runs OCR
-     *  against it headlessly (see [com.voxapps.ipc.VoxOcrRequest.imageUri]) exactly like a fresh scan
-     *  or a stub retry, then the LLM cleanup step here is the same [EXPENSE_SCAN_CLEANUP] shape — the
-     *  only difference is what happens to the reply: [com.voxapps.expenses.receiver.LlmResultReceiver]
-     *  stages every field (including line items) as a [com.voxapps.expenses.data.PendingFieldSuggestion]
-     *  for review-and-apply, instead of overwriting the record directly like retry does — this expense
-     *  may already have been reviewed/edited by the user, unlike a never-reviewed stub. */
+     *  from a voice utterance or an auto-accepted bank notification with no receipt). Vision runs
+     *  OCR against it headlessly (see [com.voxapps.ipc.VoxOcrRequest.imageUri]); a request that
+     *  comes straight from a live capture has the text of its reply instead (see
+     *  [EXPENSE_ATTACHMENT_CAPTURE]). Then the LLM cleanup asks for the JSON shape of
+     *  [EXPENSE_SCAN_CLEANUP], with the line items whatever the level and the engine are (see
+     *  [ExpenseScanCleanupRequestSender.sendLineItemsRescan]).
+     *  [com.voxapps.expenses.receiver.LlmResultReceiver] writes none of the reply to the record: it
+     *  stages the line items and each other field that differs, all but the direction, as a
+     *  suggestion (see `:core:suggestions`) for review-and-apply — this expense may already have
+     *  been reviewed/edited by the user, unlike a never-reviewed stub. */
     const val EXPENSE_LINEITEMS_RESCAN = "EXPENSE_LINEITEMS_RESCAN"
 
     /** Live Vision capture for an "add an attachment" action — one launch, one reply, possibly
-     *  carrying several photos at once (see [com.voxapps.ipc.VoxOcrRequest.multiShotEnabled] and
+     *  carrying several photos at once (see [com.voxapps.ipc.VoxOcrRequest.captureMode] and
      *  [com.voxapps.attachments.ui.rememberVisionCaptureLauncher]). Never reaches Commander/
      *  LlmResultReceiver directly — [com.voxapps.expenses.receiver.OcrResultReceiver] stages every
-     *  returned photo under one shared groupId (if there's more than one) and commits AttachmentEntity
-     *  rows; whichever photos didn't already get OCR'd live (always true for a multi-shot reply — see
-     *  that field's doc comment) get a follow-up headless OCR pass via
-     *  [com.voxapps.expenses.domain.llm.ExpenseScanRequestSender.sendHeadlessRescan], reusing the same
-     *  wait-and-combine mechanism a manual rescan already uses. Task string shape:
-     *  "$EXPENSE_ATTACHMENT_CAPTURE:$expenseId" — always an already-saved expense; a not-yet-saved
-     *  record's attachments still use the older system-camera capture path, out of scope here. */
+     *  returned photo and commits AttachmentEntity rows, several shots of one document under one
+     *  shared groupId. The reply carries the text of each photo or of the whole, so no photo needs
+     *  an OCR pass of its own, and a request made from that text goes out as
+     *  [EXPENSE_LINEITEMS_RESCAN]. Task string shape: "$EXPENSE_ATTACHMENT_CAPTURE:$expenseId" —
+     *  always an already-saved expense. */
     const val EXPENSE_ATTACHMENT_CAPTURE = "EXPENSE_ATTACHMENT_CAPTURE"
 
     /** A screenshot of the notification shade, OCR'd to recover the figures a redacted delivery

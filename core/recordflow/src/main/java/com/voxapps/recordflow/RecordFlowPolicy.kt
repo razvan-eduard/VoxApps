@@ -4,8 +4,10 @@ package com.voxapps.recordflow
  * What the device established on its own, before anything was asked of a model.
  *
  * [usable] is the floor: whether there is enough here to be worth keeping at all — an amount for an
- * expense, a body for a note. Below it there is no record to write and nothing to review, and the
- * capture ends silently, which is what makes a promotional message harmless.
+ * expense, a body for a note. Below it there is no record to write and nothing to review, so at the
+ * level that sends nothing the flow drops the capture, which is what makes a promotional message
+ * harmless there; whether the person hears of it is up to the caller, which gets
+ * [RecordFlow.Outcome.Discarded]. At any other level the decision is to ask the model.
  *
  * [complete] is the ceiling: whether everything the record needs was *proved*, not merely present.
  * A field that had to be assumed does not count, because the whole point of the distinction is that
@@ -26,8 +28,8 @@ enum class Decision {
     /** Write the record now. */
     COMMIT,
 
-    /** Keep it where a person decides — the answer whenever something is unproven and no model
-     *  will be asked. */
+    /** Keep it where a person decides — the answer for a usable reading with something unproven
+     *  where no model is asked, and for a proved one that may not be written without review. */
     QUEUE_FOR_REVIEW,
 
     /** Compose the satellite's prompt and send it; the reply arrives later. */
@@ -40,19 +42,17 @@ enum class Decision {
 /**
  * The one switch, as a function of what is known — the same for every satellite and every input.
  *
- * This existed three times before it existed once, in three shapes that disagreed: the scan created
- * a record whenever it had a total, the notification channel queued or created depending on a
- * setting, and voice had no offline branch at all. The disagreements were not decisions anybody
- * made; they were what each path happened to grow. Written down in one place, the rule turns out to
- * be short, and the differences between satellites turn out to live entirely in what they can prove
- * — which is the input to this function, not part of it.
+ * What differs between them is the input to this function, not part of it: the level that was
+ * chosen, what the device could prove, and whether even a proved reading waits for a person.
  */
 object RecordFlowPolicy {
 
     /**
      * @param autoAcceptWhenProven whether a fully proved reading may be written without review.
-     *  Off, everything still passes a person — which some channels want permanently: a notification
-     *  was never a deliberate action by anyone.
+     *  Off, a reading that would be written goes to a person instead, which suits a channel that
+     *  nobody triggered on purpose, as a notification is. A model's answer is another matter: a
+     *  reply never passes this function, so a flow that wants it reviewed as well asks the same
+     *  question in its `commit`.
      */
     fun decide(
         level: LlmLevel,
@@ -60,7 +60,7 @@ object RecordFlowPolicy {
         autoAcceptWhenProven: Boolean = true
     ): Decision = when (level.asks) {
         // Nothing may be sent, so what was not proved is a person's to answer. A reading below the
-        // floor leaves nothing to review either, and the capture ends without a trace.
+        // floor leaves nothing to review either, and the flow drops the capture.
         AskScope.NOTHING -> when {
             !reading.usable -> Decision.DISCARD
             reading.complete && autoAcceptWhenProven -> Decision.COMMIT

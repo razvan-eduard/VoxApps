@@ -5,8 +5,9 @@
          it into files/attachments/ — see :core:attachments' CameraCapture.kt. -->
     <cache-path name="camera" path="camera/" />
     <!-- Staged receipt images (filesDir/receipts/rec_<uuid>.jpg) — granted to Commander for the
-         multimodal photo attachment (section 7 of the collapsed voice-command plan). -->
+         multimodal photo attachment, and to Vision for a new reading. -->
     <files-path name="receipts" path="receipts/" />
-    <!-- Manually-added extra attachments beyond the original receipt scan — see :core:attachments. -->
+    <!-- The attachments of an expense, the pages of a scan among them — see :core:attachments. And,
+         while Vision reads it, the screenshot of the notification shade (see ShadeOcrBridge). -->
     <files-path name="attachments" path="attachments/" />
 </paths>

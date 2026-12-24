@@ -27,16 +27,17 @@ object PdfPageRenderer {
     // PDF geometry is in points (1/72 inch); ~300dpi is where OCR stops gaining from more pixels.
     private const val TARGET_SCALE = 300f / 72f
 
-    // Small enough that the OCR detection stage's input tensor stays modest (a full-bleed render is
-    // never downscaled by the engine's own 4000px clamp, so THIS is the only thing bounding that
-    // tensor), large enough to out-resolve any camera capture on crisp vector text: ~187dpi for A4.
-    // Measured the hard way — 3000px renders fed sequentially drove a 2.5GB device into swap-thrash
-    // watchdog reboots when the caller's own UI held page bitmaps at the same time.
+    // Small enough that the OCR detection stage's input tensor stays modest: the engine's own clamp
+    // on the long edge lies above this cap and never downscales a render, so THIS is what bounds
+    // that tensor for every page it scales down, A4 included. A lower cap leaves OCR fewer pixels
+    // for each character. A higher one can run a low-RAM device out of memory when renders are fed
+    // one after the other while the caller's own UI holds page bitmaps.
     private const val MAX_LONG_EDGE_PX = 2200
 
     /** Renders `filesDir/<dirName>/<pdfFileName>` into `att_<uuid>.jpg` siblings, one per page in
-     *  page order, and returns their filenames. Null when the document can't be opened or no page
-     *  renders (corrupt or password-protected input) — any pages already written are cleaned up. */
+     *  page order, and returns their filenames. Null when the document can't be opened (corrupt or
+     *  password-protected input), has no page, or a page throws while it is rendered or written —
+     *  the pages staged ahead of that one are deleted. */
     fun renderToStagedJpegs(
         context: Context,
         dirName: String,
@@ -71,8 +72,8 @@ object PdfPageRenderer {
                                     bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                                 }
                             } finally {
-                                // One page's pixels in memory at a time — a loop that left N page
-                                // bitmaps to the GC is exactly what once killed the OCR batch path.
+                                // One page's pixels in memory at a time: left to the GC, the bitmaps of
+                                // several pages can pile up and run the process out of memory.
                                 bitmap.recycle()
                             }
                             staged.add(fileName)

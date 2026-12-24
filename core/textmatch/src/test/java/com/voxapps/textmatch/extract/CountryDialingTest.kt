@@ -6,7 +6,7 @@ import org.junit.Test
 
 class CountryDialingTest {
 
-    /** The label the feature met in the wild: a .ro site beside a national number. */
+    /** A label with a .ro site beside a national number: the site says which prefix completes it. */
     @Test
     fun `the document's own domain completes its phone number`() {
         val tld = CountryDialing.tldOf("www.biovita.ro")
@@ -44,7 +44,7 @@ class CountryDialingTest {
         assertNull(CountryDialing.internationalize(null, dial))
     }
 
-    /** The general rule drops the national trunk zero — +40 748…, not +40 0748…. */
+    /** The general rule drops the national trunk zero — +40 7…, not +40 07…. */
     @Test
     fun `the trunk zero is dropped where the plan drops it`() {
         val ro = CountryDialing.dialOf("ro")!!

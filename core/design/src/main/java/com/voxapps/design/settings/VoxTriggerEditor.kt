@@ -50,12 +50,12 @@ data class TriggerEditorStrings(
  * A trigger, edited as what it is: alternatives, each a set of things that must all hold.
  *
  * Sum of products — OR between groups, AND inside one. That shape is not a generalisation for its
- * own sake; it is what people write. "Lidl or Carrefour" is two alternatives of one condition each,
- * "Lidl in Cluj" is one alternative of two, and "(Lidl and Cluj) or Carrefour" needs both at once —
- * which a single AND/OR switch on the rule cannot express at all.
+ * own sake; it is what people write. "Shop A or shop B" is two alternatives of one condition each,
+ * "shop A in town C" is one alternative of two, and "(shop A and town C) or shop B" needs both at
+ * once — which a single AND/OR switch on the rule cannot express at all.
  *
  * The same field may appear as often as it needs to. A structure keyed by field could hold only the
- * last mention, which is why asking for two shops was impossible before this.
+ * last mention, and no rule could then ask for two shops.
  *
  * Which fields exist is the caller's: this module has no knowledge of any app's records, exactly as
  * the duplicate-rule engine has none.

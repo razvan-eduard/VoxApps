@@ -10,11 +10,10 @@ import kotlinx.coroutines.SupervisorJob
 /**
  * Shared, process-lifetime coroutine scopes for fire-and-forget work.
  *
- * Replaces ad-hoc `CoroutineScope(Dispatchers.X).launch { }` sites, which were
- * non-cancelable and — lacking a [CoroutineExceptionHandler] — could crash the
- * whole process on an uncaught exception. Each scope uses a [SupervisorJob] so a
- * failing child never cancels its siblings, and an exception handler that logs
- * and swallows, keeping the process alive.
+ * Each scope uses a [SupervisorJob] so a failing child never cancels its siblings,
+ * and an exception handler that logs and swallows, keeping the process alive. An
+ * ad-hoc `CoroutineScope(Dispatchers.X).launch { }` lacks a [CoroutineExceptionHandler],
+ * so an uncaught exception in it crashes the whole process.
  */
 object AppScope {
     private const val TAG = "AppScope"

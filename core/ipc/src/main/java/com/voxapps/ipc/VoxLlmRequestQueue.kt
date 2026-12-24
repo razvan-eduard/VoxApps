@@ -10,14 +10,15 @@ import java.util.UUID
  * recovered by a later [retryStale] pass instead of vanishing outright.
  *
  * `FLAG_INCLUDE_STOPPED_PACKAGES` (set below, and on [VoxAppsDiscovery.ping]) does handle the
- * stopped-app case — measured, see that function. What it cannot cover is the rest of why a
+ * stopped-app case, see that function. What it cannot cover is the rest of why a
  * fire-and-forget broadcast goes unanswered: there is no delivery confirmation at all, the target
  * may be mid-reinstall, or its process may die after receiving the request but before replying.
  * Those are what the queue exists for; the flag narrows the window rather than closing it. A fresh
- * request id rides along as a new trailing segment of [VoxLlmRequest.task] — [VoxLlmResult.task]
- * already round-trips its input verbatim (Commander never interprets it), so this needs no changes
- * on Commander's side. Callers extract that trailing segment from a reply via [splitRequestId] before
- * feeding the (now un-tagged) task string into their existing parsing, then call [markFulfilled].
+ * request id rides along as a trailing segment of [VoxLlmRequest.task] — [VoxLlmResult.task]
+ * round-trips its input verbatim (Commander never interprets it), so Commander need not know of it.
+ * Callers extract that trailing segment from a reply via [splitRequestId] before feeding the
+ * un-tagged task string into their own parsing, then call [markFulfilled] once the reply settles
+ * the request.
  *
  * [sender] defaults to a real broadcast but is an injectable seam — the queue's actual bookkeeping
  * (what gets persisted, which rows count as stale, when a row is removed) is unit-testable against a
@@ -40,13 +41,13 @@ class VoxLlmRequestQueue(
     ): String {
         // One pending row per (source, target, task). Every capture path that can rediscover the
         // same work — a listener reconnect, a manual force-check, a periodic sweep — funnels
-        // through here, and each used to mint a fresh requestId for it: the same notification
-        // could hold several live rows at once, each independently processed, each independently
-        // answered. Re-sending the stored row instead keeps delivery durable (that is the send
-        // below) without multiplying the request. The task string is the identity because callers
-        // already encode what the request is about in it (notification key, expense id, ...);
-        // rows past the retry cap dedupe too — an explicit re-enqueue is exactly the manual
-        // retry that should reach a dormant row.
+        // through here. With a fresh requestId each time, the same notification would hold several
+        // live rows at once, each independently processed, each independently answered. Re-sending
+        // the stored row instead keeps delivery durable (that is the send below) without
+        // multiplying the request. The task string is the identity because callers already encode
+        // what the request is about in it (notification key, expense id, ...); rows past the retry
+        // cap dedupe too — an explicit re-enqueue is exactly the manual retry that should reach a
+        // dormant row.
         val duplicate = dao.getAll().firstOrNull { row ->
             row.targetPackage == targetPackage &&
                 VoxLlmRequest.fromJson(row.payloadJson)?.let {
@@ -85,10 +86,6 @@ class VoxLlmRequestQueue(
         return requestId
     }
 
-    /** Deletes the pending row once a reply has been received for [requestId] — called regardless of
-     *  whether Commander's reply was success or error, since either is a *definitive* answer, not a
-     *  delivery failure; only a missing reply should ever be retried. Idempotent: a requestId with no
-     *  matching row (already removed by a retry race, or never tracked) is a silent no-op. */
     /**
      * Whether [requestId] is still waiting for an answer.
      *
@@ -103,6 +100,11 @@ class VoxLlmRequestQueue(
     suspend fun isPending(requestId: String?): Boolean =
         requestId == null || dao.getByRequestId(requestId) != null
 
+    /** Deletes the pending row of [requestId], which ends its re-sending — called once a reply
+     *  settles the request. Whether an error reply does is the caller's to say: most take it for a
+     *  *definitive* answer, not a delivery failure, while Expenses' notification capture takes it
+     *  for an outage and leaves the row to the retry worker. Idempotent: a requestId with no
+     *  matching row (already removed by a retry race, or never tracked) is a silent no-op. */
     suspend fun markFulfilled(requestId: String) {
         dao.deleteByRequestId(requestId)
     }
@@ -165,12 +167,12 @@ class VoxLlmRequestQueue(
         /** How long a row may sit unanswered before the periodic worker re-dispatches it. */
         val DEFAULT_STALE_AFTER_MILLIS: Long = java.util.concurrent.TimeUnit.MINUTES.toMillis(5)
 
-        /** At the workers' 15-minute cadence this is roughly 12.5 hours of retrying before a row is
-         *  left dormant — not deleted, so it stays inspectable — rather than retried forever.
+        /** At the retry worker's cadence this is hours of retrying before a row is left dormant —
+         *  not deleted, so it stays inspectable — rather than retried forever.
          *
-         *  Defaults live here rather than in each app's worker because they are policy of *this*
-         *  queue: all three satellites had identical private copies, so a change to the retry budget
-         *  had to be made in three places or silently diverge. */
+         *  Defaults live here rather than in each app because they are policy of *this* queue: with
+         *  a copy in each satellite, a change to the retry budget has to reach every copy, or they
+         *  silently diverge. */
         const val DEFAULT_MAX_ATTEMPTS = 50
 
         private fun defaultSend(context: Context, request: VoxLlmRequest, targetPackage: String) {

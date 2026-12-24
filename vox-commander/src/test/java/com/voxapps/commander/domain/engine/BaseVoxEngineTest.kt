@@ -91,8 +91,7 @@ class BaseVoxEngineTest {
 
     @Test
     fun `concurrent loads of the same spec load once`() = runTest {
-        // The property VoskSttEngine lacks today: its check-then-act has no lock, so two callers can
-        // both observe "not loaded" and both load.
+        // Without the lock in load() two callers could both observe "not loaded" and both load.
         val gate = CompletableDeferred<Unit>()
         val engine = FakeEngine(gate = gate)
         val s = spec()

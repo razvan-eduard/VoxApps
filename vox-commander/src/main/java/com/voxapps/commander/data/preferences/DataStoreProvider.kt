@@ -6,8 +6,8 @@ import androidx.datastore.preferences.core.Preferences
 import com.voxapps.preferences.VoxDataStore
 
 /**
- * This app's settings store. Only the name lives here now; the instance-per-file caching that every
- * app used to re-implement is in [VoxDataStore].
+ * This app's settings store. Only the name lives here; the instance-per-file caching is in
+ * [VoxDataStore], which every app uses.
  *
  * STORE_NAME is the on-disk identity of the user's settings and must never change.
  */

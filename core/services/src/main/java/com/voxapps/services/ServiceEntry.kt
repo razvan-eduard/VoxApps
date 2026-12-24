@@ -5,15 +5,14 @@ package com.voxapps.services
  *
  * The same idea arrives in three shapes across the apps: an engine key to look up in the model
  * registry, a provider name to look up in the search registry, and an object parsed straight out of
- * a schema. Every screen that offered a choice between them re-derived the same four facts its own
- * way — what to call it, whether it needs a credential, where to get one, what to probe — and no
- * shared component could ask "do you need a key?" without first knowing which registry the item came
- * from. This is that question, asked once.
+ * a schema. A screen that offers a choice between them needs the same facts of each — what to call
+ * it, whether it needs a credential, where to get one, what to probe — and through this a shared
+ * component can ask "do you need a key?" without knowing which registry the item came from.
  *
  * **Declarations only.** What a service *is* belongs here; what is currently true about it does not.
  * The stored credential, whether a model is on disk, whether this particular device can run it —
- * those stay live lookups at the call site. A snapshot of them inside an entry is how a screen once
- * came to test the credential the registry had last been handed rather than the one on screen.
+ * those stay live lookups at the call site. A snapshot of them inside an entry goes stale: a test
+ * would then use the credential the registry was last handed rather than the one on screen.
  */
 interface ServiceEntry {
 
@@ -64,7 +63,7 @@ interface ServiceEntry {
 
 /** How a service runs, which decides what can be said about it and what can be asked of it. */
 enum class ServiceRuntime {
-    /** Answered over the network; needs a credential, and can be probed. */
+    /** Answered over the network: it can be probed, and may need a credential first. */
     CLOUD,
 
     /** A downloadable artefact on disk — the engine picks up a file the user chose. */

@@ -54,7 +54,7 @@ class AppStateManagerTest {
         mockkObject(RemoteModelRegistry)
         every { RemoteModelRegistry.isZipEngine(any()) } returns false
         every { RemoteModelRegistry.isLlmEngine(any()) } returns false
-        // The engine's own declaration is what readiness now asks about — a cloud or OS-supplied
+        // The engine's own declaration is what readiness asks about — a cloud or OS-supplied
         // engine has nothing to have on disk, a local one needs a model or an import.
         every { RemoteModelRegistry.runtimeOf(any()) } returns EngineRuntime.LOCAL_FILE
         every { RemoteModelRegistry.runtimeOf(Strings.Processors.GOOGLE) } returns EngineRuntime.ANDROID_LOCAL

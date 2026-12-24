@@ -6,18 +6,17 @@ private const val TAG = "FieldCleaner"
 
 /**
  * The one shared predicate every satellite's LLM-reply parser and [RecordSanitizer] implementation
- * should route nullable/required string fields through, instead of reinventing it per app (which is
- * exactly how this module came to exist — three independent, inconsistent reimplementations of "is
- * this string actually garbage" were found across vox-expenses/vox-calendar/vox-notes, one of them
- * with no guard at all).
+ * should route nullable/required string fields through, instead of reinventing it per app: separate
+ * copies drift, and the same string then counts as garbage in one app and as a value in the next.
  *
  * Treats all of the following as "no real value":
  *  - blank/whitespace-only
  *  - the literal string "null" (case-insensitive) — models sometimes emit this instead of a real
  *    JSON null; a bare `org.json.JSONObject.optString()` call doesn't catch it either way, since a
  *    genuine JSON null round-trips through `JSONObject.NULL.toString()` as the string "null" too —
- *    see [optCleanString] for the JSON-specific half of this fix
- *  - pure punctuation/whitespace with no actual letters or digits (e.g. ".", ";", "-")
+ *    see [optCleanString] for the JSON-specific half
+ *  - anything without a single letter or digit: pure punctuation (e.g. ".", ";", "-"), and also a
+ *    lone symbol or emoji
  *
  * [fieldName]/[recordLabel] are optional, log-only context (e.g. "vendor" / "Expense#123") — they
  * never affect the cleaning decision, only what gets logged when a value is actually discarded.

@@ -105,10 +105,10 @@ class AppSettingsTest {
     }
 
     /**
-     * A model imported for a language nobody listed is still a model the user imported.
+     * A model stored for a language nobody listed is still a model the user imported.
      *
-     * The caller walked a written-down list of four languages and asked for each, so anything
-     * outside it was stored and never read back — the path was there, and nothing went looking.
+     * So the languages come from the stored keys. With a written-down list of languages to ask for,
+     * anything outside it would be stored and never read back.
      */
     @Test
     fun `custom model paths are found for every language stored, not a listed few`() {

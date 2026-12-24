@@ -45,9 +45,7 @@ fun BenchmarkSettingsTab(
 
     appStateManager: AppStateManager,
     refreshTrigger: Int = 0,
-    /** Rendered as the list's first entry, inside the same scroll surface — how the Backup &
-     *  Diagnostics page stacks the backup card above the diagnostics without nesting a second
-     *  scrollable. */
+    /** Not rendered: the list below has no entry for it, and no caller passes one. */
     header: (@Composable () -> Unit)? = null
 ) {
         val languageManager = LocalLanguageManager.current
@@ -139,11 +137,11 @@ fun BenchmarkSettingsTab(
         }
 
         item {
-            // Grouped by the engine each library belongs to, and titled from the registry — the
-            // same name the engine has everywhere else, in the user's language. This was three
-            // hardcoded filters against three invented category names, with three hardcoded English
-            // titles beside them, so an engine's libraries could only be grouped by editing here.
-            // Anything belonging to no single engine keeps its own group at the end.
+            // Grouped by the engine each library belongs to, and titled from the registry with the
+            // name the engine pickers show: translated when the engine's label_key has a
+            // translation, else the label in the schema. So the libraries of a further engine are
+            // grouped without an edit here. Anything belonging to no single engine keeps its own
+            // group at the end.
             val byEngine = nativeLibsStatus.filter { it.category.isNotBlank() }.groupBy { it.category }
             val otherLibs = nativeLibsStatus.filter { it.category.isBlank() }
 

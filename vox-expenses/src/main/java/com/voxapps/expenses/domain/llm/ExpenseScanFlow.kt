@@ -193,10 +193,12 @@ class ExpenseScanFlow(
         val category = container.expensesRepository.defaultCategory()
         // What settles a currency spelling that names several — see CurrencyCodes.
         val accountCurrencies = container.expensesRepository.bankAccounts.first().map { it.currencyCode }
-        // The same names, read the same way a message's are — see CapturedNames. A shop this device
-        // has listed outranks the header's guess, because being named is stronger than being first
-        // on the page; the bank has no other deterministic source at all, and without this a scan
-        // gave none unless somebody asked a model.
+        // The names on the page that this app's lists hold, the lists a message is read against
+        // too — see CapturedNames. A shop this device has listed outranks the header's guess,
+        // because being named is stronger than being first on the page. For the bank, what else
+        // asks no model is the letterhead of a transfer slip, and a card or account number that is
+        // on file and so brings the bank of its account. Without this, a page that merely prints
+        // the name of a bank gives none unless a model is asked.
         val named = CapturedNames.of(
             proved.plainText,
             FieldVocabularies.vocabularies(context.applicationContext, settings)

@@ -10,18 +10,17 @@ import org.junit.Test
  *
  * Two shapes meet here that no other fixture has. The name of each dish is printed on its own line
  * with the figures below it, so a row has no description beside its numbers. And the foot carries a
- * courtesy table — 10%, 12%, 15% — whose every column is captioned "Total" and whose every figure
- * exceeds what was actually charged, so a document that states one total in fact states four.
+ * courtesy table whose row captioned "Total" prints one figure per suggested tip, each of them
+ * above what was actually charged, so a document that states one total in fact states four.
  *
- * The fixture is the text one photograph of that bill produced through this app's own OCR, kept as it
- * came: "Ora" read as "0ra", "lipoveneasca" as "1ipoveneasca", "0.3l" as "0.31", and the geometric
- * reconstruction below the marker interleaving names from adjacent rows.
+ * The fixture is the text that recognition gives for that bill, layout and OCR errors kept and the
+ * waiter's name invented: letters read as digits, and dish names interleaved in the reconstruction.
  *
  * Its column rules are worth reading closely, because they are why the row pattern is shaped the way
  * it is. The same bar, printed the same way down one page, survives recognition three different ways:
- * kept ("1.00| 16.00|"), absorbed onto the figure it touches ("19.001"), and lost altogether
- * ("36.00 72.00"). A pattern that assumed any one of those would read part of a page and refuse the
- * rest, which is worse than refusing all of it.
+ * kept as a bar, absorbed onto the figure it touches as a trailing 1, and lost altogether. A
+ * pattern that assumed any one of those would read part of a page and refuse the rest, which is
+ * worse than refusing all of it.
  */
 class TwoLineRowReceiptReplayTest {
 

@@ -39,13 +39,14 @@ private const val TAG = "OcrResultReceiver"
 private const val CALENDAR_FILE_PROVIDER_AUTHORITY = com.voxapps.calendarapp.data.CalendarAttachments.FILE_PROVIDER_AUTHORITY
 
 /**
- * Calendar's end of Vision's generic OCR hook — two distinct task families, dispatched by prefix
+ * Calendar's end of Vision's generic OCR hook — distinct task families, dispatched by prefix
  * (not exact match, so a colon-suffixed task like an attachment capture's `:$entryId` still routes
- * correctly): [LlmTasks.CALENDAR_SCAN_CLEANUP] (the "Scan an event" flow — forwards the raw scanned
- * text to Commander's generic LLM hook for cleanup; the actual entry gets created when that cleanup
- * reply lands in [LlmResultReceiver]) and [LlmTasks.CALENDAR_ATTACHMENT_CAPTURE] (adding a photo to
- * an entry — always produceOCR=false here, so this just stages the photo(s) and commits
- * AttachmentEntity row(s), no LLM round-trip at all). Guarded by the shared
+ * correctly): [LlmTasks.CALENDAR_SCAN_CLEANUP] (the "Scan an event" flow — hands the raw scanned text
+ * to [CalendarScanFlow], which either asks Commander's generic LLM hook, whose reply lands in
+ * [LlmResultReceiver], or answers on the device), [LlmTasks.TODO_SCAN_CLEANUP] (a scan for a to-do
+ * list the task names, always through Commander) and [LlmTasks.CALENDAR_ATTACHMENT_CAPTURE] (adding
+ * a photo to an entry — this just stages the photo(s) and commits AttachmentEntity row(s), with no
+ * look at a text that comes along and no LLM round-trip at all). Guarded by the shared
  * `com.voxapps.vox.permission.OCR_RESULT` signature permission (declared once in `:core:ipc`).
  * Mirrors vox-notes' `OcrResultReceiver`.
  */
@@ -108,12 +109,12 @@ class OcrResultReceiver : BroadcastReceiver() {
             return
         }
 
-        // A batch Scan session's single reply (see VoxOcrRequest.CAPTURE_MODE_BATCH) — Vision now
-        // OCRs every photo itself before replying (see VoxOcrResult.rawTexts' doc comment for why:
-        // the old design sent imageUris only and expected this receiver to relaunch Vision once per
-        // photo afterward, which Android's background-execution restrictions silently block). Each
-        // (imageUri, text) pair becomes its own independent entry, same forwarding-to-Commander logic
-        // as a single-shot reply, just looped.
+        // A batch Scan session's single reply (see VoxOcrRequest.CAPTURE_MODE_BATCH) — Vision OCRs
+        // every photo itself before replying, since Android's background-execution restrictions
+        // silently block a relaunch of Vision from this receiver (see VoxOcrResult.rawTexts' doc
+        // comment). Each text that isn't blank goes through the same forwarding as a single-shot
+        // reply's, just looped. Vision leaves aiImageUri out of a batch reply, so none of them goes
+        // out with a photo.
         if (result.status == VoxOcrResult.STATUS_SUCCESS && result.rawText == null && result.rawTexts.isNotEmpty()) {
             val container = (context.applicationContext as CalendarApplication).container
             if (!VoxAppsDiscovery.isCommanderInstalled(context)) {
@@ -146,9 +147,9 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
 
         val container = (context.applicationContext as CalendarApplication).container
-        // Rare edge case (the Scan entry point itself already checks this before ever launching
-        // Vision) — Commander could still get uninstalled mid-scan. Nothing downstream can do
-        // anything without it, so skip straight to telling the user why.
+        // Rare edge case (the Scan entry points check this before the capture starts) — Commander
+        // could still get uninstalled mid-scan. The scan ends here without it, at the offline level
+        // too, so tell the user why.
         if (!VoxAppsDiscovery.isCommanderInstalled(context)) {
             Toast.makeText(context, container.languageManager.getString("commander_required_message"), Toast.LENGTH_SHORT).show()
             return
@@ -165,10 +166,10 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
     }
 
-    /** One scanned photo's text -> one new entry, forwarded to Commander's generic LLM hook for
-     *  cleanup (the entry itself gets created once that cleanup reply lands in [LlmResultReceiver]).
-     *  Shared by a single/stitch reply (exactly one call) and a batch reply (looped, one call per
-     *  accepted photo — see the batch branch above). */
+    /** One scanned text through [CalendarScanFlow] at the chosen scan level: the flow either asks
+     *  Commander's generic LLM hook for cleanup (its reply lands in [LlmResultReceiver]) or answers
+     *  on the device. Shared by a single/stitch reply (exactly one call) and a batch reply (looped,
+     *  one call per photo with text — see the batch branch above). */
     private suspend fun forwardScanToCommander(
         context: Context,
         container: CalendarContainer,
@@ -180,10 +181,10 @@ class OcrResultReceiver : BroadcastReceiver() {
         val settings = container.settingsRepository.getSnapshot()
         val language = settings.language
 
-        // No image-attached record equivalent here (unlike Expenses) and no retry mechanism, so the
-        // AI-attachment copy only ever needs to live long enough for this one call — staged into
-        // cache, not persisted. Gated on our own attachPhotoOnScan toggle and Vision having actually
-        // provided a downscaled copy in the first place.
+        // No image-attached record equivalent here (unlike Expenses), so the AI-attachment copy is
+        // staged into cache, not persisted. The queued request names it by URI, also when it is sent
+        // again; nothing here deletes the file. Gated on our own attachPhotoOnScan toggle and Vision
+        // having actually provided a downscaled copy in the first place.
         val attachmentUri = if (settings.attachPhotoOnScan) {
             aiImageUri?.let { aiUriString -> stageAndGrantAiCopy(context, aiUriString) }
         } else null
@@ -209,11 +210,10 @@ class OcrResultReceiver : BroadcastReceiver() {
         }
     }
 
-    /** One scanned photo's text -> one new to-do item in the already-known [listId] (baked into the
-     *  task string by the scan button in `ToDoListCard.kt`), forwarded to Commander's generic LLM hook
-     *  for cleanup — the item itself gets created once that cleanup reply lands in
-     *  [LlmResultReceiver]. No fuzzy list-matching needed here, unlike [forwardScanToCommander],
-     *  since the target list is already certain. */
+    /** One scanned text for the already-known [listId] (baked into the task string), forwarded to
+     *  Commander's generic LLM hook for cleanup — the item itself gets created once that cleanup
+     *  reply lands in [LlmResultReceiver]. No fuzzy list-matching needed here, unlike
+     *  [forwardScanToCommander], since the target list is already certain. */
     private suspend fun forwardTodoScanToCommander(context: Context, container: CalendarContainer, listId: Long, rawText: String) {
         val settings = container.settingsRepository.getSnapshot()
         container.pendingLlmRequestQueue.enqueueAndSend(
@@ -226,13 +226,12 @@ class OcrResultReceiver : BroadcastReceiver() {
         )
     }
 
-    /** Stages every returned photo and commits it as a real AttachmentEntity row — no OCR text
-     *  involved at all, Calendar never requests it for attachments (see [LlmTasks.
-     *  CALENDAR_ATTACHMENT_CAPTURE]'s doc comment). A 2+ photo reply (a stitch group — see
-     *  [com.voxapps.ipc.VoxOcrRequest.CAPTURE_MODE_STITCH]) shares one groupId and is marked
-     *  [AttachmentSource.STITCHED] so the zoom view only offers whole-group delete for it; a batch
-     *  reply's photos are independent (ungrouped, [AttachmentSource.MANUAL]) — mirrors vox-expenses'
-     *  OcrResultReceiver.handleAttachmentCapture. Task string shape:
+    /** Stages every returned photo and commits it as a real AttachmentEntity row. The OCR text that a
+     *  stitch or batch reply brings along is left out, since Calendar has no use for it on an
+     *  attachment (see [LlmTasks.CALENDAR_ATTACHMENT_CAPTURE]'s doc comment). The photos of a 2+
+     *  photo reply, stitch or batch alike, share one groupId and are marked
+     *  [AttachmentSource.STITCHED], so the zoom view only offers whole-group delete for them; a
+     *  single photo is ungrouped and [AttachmentSource.MANUAL]. Task string shape:
      *  "$CALENDAR_ATTACHMENT_CAPTURE:$entryId". */
     private suspend fun handleAttachmentCapture(context: Context, container: CalendarContainer, taskParts: List<String>, imageUris: List<String>) {
         val entryId = taskParts.getOrNull(1)?.toLongOrNull()

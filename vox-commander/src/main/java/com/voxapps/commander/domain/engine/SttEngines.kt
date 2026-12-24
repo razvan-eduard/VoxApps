@@ -12,14 +12,12 @@ import com.voxapps.commander.utils.Strings
 /**
  * The one place a speech-to-text processor key is connected to a class.
  *
- * Replaces `VoiceManager.selectEngine`, which built all four engines on every processor change and
- * then picked one with a `when` over processor names falling through to a `when` over file
- * extensions. That second `when` assumed exactly one engine per extension, so a second `.bin` engine
- * would silently lose.
+ * It builds the engine that the key names and no other. The key decides, and not the file extension
+ * of the model: two engines can read the same extension, and a lookup by it would find only one.
  *
- * Returning null means "this processor cannot be built as configured" — the Whisper API without a
- * credential — which is the honest version of the old `?:` chain that quietly substituted a
- * different engine. The caller decides what to fall back to, and says so in the log.
+ * Returning null means "this processor cannot be built as configured": the Whisper API without a
+ * credential, or a key that nothing here implements. The caller decides what to fall back to, and
+ * says so in the log; a different engine returned in its place would hide the substitution.
  */
 object SttEngines {
 
@@ -31,8 +29,8 @@ object SttEngines {
         settingsRepo: SettingsRepository,
         onVulkanIncompatible: () -> Unit = {}
     ): SttEngine? = when (processorKey) {
-        // CPU vs GPU is no longer a construction-time fact: the engine reads the shared
-        // per-engine GPU state at load, so one branch serves both.
+        // CPU or GPU is not decided here: the engine reads the shared per-engine GPU state at load,
+        // so one branch serves both.
         WhisperCppSttEngine.ENGINE_KEY ->
             WhisperCppSttEngine(context, settingsRepo, onVulkanIncompatible)
 

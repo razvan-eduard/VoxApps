@@ -2,12 +2,12 @@ name: Sync OpenCV Fork
 
 # vendor/opencv is a git submodule pointing at opencv/opencv directly, used UNMODIFIED (no local
 # patch, unlike core/wakeword or vendor/ppocr-sdk) — vendor/ppocr-sdk builds it from source via
-# scripts/build_opencv_android.sh (see its own commit-stamped staleness check) rather than depending
+# scripts/build_opencv_android.sh (see its own stamp-based staleness check) rather than depending
 # on a prebuilt Maven artifact. Since there's no patch, this is structurally closer to
 # sync-whisper.yml (submodule + tag bump + compile-check) than to sync-openwakeword.yml/
-# sync-ppocr-sdk.yml (which also apply a stored patch).
+# sync-ppocr-sdk.yml (which also apply stored patches).
 #
-# When a new upstream tag appears, this workflow bumps the vendor/opencv submodule pin and confirms
+# When a new upstream tag appears, this workflow bumps the vendor/opencv submodule pin, checks that
 # the new version still builds (autoCompileOpenCv runs for real as part of the compile-check below,
 # since vendor/ppocr-sdk's Kotlin source directly imports the generated org.opencv.* bindings) and
 # opens a PR — ready to review if it compiles, flagged if it doesn't. Never auto-merges.
@@ -18,13 +18,13 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Re-propose a target that was previously declined'
+        description: 'Re-propose a version that already had a PR (any state). Replaces its branch and closes an open PR.'
         type: boolean
         default: false
 
+# Read access for every job but `propose`, which pushes the branch and has a grant of its own.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # A native build that hangs must not be lapped by the next run — both would push the same
 # branch. Queued rather than cancelled: these push branches and open PRs, so killing one
@@ -34,53 +34,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check-and-open-pr:
+  versions:
     runs-on: ubuntu-latest
+    outputs:
+      has_update: ${{ steps.versions.outputs.has_update }}
+      current_sha: ${{ steps.versions.outputs.current_sha }}
+      latest_tag: ${{ steps.versions.outputs.latest_tag }}
+      branch: chore/sync-opencv-${{ steps.versions.outputs.latest_tag }}
     steps:
-      - name: Checkout (without submodules — vendor/opencv fetched explicitly below)
+      - name: Checkout
         uses: actions/checkout@v7
         with:
-          # Persisted for the branch push, so it is pushed by whoever opens the PR below.
-          token: ${{ secrets.README_PUSH_TOKEN }}
           submodules: false
           fetch-depth: 0
 
       # Detection lives in scripts/check_opencv_version.sh — the same script a person runs, answering in
-      # --report mode with the keys used below. This step used to be that script's logic
-      # copied into YAML: four of the six pairs happened to agree, and the ones that did not
-      # drifted silently (NewPipe's multi-line version, PaddleOCR's staleness floor).
+      # --report mode with the keys used below. A copy of its logic in this step could drift from
+      # the script unnoticed.
       - name: Determine current pin and latest upstream version
         id: versions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/vox check opencv --report >> "$GITHUB_OUTPUT"
 
-      - name: Check whether this target was already proposed
-        if: steps.versions.outputs.has_update == 'true'
-        id: dedup
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          BRANCH="chore/sync-opencv-${{ steps.versions.outputs.latest_tag }}"
-          EXISTING=$(gh pr list --head "$BRANCH" --state all --json number,state -q '.[0] | select(.) | "\(.number) \(.state)"' || true)
-          if [ -n "$EXISTING" ] && [ "${{ inputs.force }}" = "true" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — re-proposing it (force)"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$EXISTING" ]; then
-            echo "PR $EXISTING already exists for $BRANCH — nothing to do"
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          fi
+  dedup:
+    needs: versions
+    if: needs.versions.outputs.has_update == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+
+  build:
+    needs: [versions, dedup]
+    if: needs.dedup.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.title.outputs.title }}
+    steps:
+      - name: Checkout (without submodules — vendor/opencv fetched explicitly below)
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 0
 
       - name: Bump submodule to latest tag
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: bump
         run: |
-          LATEST_TAG="${{ steps.versions.outputs.latest_tag }}"
-          BRANCH="chore/sync-opencv-$LATEST_TAG"
-          git checkout -b "$BRANCH"
-
+          LATEST_TAG="${{ needs.versions.outputs.latest_tag }}"
           git submodule update --init vendor/opencv
           cd vendor/opencv
           git fetch --tags --quiet
@@ -88,112 +91,96 @@ jobs:
           cd "$GITHUB_WORKSPACE"
 
           # Force a rebuild even if a stale prior build's output happens to exist on this runner —
-          # the commit-stamped staleness check in build_opencv_android.sh would already catch this
+          # the stamp-based staleness check in build_opencv_android.sh would already catch this
           # correctly, but a clean slate keeps this workflow's build step unambiguous either way.
           rm -rf vendor/ppocr-sdk/opencv vendor/opencv-android-build
 
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-
       - name: Set up JDK 17
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         uses: android-actions/setup-android@v4
         with:
-          accept-android-licenses: true
+          accept-android-sdk-licenses: true
 
       - name: Install NDK and CMake
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           # From gradle/libs.versions.toml, so this cannot drift from what the scripts resolve.
-          NDK_VERSION=$(grep -m1 '^ndk = ' gradle/libs.versions.toml | sed 's/.*"\(.*\)".*/\1/')
+          NDK_VERSION=$(./scripts/vox native ndk-pin)
           sdkmanager --install "ndk;${NDK_VERSION}" "cmake;3.22.1"
 
 
       - name: Grant execute permission for gradlew
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         run: chmod +x gradlew
 
       # Compiles vendor/ppocr-sdk (which triggers autoCompileOpenCv as a preBuild dependency, building
       # OpenCV from the newly-bumped submodule for real) and vox-vision (its consumer). No patch to
-      # apply here — OpenCV is used unmodified — so this is the only correctness gate before opening
-      # the PR. Expect this step to take a few minutes (a real OpenCV native build).
+      # apply here — OpenCV is used unmodified — so this is the only check the new version gets here.
+      # A build that fails does not end the job: the PR is opened, and its title and body say so.
       - name: Compile
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
         id: build
         run: |
-          if ./gradlew :vendor:ppocr-sdk:compileDebugKotlin :vox-vision:compileDebugKotlin \
-                       --no-daemon > /tmp/build.log 2>&1; then
-            echo "status=pass" >> "$GITHUB_OUTPUT"
-          else
-            echo "status=fail" >> "$GITHUB_OUTPUT"
-            tail -c 20000 /tmp/build.log
-          fi
-
-      - name: Commit submodule bump
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true'
-        id: commit
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add vendor/opencv
-          # Defensive no-op guard: has_update should now be accurate (see the ls-remote fix
-          # above), but if the submodule checkout ever ends up already matching what's staged
-          # (e.g. a manual bump landed between the version check and this step), skip cleanly
-          # instead of failing on "nothing to commit".
-          if git diff --cached --quiet; then
-            echo "Nothing to commit — vendor/opencv already at the target commit. Skipping PR."
-            echo "committed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git commit -m "chore: bump vendor/opencv submodule to ${{ steps.versions.outputs.latest_tag }}"
-          git push origin "${{ steps.bump.outputs.branch }}"
-          echo "committed=true" >> "$GITHUB_OUTPUT"
+          ./scripts/vox sync build "$RUNNER_TEMP/build" \
+              :vendor:ppocr-sdk:compileDebugKotlin :vox-vision:compileDebugKotlin \
+              --no-daemon >> "$GITHUB_OUTPUT"
 
       - name: Prepare PR body
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true' && steps.commit.outputs.committed == 'true'
         run: |
           BUILD_STATUS="${{ steps.build.outputs.status }}"
-          CURRENT_SHORT="${{ steps.versions.outputs.current_sha }}"
+          CURRENT_SHORT="${{ needs.versions.outputs.current_sha }}"
           CURRENT_SHORT="${CURRENT_SHORT:0:9}"
 
           {
-            echo "Upstream [opencv/opencv](https://github.com/opencv/opencv) tagged \`${{ steps.versions.outputs.latest_tag }}\` (we were pinned at \`$CURRENT_SHORT\`)."
+            echo "Upstream [opencv/opencv](https://github.com/opencv/opencv) tagged \`${{ needs.versions.outputs.latest_tag }}\` (we were pinned at \`$CURRENT_SHORT\`)."
             echo ""
             if [ "$BUILD_STATUS" == "pass" ]; then
               echo "**✅ Bumped and confirmed it still builds** — \`vendor/ppocr-sdk\` (which builds OpenCV from source via \`autoCompileOpenCv\`) and \`vox-vision\` both compile cleanly against this version. No patch involved (OpenCV is vendored unmodified). Please review and approve."
             else
-              echo "**⚠️ Bumped, but the build failed** — this OpenCV release likely changed something \`vendor/ppocr-sdk\`'s build script or the generated Java bindings depend on (e.g. CMake option renames, a module we build going away). Log tail:"
-              echo '```'
-              tail -c 8000 /tmp/build.log 2>/dev/null || echo "(log unavailable)"
-              echo '```'
+              echo "**⚠️ Bumped, but the build failed** — this OpenCV release likely changed something \`vendor/ppocr-sdk\`'s build script or the generated Java bindings depend on (e.g. CMake option renames, a module we build going away)."
+              echo ""
+              cat "$RUNNER_TEMP/build/section.md"
               echo ""
               echo "Check \`scripts/build_opencv_android.sh\` for CMake flags that may need updating for this release before merging."
             fi
-          } > /tmp/pr-body.md
+          } > "$RUNNER_TEMP/pr-body.md"
 
-      - name: Open PR
-        if: steps.versions.outputs.has_update == 'true' && steps.dedup.outputs.proceed == 'true' && steps.commit.outputs.committed == 'true'
-        env:
-          # A PAT, not GITHUB_TOKEN — see sync-whisper.yml's "Open PR" for why a PR opened with
-          # GITHUB_TOKEN can never satisfy a required check.
-          GH_TOKEN: ${{ secrets.README_PUSH_TOKEN }}
+      - name: Choose the PR title
+        id: title
         run: |
           BUILD_STATUS="${{ steps.build.outputs.status }}"
           if [ "$BUILD_STATUS" == "pass" ]; then
-            TITLE="chore: OpenCV ${{ steps.versions.outputs.latest_tag }} — ready to review"
+            TITLE="chore: OpenCV ${{ needs.versions.outputs.latest_tag }} — ready to review"
           else
-            TITLE="chore: OpenCV ${{ steps.versions.outputs.latest_tag }} — build failed"
+            TITLE="chore: OpenCV ${{ needs.versions.outputs.latest_tag }} — build failed"
           fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
-          gh pr create \
-            --title "$TITLE" \
-            --body-file /tmp/pr-body.md \
-            --base main \
-            --head "${{ steps.bump.outputs.branch }}"
+      - name: Write the change for the tail
+        uses: ./.github/actions/write-sync-change
+        with:
+          paths: vendor/opencv
+
+      - name: Upload the change
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-change
+          path: ${{ runner.temp }}/sync-change
+          if-no-files-found: error
+
+  propose:
+    needs: [versions, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/reusable-sync-tail.yml
+    with:
+      propose: true
+      branch: ${{ needs.versions.outputs.branch }}
+      force: ${{ inputs.force == true }}
+      commit-message: "chore: bump vendor/opencv submodule to ${{ needs.versions.outputs.latest_tag }}"
+      title: ${{ needs.build.outputs.title }}
+    secrets:
+      SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}

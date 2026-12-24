@@ -13,10 +13,8 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Generic declarative-REST executor. Generalized from the original Spotify-only `SpotifyWebApi` —
- * `getRequest`/`putRequest`/`postRequest` were already provider-agnostic HTTP helpers; the only
- * real (small) piece of logic, the device-preference heuristic in `findAvailableDevice()`, is
- * lifted here as the generic `device_select` step type.
+ * Generic declarative-REST executor. The code names no service: the calls, their order and the
+ * device preference of a `device_select` step all come from the declaration.
  *
  * Runs one named capability slot from an [ApiIntegration]: a single `api_call`, a linear
  * `api_sequence` of steps, or a `deep_link` URI template (caller launches it; this executor
@@ -50,8 +48,8 @@ object DeclarativeApiExecutor {
                 val (result, raw) = call
                 val extras = if (!slot.extract.isNullOrEmpty()) {
                     // JSONException, not Exception: the only thing that can fail here is parsing
-                    // a non-JSON response body, and a broader catch would hide a genuine bug in
-                    // extractPath below behind the same "treat as no extras" fallback.
+                    // a non-JSON response body, and a broader catch would hide a genuine bug
+                    // behind the same "treat as no extras" fallback.
                     val root = try { JSONObject(raw) } catch (e: JSONException) { null }
                     if (root != null) slot.extract.mapValues { (_, path) -> extractPath(root, path) } else emptyMap()
                 } else emptyMap()
@@ -100,7 +98,7 @@ object DeclarativeApiExecutor {
                     // optional device_select with no match: leave device_id unset and fall through —
                     // later steps that reference {device_id} will fail harmlessly (empty placeholder)
                     // and, if marked optional themselves, the sequence still reaches its device-less
-                    // final fallback step, same as the original hardcoded chain.
+                    // final fallback step.
                 }
                 "api_call" -> {
                     val result = runApiCallStepWithRetry(integration, step, token, vars)
