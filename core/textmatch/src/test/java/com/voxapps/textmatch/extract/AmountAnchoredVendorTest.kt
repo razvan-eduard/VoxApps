@@ -55,7 +55,7 @@ class AmountAnchoredVendorTest {
 
     @Test
     fun `a designator still names the vendor without the flag`() {
-        // The point of the fix is names WITHOUT a designator; ones with it never needed it.
+        // The flag is for names WITHOUT a designator; a designator names the vendor by itself.
         assertEquals("BUJOR MITEL PFA", vendor("BUJOR MITEL PFA", "37,00 RON", anchor = false))
     }
 }

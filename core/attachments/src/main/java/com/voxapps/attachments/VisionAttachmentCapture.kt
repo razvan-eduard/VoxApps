@@ -7,15 +7,14 @@ import com.voxapps.ipc.VoxOcrRequest
 
 /**
  * Launches Vision's live camera for an "add an attachment" (or "scan to create a record") capture —
- * the shared entry point every app's capture composable (see [com.voxapps.attachments.ui.rememberVisionCaptureLauncher])
- * routes through, replacing the plain system-camera intent this module used to launch directly. Lives
- * here rather than in `:core:ipc` (which is constants-only, no runtime logic — see [VoxIpc]'s own doc
- * comment) since this module already owns "how an app adds a photo to a record" and is a dependency of
- * every satellite app.
+ * the entry point behind [com.voxapps.attachments.ui.rememberVisionCaptureLauncher], which the
+ * screens of the apps use, and behind the scan icons of the Expenses widget. Lives here rather than
+ * in `:core:ipc` since this module already owns "how an app adds a photo to a record" and is a
+ * dependency of every app that does.
  *
- * Always foreground-triggered (an edit screen, never a background worker), so
- * [VoxOcrRequest.returnToCallerOnComplete] is hardcoded true — mirrors every existing per-app scan
- * sender's own hardcoded choice here.
+ * Always triggered by a tap (on a screen or on the widget, never by a background worker), so
+ * [VoxOcrRequest.returnToCallerOnComplete] is hardcoded true: once Vision has sent its reply, it
+ * brings the calling app to the front.
  */
 object VisionAttachmentCapture {
     fun launch(

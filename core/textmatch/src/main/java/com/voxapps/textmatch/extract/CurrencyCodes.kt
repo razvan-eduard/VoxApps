@@ -22,9 +22,9 @@ object CurrencyCodes {
      * What a message writes → the currencies that spelling could mean.
      *
      * One candidate is a fact: "RON" is RON, "€" is EUR, and no reading of them is possible. More
-     * than one is the world being ambiguous, and this table refuses to settle it — "$" is six
-     * currencies, "lei" is two, "¥" is two, and a reader that picks the popular one is a reader that
-     * silently mislabels every record belonging to the other. Those resolve only against currencies
+     * than one is the world being ambiguous, and this table refuses to settle it — "$", "lei" and
+     * "¥" each name several currencies, and a reader that picks the popular one is a reader that
+     * silently mislabels every record belonging to the others. Those resolve only against currencies
      * the app was already told about, and stay unread otherwise.
      */
     private val aliases: Map<String, List<String>> = mapOf(

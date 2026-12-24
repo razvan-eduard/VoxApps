@@ -48,8 +48,8 @@ data class AttachmentEntity(
     val fileName: String,
     val source: String,
     val createdAt: Long,
-    // A UUID shared by every photo captured/picked in the same burst/selection — null (the default,
-    // every pre-existing row) means "a group of one", same as any freshly-added single attachment.
+    // A UUID shared by every photo captured/picked in the same burst/selection — null (the default)
+    // means "a group of one".
     // [groupOrder] is only meaningful when this is non-null: stable capture/selection position within
     // the group, since createdAt alone can collide within the same millisecond for a fast burst.
     val groupId: String? = null,

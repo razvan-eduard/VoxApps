@@ -28,7 +28,7 @@ object AttachmentFileStore {
     }
 
     /** The staged copy keeps the source's real type. There is no mime column anywhere — the
-     *  extension IS the suite's type record (voice_<uuid>.m4a set the precedent), and it's what
+     *  extension IS the suite's type record (as for a voice_<uuid>.m4a), and it's what
      *  FileProvider.getType, ACTION_VIEW targets and the strip's own kind dispatch all read. */
     private fun extensionFor(context: Context, uri: Uri): String {
         val fromMime = context.contentResolver.getType(uri)

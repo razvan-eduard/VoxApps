@@ -1,12 +1,12 @@
 package com.voxapps.textmatch.extract
 
 /**
- * What a short two-field message yields deterministically before any model sees it — a notification's
- * title and body being the case it was written for.
+ * What a short two-field message yields deterministically before any model sees it — the title and
+ * body of a notification, for one.
  * Small models handed a title/text pair pattern-match it onto whichever few-shot example looks
- * closest — a Google Wallet purchase (merchant in the title, card in the text) once came back as
- * an incoming transfer from the card's bank. Every field resolved here is a field the model can
- * no longer invert.
+ * closest: a purchase (merchant in the title, card in the text) can come back as an incoming
+ * transfer from the card's bank. Every field resolved here is one the caller can leave out of the
+ * question, so the model has no chance to invert it.
  *
  * The rules are the mutual-exclusion contract the vocabularies exist for, and every one of them
  * declines to the model rather than guess:
@@ -15,14 +15,14 @@ package com.voxapps.textmatch.extract
  *  - a field carrying a legal-form token is the vendor — companies carry designators, banks'
  *    notification prose does not; within one field a legal form outranks a bank token;
  *  - a bank token in a non-vendor field names the bank — the matched term, not the whole field,
- *    because "63,00 RON with ING Card ••7046" names ING, not a merchant called all of that;
+ *    because "<figure> with <bank> Card" names the bank, not a merchant called all of that;
  *  - when a bank is found and no legal form anywhere, the leftover field is the vendor — but only
  *    when it is short enough to be a name; a sentence is prose, and prose is the model's job;
  *  - the amount is the one distinct currency-marked figure the text carries; with exactly two,
  *    the first is taken as the amount and the second is surfaced as [Result.secondAmount] — a
- *    payment notification states what happened before it states the account's new state, never
- *    the reverse, so the earlier figure is the transaction and the later one its balance. Three
- *    or more is genuinely ambiguous and declines.
+ *    payment notification states what happened before it states the account's new state, so the
+ *    earlier figure is read as the transaction and the later one as its balance. Three or more is
+ *    genuinely ambiguous and declines.
  */
 object TwoFieldPreParse {
 
@@ -121,9 +121,9 @@ object TwoFieldPreParse {
         // the same shop. The word someone put in the list is what they call it, so that is what the
         // record says.
         //
-        // Longest match wins where several terms hit the same line, as [VocabularyClassifier.locate]
-        // already resolves it: a shorter entry that is a fragment of a longer one is not a second
-        // reading of the line, it is the same reading seen less fully.
+        // The term with the most words wins where several hit the same field, whatever line of it
+        // each stands on: a shorter entry that is a fragment of a longer one is not a second
+        // reading of the field, it is the same reading seen less fully.
         val vendorFromName = namedFields.singleOrNull()?.let { field ->
             findings
                 .filter { it.vocabulary == roles.namedVendor && it.lineIndex == field }
@@ -223,8 +223,7 @@ object TwoFieldPreParse {
         return when (values.size) {
             1 -> AmountReading(values.single().takeIf { it > 0.0 })
             // A payment notification narrates what happened before it narrates the account's new
-            // state — "you spent X" precedes "balance: Y", never the reverse, across every
-            // bank/wallet template this has seen one of. Two distinct figures is exactly that
+            // state — "you spent X" precedes "balance: Y". Two distinct figures are read as that
             // shape: the one stated first is the transaction, the one stated after is left over.
             2 -> AmountReading(
                 amount = findings.first().value.takeIf { it > 0.0 },

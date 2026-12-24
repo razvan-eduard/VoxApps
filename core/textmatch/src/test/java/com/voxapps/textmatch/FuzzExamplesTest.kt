@@ -7,9 +7,8 @@ import org.junit.Test
 /**
  * The examples the rule editor flashes are shown to someone deciding how much mangling to forgive,
  * so the one thing they must be is true: every one of them has to survive the matcher at the level
- * that produced it. Until this existed, that was a sentence in a comment, and the budget it depended
- * on was written out a second time in the screen that drew them — where nothing would have noticed
- * the two drifting apart.
+ * that produced it. [FuzzExamples] takes its budget from [FuzzyNameMatcher.editBudget], and a change
+ * that gives it a budget of its own could promise a match that the matcher refuses.
  */
 class FuzzExamplesTest {
 

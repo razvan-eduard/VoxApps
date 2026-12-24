@@ -155,9 +155,10 @@ object VocabularyClassifier {
     /**
      * The first occurrence of each vocabulary's terms, with position.
      *
-     * Where several of a vocabulary's terms match, the longest wins: a list holding both "value" and
-     * "value added tax" should report the longer reading of a heading that contains it, since the
-     * shorter one is a fragment of the same words rather than a second heading.
+     * Where several of a vocabulary's terms match, the earliest wins, and of those that start at the
+     * same token the longest: a list holding both "value" and "value added tax" should report the
+     * longer reading of a heading that contains it, since the shorter one is a fragment of the same
+     * words rather than a second heading.
      */
     fun locate(text: String, vocabularies: List<Vocabulary>): List<LocatedTerm> {
         val tokens = tokenize(text)

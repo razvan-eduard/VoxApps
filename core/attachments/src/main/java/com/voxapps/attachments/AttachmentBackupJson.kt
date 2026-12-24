@@ -4,13 +4,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * How an attachment row travels inside a Hub backup payload.
+ * How an attachment row travels inside the backup payload of a satellite app.
  *
- * Both halves were written out identically in all three satellite export/import handlers — the
- * serialiser character-for-character, the restore loop modulo its record type. Since the shape is a
- * property of [AttachmentEntity] rather than of any one app's backup format, it belongs next to the
- * entity: adding a column now has one JSON site to update instead of three that can silently drift
- * apart.
+ * The shape is a property of [AttachmentEntity] rather than of any one app's backup format, so it
+ * stands next to the entity: the export/import handlers of the satellites share this one JSON site,
+ * and a new column has no second copy that can drift apart.
  *
  * [AttachmentEntity.recordType]/[AttachmentEntity.recordId] are deliberately *not* serialised —
  * they identify the owning record, which on restore is a freshly inserted row with a new local id,
