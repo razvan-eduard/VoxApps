@@ -83,35 +83,36 @@ check rather than leaving it to be noticed.
 ```
 export RELEASE_KEYSTORE_PATH=~/.voxapps/voxapps-release.jks
 export RELEASE_KEYSTORE_PASSWORD=$(cat ~/.voxapps/keystore_password.txt | tr -d '\r\n')
-./gradlew :vox-commander:assembleRelease -PvoxDlc=full    # or omit -P for the default, minimal
+./gradlew :vox-commander:assembleRelease -PvoxDlc=minimal    # or omit -P for the default, full
 ```
 
 Output: `vox-commander/build/outputs/apk/release/vox-commander-release.apk`. A release runs the same
 task, and no later step repacks the APK. `./scripts/vox release package` is the same command with the
-keystore filled in from the key folder; `VOX_DLC=full` in front of it picks the mode, which is
-`minimal` without it.
+keystore filled in from the key folder; `VOX_DLC=minimal` in front of it picks the mode, which is
+`full` without it.
 
 AGP does the packaging, in both modes, for the APK and the bundle alike, so a locally built release
-exercises the same DLC download path the published one does. The splash screen of a `full` APK downloads
-from the release of the APK's own `versionName` and checks each library against the digest the APK
-carries. So a local `full` APK stays on the splash screen unless that release was published in `full`
-with the same libraries.
+exercises the same DLC download path the published one does. The splash screen of a `minimal` APK
+downloads from the release of the APK's own `versionName` and checks each library against the digest
+the APK carries. So a local `minimal` APK stays on the splash screen unless that release was published
+in `minimal` with the same libraries.
 
 ### How much ships inside the APK (`voxDlc`)
 
 One property decides how much of the native payload a release of Commander or Vision leaves out of its
-APK for the app to download, and it is **`minimal` by default** (`gradle.properties`):
+APK for the app to download, and it is **`full` by default** (`gradle.properties`): the APK holds every
+library that the app needs, and the app downloads none of them.
 
 ```
-./gradlew :vox-commander:assembleRelease                    # minimal — the default
-./gradlew :vox-commander:assembleRelease -PvoxDlc=full      # smaller APK, more libs downloaded
+./gradlew :vox-commander:assembleRelease                     # full — the default
+./gradlew :vox-commander:assembleRelease -PvoxDlc=minimal    # smaller APK, more libs downloaded
 ```
 
-LiteRT-LM's `liblitertlm_jni.so` is outside this split entirely and ships in both modes —
+LiteRT-LM's `liblitertlm_jni.so` is the one technical exception of `minimal` and ships in both modes —
 the vendor SDK loads it by name from the APK's own library directory, so there is no download path
 that could satisfy it (see [`BUILD_TIME_DEPENDENCIES.md`](BUILD_TIME_DEPENDENCIES.md)).
 
-| | `minimal` (default) | `full` |
+| | `full` (default) | `minimal` |
 |---|---|---|
 | Commander APK | 51 MB, 10 libs inside (libllama.so among them) | 35 MB, 6 libs inside |
 | Vision APK | 66 MB, 14 libs inside | 18 MB, 5 libs inside |
@@ -124,21 +125,21 @@ that could satisfy it (see [`BUILD_TIME_DEPENDENCIES.md`](BUILD_TIME_DEPENDENCIE
 
 **Whisper is unaffected by the switch.** It is the genuinely optional payload (libwhisper.so +
 libomp.so, hybrid CPU+OpenCL): AGP excludes it from a release in both modes, and the app fetches it
-only if you choose Whisper STT. The llama.cpp runtime is governed by the switch: `minimal` compiles
-libllama.so (hybrid CPU+OpenCL) from source into the APK, where `LlamaEngineManager` finds it in
-`nativeLibraryDir` — an offline-ready engine; when the packed library does not load, the app fetches
-it from the release of its build pin, on an unmetered connection. `full` excludes it, and the app
-fetches it from that release when a llama.cpp model loads, on an unmetered connection too. Each
-engine's GPU use is a separate opt-in toggle, proven per device by a sandboxed compatibility probe
-(see `TECHNICAL_DOCUMENTATION.md`). The other libraries that the switch governs are mandatory: the
-app cannot run without them, so in `full` they are a required download on the splash, which is why
-`minimal` is the default.
+only if you choose Whisper STT. The llama.cpp runtime is governed by the switch: `full` compiles
+libllama.so (hybrid CPU+OpenCL) from source into the APK — an offline-ready engine that never
+downloads its library; when the packed one does not load, the app logs it and llama.cpp stays off.
+`minimal` excludes it, and the app fetches it from the release of its build pin when a llama.cpp model
+loads, on an unmetered connection. Each engine's GPU use is a separate opt-in toggle, proven per
+device by a sandboxed compatibility probe (see `TECHNICAL_DOCUMENTATION.md`). The other libraries that
+the switch governs are mandatory: the app cannot run without them, so in `minimal` they are a required
+download on the splash, which is why `full` is the default.
 
-The property reaches the app through `BuildConfig.DLC_MODE`, which is what `NativeLibs` reads to
-decide whether to fetch anything. **That is deliberate and load-bearing**: the packaging decision and
-the download decision have to be the same decision. Build one way and package the other and you ship
-an APK missing libraries nothing will ever fetch. A debug build packs every library in both modes, so
-it reports `minimal` in both.
+The property reaches the app through `BuildConfig.DLC_MODE`, which is what each app's
+`NativeLibManager` reads to decide whether to fetch anything; Commander's `LlamaEngineManager` takes
+the answer from there. **That is deliberate and load-bearing**: the packaging decision and the download
+decision have to be the same decision. Build one way and package the other and you ship an APK missing
+libraries nothing will ever fetch. A debug build packs every library in both modes, so it reports
+`full` in both.
 
 **`gradle.properties` is where the mode of a published release is declared.** The releases of Commander
 and Vision read it in the "Resolve DLC mode" step of `reusable-release.yml` and use that answer both
@@ -157,7 +158,7 @@ differ in where the libraries of the splash download come from: Vision's are fil
 `vox-vision/src/main/jniLibs/`, which its OpenCV build writes, while Commander's come from AAR
 dependencies and are excluded before any build output contains them. Both apps have the task
 `collectDlcLibs`, from the plugin `voxapps.dlc-libs` in `build-logic/`, and tell it where to look. In
-a `full` release it runs before the APK is packed, puts the libraries into the app's
+a `minimal` release it runs before the APK is packed, puts the libraries into the app's
 `build/dlc-libs/`, from which a release uploads them, and their digests into the APK.
 
 In Commander, two artifacts provide a `libonnxruntime.so`: sherpa-onnx's own build and
@@ -188,8 +189,9 @@ submodule and the import library is a static dlopen shim built per build tree fr
 `vox-commander/src/main/cpp/opencl-shim/` — so the compiles take the SDK/NDK/CMake and python3 (kernel
 embedding) from a build machine, and no host GPU packages. A Commander build needs more. The llama
 compile fetches the tags of its submodule and stops without a network. A release build, and a debug
-build that finds the compiled libraries on disk, asks `gh` for the digests of the published runtimes,
-and fails where `gh` is not on the PATH. The CI workflows that compile an engine set up the SDK with
+build that finds the compiled Whisper libraries on disk, asks `gh` for the digests of the published
+Whisper runtime, and a `minimal` release for those of the llama.cpp runtime as well. The build fails
+where `gh` is not on the PATH. The CI workflows that compile an engine set up the SDK with
 `android-actions/setup-android` so `sdkmanager` is on PATH, install NDK+CMake, and check out
 `vendor/OpenCL-Headers`.
 
@@ -201,17 +203,17 @@ artifacts and creating the release, in this order:
 | step | what it establishes |
 |---|---|
 | `apksigner verify` | the APK is signed with the release certificate alone: the SHA-256 digest of its certificate equals the one in `reusable-release.yml` |
-| digest assets inside the APK | *(Commander)* `assets/whisper-libs.sha256`/`.commit` and `assets/llama-libs.sha256`/`.commit` are packaged, and the recorded whisper digests equal what the published `whisper-libs` release serves — the digests describe what an install downloads, not what this runner compiled; in `full`, Commander and Vision also require `assets/dlc-libs.sha256` |
+| digest assets inside the APK | *(Commander)* `assets/whisper-libs.sha256`/`.commit` are packaged, and the recorded whisper digests equal what the published `whisper-libs` release serves — the digests describe what an install downloads, not what this runner compiled; in `minimal`, Commander and Vision also require `assets/dlc-libs.sha256`, and Commander `assets/llama-libs.sha256`/`.commit` |
 | `vox check smoke <apk> <app-id>` | the APK installs and survives a cold launch on an x86_64 emulator, the arm64-v8a libraries running under the image's ARM binary translation — every release but Vision's: OpenCV does not survive that translation, so Vision has no smoke test |
 | `vox release sbom <app>` | a CycloneDX SBOM — the Maven modules of the app's `releaseRuntimeClasspath`, plus the vendored sources this app compiles, recorded by the commit each submodule is pinned to, and for Commander the Spotify App Remote library, which the app takes from a file; a part that cannot be resolved stops the run |
 | `vox check whisper-published` | *(Commander)* the release the app will fetch its Whisper runtime from exists, so an install cannot 404 on libraries its APK expects ([detail](BUILD_TIME_DEPENDENCIES.md#addressing-the-runtime-by-its-build-pin)) |
-| `vox check llama-published` | *(Commander, in `full` alone)* the release the app fetches `libllama.so` from exists, named for the llama build pin ([detail](BUILD_TIME_DEPENDENCIES.md#pattern-b-llamacpp-vendored-unmodified-compiled-at-build-time)) |
+| `vox check llama-published` | *(Commander, in `minimal` alone)* the release the app fetches `libllama.so` from exists, named for the llama build pin ([detail](BUILD_TIME_DEPENDENCIES.md#pattern-b-llamacpp-vendored-unmodified-compiled-at-build-time)) |
 | `vox check pairing` | every native library in the APK satisfies what its dependants were built against ([detail](BUILD_TIME_DEPENDENCIES.md#do-the-native-libraries-satisfy-each-other)) |
 | "Refuse to move a published tag" | *(a run that publishes)* a tag that holds a published release stays on its commit: a run from another commit stops, and needs a version bump |
 | `actions/attest-build-provenance` | *(a run that publishes)* signed provenance over the APK, AAB and SBOM, recorded in Sigstore's public transparency log |
 
 A failure in any of them stops the run before anything is attested, tagged or released. Commander and
-Vision pass `--with-libs` in `full` mode so the pairing check sees the libraries the device will
+Vision pass `--with-libs` in `minimal` mode so the pairing check sees the libraries the device will
 download rather than only what is inside the APK.
 
 Anyone can check a downloaded APK against the attestation:
@@ -276,7 +278,7 @@ anything that only appears once the app is installed are outside them.
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| `ci.yml` | every push to `main`, every PR against `main` | a fast `scripts` job (shellcheck over the shell scripts in `scripts/` + `./scripts/vox test`, which also runs `vox patches verify`: `src/main` of both vendored forks is the pinned upstream plus `patches/`) and, beside it, the `verify` job: `./gradlew test` for all modules, the DLC tests again in `full`, `assembleDebug` for all six apps, `compileDebugAndroidTestSources`, and `vox check pairing` over the six APKs |
+| `ci.yml` | every push to `main`, every PR against `main` | a fast `scripts` job (shellcheck over the shell scripts in `scripts/` + `./scripts/vox test`, which also runs `vox patches verify`: `src/main` of both vendored forks is the pinned upstream plus `patches/`) and, beside it, the `verify` job: `./gradlew test` for all modules, the DLC tests again in `minimal`, `assembleDebug` for all six apps, `compileDebugAndroidTestSources`, and `vox check pairing` over the six APKs |
 | `validate-schemas.yml` | pushes and PRs touching `remote-schemas/**`, the schemas in an app's assets (`vox-*/src/main/assets/schemas/**`), `scripts/validate_schemas.py`, `scripts/check_schema_parity.py` or `scripts/vox` | `vox schemas validate` validates the schema files in `remote-schemas/`, and `vox schemas parity` fails when a list of plain values that an app ships has an entry they lack |
 | `verify-schemas.yml` | pushes to `main` touching `remote-schemas/**` or `scripts/sign_schemas.sh` | verifies the schema manifest signature and every schema hash |
 | CodeQL | GitHub's own setup | `actions`, `c-cpp`, `python` analyses |

@@ -149,9 +149,9 @@ class VoxApplication : Application() {
         // Warm the local on-device LLM in the background, so the first spoken/typed command doesn't
         // pay the cold-start cost: the model load, and on the llama.cpp engine the prefill of the
         // system prompt as well. Never downloads a model — only fires if a local LLM engine is
-        // selected AND its model file is already on disk — though the llama.cpp engine may fetch
-        // its runtime library first. Fire-and-forget: no screen waits for it, so this never delays
-        // first paint.
+        // selected AND its model file is already on disk — though in a `minimal` build the llama.cpp
+        // engine may fetch its runtime library first. Fire-and-forget: no screen waits for it, so
+        // this never delays first paint.
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             // The registry can answer here: init() above reads the schemas before it returns. It
             // names no local LLM engine when the models.json in force declares none, as the one of

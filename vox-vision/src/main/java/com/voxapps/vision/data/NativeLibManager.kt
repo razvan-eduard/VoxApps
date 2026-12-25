@@ -6,8 +6,8 @@ import com.voxapps.vision.BuildConfig
 /**
  * Vision's native payload: ONNX Runtime and the OpenCV set the OCR pipeline links against.
  *
- * Everything here is what this app *is* — there is no Vision without OCR — so in `minimal` these
- * ship inside the APK and none of them is fetched at launch. A release build in `full` keeps them
+ * Everything here is what this app *is* — there is no Vision without OCR — so in `full` these
+ * ship inside the APK and none of them is fetched at launch. A release build in `minimal` keeps them
  * out and downloads them on the splash; a debug build packs them in both modes.
  *
  * Order matters: [NativeLibs.loadAll] uses System.load() for fetched files, which needs each
@@ -30,5 +30,5 @@ object NativeLibManager : NativeLibs(
         "libopencv_stereo.so",
         "libopencv_java5.so"
     ),
-    bundled = BuildConfig.DLC_MODE == "minimal"
+    bundled = BuildConfig.DLC_MODE == "full"
 )

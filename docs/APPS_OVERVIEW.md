@@ -32,7 +32,7 @@ ecosystem plugs into, though it works completely on its own with no companion ap
      out of reach until *Google on-device support* (Settings → Advanced) is switched on, and it is
      never the default. Which runtime serves an engine is declared in the schema, so a model file
      always reaches the runtime that can read it. LiteRT-LM ships inside the APK, and so does llama.cpp
-     unless the release was built in `full` mode, which fetches its library when a llama.cpp model
+     unless the release was built in `minimal` mode, which fetches its library when a llama.cpp model
      loads; the models themselves (Qwen 2.5 0.5B–3B, Qwen 3 0.6B, Gemma 3 1B, SmolLM3 3B, in several
      quantizations and formats) download on demand from the signed schema catalog, and a download
      whose bytes don't match the schema's declared sha256 is refused.

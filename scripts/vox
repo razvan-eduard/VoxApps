@@ -158,7 +158,7 @@ case "$FLOW" in
                 # conventional location, so a signed local release needs no env vars.
                 #
                 # VOX_DLC picks the mode, the same name the workflow uses:
-                #     VOX_DLC=full ./scripts/vox release package
+                #     VOX_DLC=minimal ./scripts/vox release package
                 # White space alone is no password.
                 [[ "${RELEASE_KEYSTORE_PASSWORD:-}" == *[![:space:]]* ]] || RELEASE_KEYSTORE_PASSWORD=""
                 if [ -z "${RELEASE_KEYSTORE_PATH:-}" ] || [ -z "$RELEASE_KEYSTORE_PASSWORD" ]; then
@@ -179,7 +179,7 @@ case "$FLOW" in
                     || die "No keystore password: set RELEASE_KEYSTORE_PASSWORD, or put it in $VOX_KEY_DIR/keystore_password.txt"
                 export RELEASE_KEYSTORE_PATH RELEASE_KEYSTORE_PASSWORD
                 exec "$VOX_ROOT/gradlew" -p "$VOX_ROOT" \
-                    :vox-commander:assembleRelease -PvoxDlc="${VOX_DLC:-minimal}"
+                    :vox-commander:assembleRelease -PvoxDlc="${VOX_DLC:-full}"
                 ;;
             sbom)
                 # From the caller's folder, which a relative --out starts at.

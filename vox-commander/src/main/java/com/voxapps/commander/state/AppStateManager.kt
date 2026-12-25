@@ -636,16 +636,15 @@ class AppStateManager private constructor(
             // Each name is asked in the APK and at the place its own downloader writes: the DLC
             // libraries live in core:nativelibs' version-scoped directory, whisper's in
             // WhisperEngineManager's, llama's in LlamaEngineManager's — one shared path here would
-            // answer for at most one. LiteRT's has no downloader and comes in the APK alone.
+            // answer for at most one. LiteRT's has no downloader and comes in the APK alone. So do the
+            // DLC libraries and llama's in a build that packs them, whose loaders look nowhere else.
             fun libPresent(fileName: String) = when {
                 fileName in com.voxapps.commander.data.remote.NativeLibManager.libs ->
                     com.voxapps.commander.data.remote.NativeLibManager.hasLib(context, fileName)
                 fileName in com.voxapps.commander.data.remote.LlamaEngineManager.LLAMA_LIBS ->
                     java.io.File(context.applicationInfo.nativeLibraryDir, fileName).exists() ||
-                        java.io.File(
-                            com.voxapps.commander.data.remote.LlamaEngineManager.libDir(context),
-                            fileName
-                        ).exists()
+                        com.voxapps.commander.data.remote.LlamaEngineManager.loadDir(context)
+                            ?.let { java.io.File(it, fileName).exists() } == true
                 else ->
                     java.io.File(context.applicationInfo.nativeLibraryDir, fileName).exists() ||
                         java.io.File(

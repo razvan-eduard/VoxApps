@@ -125,8 +125,8 @@ plainly rather than discovering later:
 - It cannot be made a DLC library. The SDK's own loader calls
   `System.loadLibrary("litertlm_jni")`, which searches only the APK's native library directory; a
   copy downloaded to `filesDir` cannot satisfy it, unlike whisper's and llama's libraries which our
-  own wrappers load by absolute path. So it is in the APK in `minimal` and `full` alike, and both pay
-  its size.
+  own wrappers load by absolute path. So it is in the APK in `full` and `minimal` alike, the one
+  technical exception of `minimal`, and both pay its size.
 
 Nothing loads it until the user selects a LiteRT engine, which the *Google on-device support*
 consent toggle gates. The version stands in `gradle/libs.versions.toml` (`litertLm`). There is no sync
@@ -286,19 +286,19 @@ the digest, and renames only on a match, which also stops an interrupted transfe
 `.so` that `areLibsDownloaded()` counts as present. A file with no recorded digest is logged and
 accepted; a mismatch fails the download.
 
-### Excluding onnxruntime/Vosk/sherpa-onnx (`full` mode only)
+### Excluding onnxruntime/Vosk/sherpa-onnx (`minimal` mode only)
 
 `libonnxruntime.so`, `libvosk.so` and `libsherpa-onnx-jni.so` leave the release APK
-**only in `full` mode**, which is not the default — see `voxDlc` in
+**only in `minimal` mode**, which is not the default — see `voxDlc` in
 [BUILD_AND_RELEASE.md](BUILD_AND_RELEASE.md#how-much-ships-inside-the-apk-voxdlc), which also has the
-sizes. The default, `minimal`, keeps all three (plus libllama.so) inside the APK, and the splash screen
-downloads no library; `full` fetches the three on the splash, and libllama.so when a llama.cpp model
-loads. A debug build leaves none of them out in either mode, and reports `minimal`.
+sizes. The default, `full`, keeps all three (plus libllama.so) inside the APK, and the app downloads
+none of them; `minimal` fetches the three on the splash, and libllama.so when a llama.cpp model
+loads. A debug build leaves none of them out in either mode, and reports `full`.
 
 Unlike Whisper, which a user turns on, these are mandatory libraries the app cannot function without:
-in `full` the splash screen fetches them when they are missing, with no user involvement. Excluding them
+in `minimal` the splash screen fetches them when they are missing, with no user involvement. Excluding them
 defers nothing and turns one install into an install plus a mandatory download that can fail offline.
-That asymmetry is why `minimal` is the default.
+That asymmetry is why `full` is the default.
 
 These are excluded by AGP's `packaging.jniLibs.excludes`, the same mechanism as Whisper, applied per
 variant through `androidComponents.onVariants` in `vox-commander/build.gradle.kts`.
@@ -307,10 +307,10 @@ variant through `androidComponents.onVariants` in `vox-commander/build.gradle.kt
 and never uploaded/downloaded: `libsherpa-onnx-jni.so` is the one the Java bindings load, and it only
 needs `libonnxruntime.so` externally, making the other two genuinely unused dead weight.
 
-A `full` release leaves the libraries that `dlcLibs` lists in the app's build file out of the APK and
+A `minimal` release leaves the libraries that `dlcLibs` lists in the app's build file out of the APK and
 the bundle, so they are staged for upload by `collectDlcLibs`, a task that the plugin
 `voxapps.dlc-libs` (`build-logic/`) gives Commander and
-Vision. In a `full` release it runs before the APK is packed, puts the libraries into the app's
+Vision. In a `minimal` release it runs before the APK is packed, puts the libraries into the app's
 `build/dlc-libs/` and their digests into the APK. Commander's copies them out of the resolved
 dependencies (an `android-jni` artifact view of `releaseRuntimeClasspath`). Two artifacts provide a
 `libonnxruntime.so` — sherpa-onnx's own and onnxruntime-android's, different binaries rather than two
@@ -327,15 +327,15 @@ debug-only `pickFirst` reaches the release variant, where a `pickFirst` for a pa
 `packaging.jniLibs` block: `useLegacyPackaging`, and excludes for ABIs the app does not ship.
 
 Both apps follow this. Commander's debug variant needs a `pickFirst` for `libonnxruntime.so`, since
-two artifacts provide that path, and `minimal` release builds need the same; `full` release builds
+two artifacts provide that path, and `full` release builds need the same; `minimal` release builds
 exclude the path outright, which drops both copies and makes the `pickFirst` unnecessary.
 
 Vision excludes onnxruntime + OpenCV (the same mandatory-not-user-facing category as Commander's,
 above) the same way. Its `collectDlcLibs` stages them from `vox-vision/src/main/jniLibs/arm64-v8a/`,
 where `scripts/build_opencv_android.sh` puts them.
 
-Vision's debug build keeps every library; its release leaves out in `full` those that `dlcLibs` lists in
-`vox-vision/build.gradle.kts`, and keeps them in `minimal`.
+Vision's debug build keeps every library; its release leaves out in `minimal` those that `dlcLibs` lists
+in `vox-vision/build.gradle.kts`, and keeps them in `full`.
 
 ---
 
@@ -367,13 +367,13 @@ mechanism, differing only where the engine genuinely differs:
   `scripts/check_native_pairing.py`. `libOpenCL.so` stands in that set, so a `DT_NEEDED` on it does
   not fail the gate by itself. The OpenCL functions that such a library calls do, as symbols that
   nothing defines, but only where the gate finds an NDK.
-- **Distribution:** packaged inside every `minimal` (default) release APK, where
-  `LlamaEngineManager` finds it in `nativeLibraryDir`; when the packed one does not load, the app
-  fetches it from the release of its build pin, on an unmetered connection. A `full` release excludes
-  it by `androidComponents.onVariants`, and `LlamaEngineManager` fetches it when a llama.cpp model
-  loads, never over a metered connection. The release is `llama-libs-<pin12>`, published by hand
+- **Distribution:** packaged inside every `full` (default) release APK, whose app never downloads it:
+  when the packed one does not load, the app logs that and llama.cpp stays off. A `minimal` release
+  excludes it by `androidComponents.onVariants`, and `LlamaEngineManager` fetches it when a llama.cpp
+  model loads, never over a metered connection. The release is `llama-libs-<pin12>`, published by hand
   (`scripts/publish_llama_libs.sh`, `./scripts/vox release publish-llama-libs`), and a download is
-  verified against `assets/llama-libs.sha256`, recorded into the APK by `recordLlamaDigests`.
+  verified against `assets/llama-libs.sha256`, which `recordLlamaDigests` records into a `minimal`
+  release APK alone.
 - **The address is a build fingerprint, not the submodule commit.** The pin is
   `scripts/llama_build_pin.sh`: a git hash over the tree state of the llama.cpp submodule gitlink,
   `vox-commander/src/main/cpp/llama_jni.cpp`, `vox-commander/src/main/cpp/llama-build/` and
@@ -388,7 +388,7 @@ mechanism, differing only where the engine genuinely differs:
   (`scripts/whisper_build_pin.sh`: submodule + `native-lib.cpp` + `CMakeLists.txt` +
   `opencl-shim/`).
 - **Gate:** `./scripts/vox check llama-published` — the release named by the pin must exist and
-  hold `libllama.so`; it stands in `reusable-release.yml` beside the whisper gate and runs for a `full`
+  hold `libllama.so`; it stands in `reusable-release.yml` beside the whisper gate and runs for a `minimal`
   release alone, negative-testable via `VOX_LLAMA_PIN`.
 - **Sync:** `sync-llama.yml` (monthly) proposes upstream `b<number>` release-tag bumps as PRs, with
   "build failed" in the title when one does not build; it compiles and runs unit tests but never
@@ -683,18 +683,20 @@ object NativeLibManager : NativeLibs(
     tagPrefix = "vision",
     versionName = BuildConfig.VERSION_NAME,
     libs = listOf("libonnxruntime.so", ...),   // in load order — System.load() needs deps first
-    bundled = BuildConfig.DLC_MODE == "minimal"
+    bundled = BuildConfig.DLC_MODE == "full"
 )
 ```
 
 `bundled` comes from the build (see `voxDlc` in `BUILD_AND_RELEASE.md`) rather than from probing the
-filesystem — probing would turn a packaging bug into a silent download.
+filesystem — probing would turn a packaging bug into a silent download. Commander's
+`LlamaEngineManager`, which has a download of its own, takes the answer from there.
 
 #### Loading: ask the linker, never the filesystem
 
-`loadAll` calls `System.loadLibrary` first and falls back to `System.load` of the fetched copy. It
-must not decide "is this inside the APK?" by looking for the file, because whether a bundled library
-exists *as a file* under `nativeLibraryDir` depends on how the APK was packaged:
+`loadAll` calls `System.loadLibrary` first, and in a build that downloads it falls back to
+`System.load` of the fetched copy. It must not decide "is this inside the APK?" by looking for the
+file, because whether a bundled library exists *as a file* under `nativeLibraryDir` depends on how the
+APK was packaged:
 
 | App | `extractNativeLibs` | Bundled libs on disk? |
 |---|---|---|
@@ -718,7 +720,7 @@ for Vision, every bundled library it has. Two further rules apply:
 
 #### What arrives is checked against what was built
 
-In a `full` release `collectDlcLibs` of Commander and of Vision writes a `sha256` for each staged library
+In a `minimal` release `collectDlcLibs` of Commander and of Vision writes a `sha256` for each staged library
 into the asset `dlc-libs.sha256`, which is packaged into the APK and therefore covered by its signature.
 `NativeLibs` verifies a downloaded file against that record before the `.tmp` rename that publishes
 it, so a library failing the check never becomes one the app loads. A mismatch counts as a failed
@@ -728,9 +730,14 @@ The digest cannot come from the same release as the library: whoever can substit
 substitute the other. The trust anchor is the signed APK, the same reasoning that puts model hashes
 inside a signed schema.
 
-A `minimal` build records no `dlc-libs.sha256`, and its splash screen downloads no library.
-`libllama.so` is in the APK; when the packed one does not load, the app fetches it from the release of
-its build pin, on an unmetered connection. A library with no recorded digest downloads unverified.
+A `full` build records no `dlc-libs.sha256` and no digest of `libllama.so`: these libraries are in the
+APK, and the app downloads none of them, not even when a packed one does not load. That is an error on
+the splash, or for `libllama.so` an engine that stays off, with the linker's reason in the log. The app
+does not fall back on a copy that a `minimal` build has downloaded on the same device either. It removes
+the folders of these downloads: `native_libs*` once its own libraries are loaded, `llama_libs` when a
+llama.cpp model loads.
+
+In a build that downloads, a library with no recorded digest downloads unverified.
 
 #### Where the downloads come from
 
@@ -753,7 +760,7 @@ are in [`BUILD_AND_RELEASE.md`](BUILD_AND_RELEASE.md#how-much-ships-inside-the-a
 |---|---|---|
 | Commander | onnxruntime, vosk, sherpa-onnx | **No.** onnxruntime backs OpenWakeWord, vosk the Vosk engines, sherpa Piper, and the splash goes on only when all three are loaded. |
 | Commander | whisper (libwhisper.so + libomp.so, ggml and the OpenCL backend linked in with embedded Adreno kernels) | **Yes** — only with Whisper STT; GPU use is the per-engine opt-in toggle. A release leaves it out in both modes and fetches it on demand; a debug build packs it. |
-| Commander | llama.cpp (libllama.so, same backend construction) | Inside the APK in `minimal`; in `full`, fetched from its `llama-libs-<pin12>` release when a llama.cpp model loads — the pin a hash over the submodule, JNI bridge, CMake config and OpenCL shim (`scripts/lib/build_pin.sh`). |
+| Commander | llama.cpp (libllama.so, same backend construction) | Inside the APK in `full`, and never downloaded; in `minimal`, fetched from its `llama-libs-<pin12>` release when a llama.cpp model loads — the pin a hash over the submodule, JNI bridge, CMake config and OpenCL shim (`scripts/lib/build_pin.sh`). |
 | Vision | onnxruntime + the OpenCV set | **No.** Vision is an OCR app and these are what OCR needs. |
 
 ## Do the native libraries satisfy each other?
@@ -780,7 +787,7 @@ stubs and newer-API libc entry points are meant to go unresolved.
 Android's own exports come from the NDK sysroot stubs. Without an NDK the check still compares
 versions and reports which mode it ran in, rather than treating platform symbols as missing.
 
-`--with-libs` adds libraries that are not in the APK but will be present at run time. A `full` release
+`--with-libs` adds libraries that are not in the APK but will be present at run time. A `minimal` release
 excludes its DLC libraries and downloads them at first launch, so the APK alone shows a bridge with
 no runtime; the release workflows pass the staged directory so what is checked is what the device
 will have.
@@ -897,7 +904,7 @@ build:
   asserted by planting an unrecorded edit and restoring it
 - the schemas match their signed manifest, and verification fails on an edited schema
 - both engine CMakeLists force the OpenCL backend with Adreno kernels and Vulkan off, libllama.so's
-  APK exclusion lives only inside the full-mode branch, the llama tag follows the build pin, and
+  APK exclusion lives only inside the minimal-mode branch, the llama tag follows the build pin, and
   every downloadable model URL in `remote-schemas` declares a `sha256`
 
 `shellcheck -x` runs over every shell script in the same job.

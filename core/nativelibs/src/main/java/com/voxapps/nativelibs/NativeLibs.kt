@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
  *         tagPrefix = "vision",
  *         versionName = BuildConfig.VERSION_NAME,
  *         libs = listOf(…),
- *         bundled = BuildConfig.DLC_MODE == "minimal"
+ *         bundled = BuildConfig.DLC_MODE == "full"
  *     )
  */
 open class NativeLibs(
@@ -49,9 +49,9 @@ open class NativeLibs(
      * Comes from `BuildConfig.DLC_MODE`, which the build script sets for each variant from the
      * `voxDlc` property and what that variant leaves out, so the packaging decision and this one are
      * the same decision. Probing the filesystem instead would turn a packaging bug into a silent
-     * download.
+     * download. An app with another downloader for a packed library takes the answer from here.
      */
-    private val bundled: Boolean
+    val bundled: Boolean
 ) {
     private val tag = "NativeLibs/$tagPrefix"
 
@@ -84,7 +84,7 @@ open class NativeLibs(
      * the same place as the library would establish nothing — whoever can substitute one can
      * substitute the other — which is why this cannot be fetched alongside the download.
      *
-     * Absent for a `minimal` build (nothing is downloaded). A library without a digest here is
+     * Absent for a `full` build (nothing is downloaded). A library without a digest here is
      * downloaded unverified.
      */
     private fun expectedDigests(context: Context): Map<String, String> = runCatching {
@@ -113,12 +113,16 @@ open class NativeLibs(
     private fun libDir(context: Context): File =
         File(context.filesDir, "$LIB_DIR_PREFIX${releaseTag()}")
 
-    private fun cleanupOldVersions(context: Context) {
-        val current = "$LIB_DIR_PREFIX${releaseTag()}"
+    /**
+     * Removes the folders of downloaded libraries that this build does not load: those of other
+     * versions, and in a build that packs its libraries that of its own version too.
+     */
+    private fun removeUnusedDownloads(context: Context) {
+        val current = if (bundled) null else libDir(context).name
         context.filesDir.listFiles()?.forEach { file ->
             if (!file.isDirectory) return@forEach
             if (file.name.startsWith(LIB_DIR_PREFIX) && file.name != current) {
-                Logger.d(tag, "Cleaning up old native libs version: ${file.name}")
+                Logger.d(tag, "Cleaning up unused native libs: ${file.name}")
                 file.deleteRecursively()
             }
             if (file.name == "native_libs") file.deleteRecursively()  // pre-versioning layout
@@ -128,9 +132,9 @@ open class NativeLibs(
     /**
      * Present in the APK, or downloaded and non-empty.
      *
-     * Only meaningful for a `full` build, which is the only caller: the APK check below can produce
-     * a false negative when the libraries were packaged without extraction (see [loadAll]), so a
-     * bundled build must not decide anything with it — it loads what it ships and finds out.
+     * Only meaningful for a `minimal` build, which is the only caller: the APK check below can
+     * produce a false negative when the libraries were packaged without extraction (see [loadAll]),
+     * so a bundled build must not decide anything with it — it loads what it ships and finds out.
      */
     fun areLibsPresent(context: Context): Boolean {
         val systemDir = File(context.applicationInfo.nativeLibraryDir)
@@ -141,13 +145,14 @@ open class NativeLibs(
     }
 
     /**
-     * Whether one named library is on device — in the APK's nativeLibraryDir or fetched into the
-     * version-scoped directory. For diagnostics display only: it carries the same
-     * extraction-dependent caveat as [areLibsPresent], so nothing loads or decides based on it.
+     * Whether one named library is on device — in the APK's nativeLibraryDir or, in a build that
+     * downloads, fetched into the version-scoped directory. For diagnostics display only: it carries
+     * the same extraction-dependent caveat as [areLibsPresent], so nothing loads or decides based on
+     * it.
      */
     fun hasLib(context: Context, name: String): Boolean {
         if (File(context.applicationInfo.nativeLibraryDir, name).exists()) return true
-        return File(libDir(context), name).let { it.exists() && it.length() > 0 }
+        return !bundled && File(libDir(context), name).let { it.exists() && it.length() > 0 }
     }
 
     /** Call once at startup, from the splash. */
@@ -158,7 +163,10 @@ open class NativeLibs(
         // reason to wait, and a first launch works with no network at all.
         if (bundled) {
             runCatching { loadAll(context) }
-                .onSuccess { _status.value = Status.READY }
+                .onSuccess {
+                    _status.value = Status.READY
+                    removeUnusedDownloads(context)
+                }
                 .onFailure {
                     Logger.e(tag, "Bundled libs failed to load: ${it.message}")
                     _status.value = Status.ERROR
@@ -176,7 +184,7 @@ open class NativeLibs(
                 // directory any earlier turns a failed download into a device with no working
                 // libraries at all — the old set cannot be loaded by this version, but it is the
                 // only thing left to fall back on until the new set is actually in service.
-                cleanupOldVersions(context)
+                removeUnusedDownloads(context)
             } catch (e: Throwable) {
                 Logger.e(tag, "Native load failed for existing files: ${e.message}")
                 libDir(context).deleteRecursively()
@@ -194,7 +202,7 @@ open class NativeLibs(
                 _status.value = Status.READY
                 // Same reasoning as in init(): superseded directories go only once this version
                 // reached READY.
-                cleanupOldVersions(context)
+                removeUnusedDownloads(context)
             } catch (e: Throwable) {
                 Logger.e(tag, "Native load failed after download: ${e.message}")
                 _status.value = Status.ERROR
@@ -284,7 +292,8 @@ open class NativeLibs(
     }
 
     /**
-     * Loads every lib, from the APK where present and from the download directory otherwise.
+     * Loads every lib from the APK, or in a build that downloads from the download directory where
+     * the APK has none.
      *
      * Throws rather than logging and continuing: a missing lib surfaces later as an
      * UnsatisfiedLinkError somewhere unrelated, and the splash can act on a thrown failure.
@@ -299,10 +308,12 @@ open class NativeLibs(
                 // — AGP's default, and what vox-vision builds with — the libraries are mapped
                 // straight out of the APK and never unpacked, so `File(nativeLibraryDir, name)`
                 // reports missing for a library that is present and perfectly loadable. A probe of
-                // that path would make a `minimal` Vision build fail on its own bundled libs.
+                // that path would make a `full` Vision build fail on its own bundled libs.
                 System.loadLibrary(libName.removePrefix("lib").removeSuffix(".so"))
             } catch (e: UnsatisfiedLinkError) {
-                // Not in the APK: this is a `full` build, so use the copy fetched from the release.
+                // A packed library has no replacement: a copy on the device belongs to another build.
+                if (bundled) throw e
+                // Not in the APK of this `minimal` build, so use the copy fetched from the release.
                 val fetched = File(dir, libName)
                 if (fetched.exists() && fetched.length() > 0) {
                     // Dropped to read-only first. Android already warns on every one of these —

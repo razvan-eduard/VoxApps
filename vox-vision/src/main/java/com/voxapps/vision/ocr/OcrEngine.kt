@@ -110,7 +110,7 @@ class OcrEngine private constructor(private val paddleOcr: PaddleOCR) {
             // No OpenCVUtils.init()/System.loadLibrary() call here deliberately:
             // NativeLibManager.loadAll() already loads libopencv_java5.so (and its full dependency
             // chain) before the splash screen ever navigates here (gated on
-            // NativeLibManager.Status.READY). A `full` release build of vox-vision excludes these libs
+            // NativeLibManager.Status.READY). A `minimal` release build of vox-vision excludes these libs
             // from the APK (see build.gradle.kts's packaging.jniLibs.excludes) and downloads them as
             // DLC instead. A second System.loadLibrary("opencv_java5") call would there search the
             // APK's own native lib dir, which does not hold it, and always throw UnsatisfiedLinkError,

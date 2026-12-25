@@ -61,7 +61,7 @@ if [ "$HAS_UPDATE" = true ]; then
         echo "     cd $SUBMODULE_PATH && git fetch --tags && git checkout $LATEST_TAG && cd -"
         echo "  2. ./gradlew :vox-commander:assembleDebug   # rebuilds libllama.so"
         echo "  3. After merging, publish the new .so in the release of its new pin:"
-        echo -e "     ./scripts/vox release publish-llama-libs   (never automatic — an APK of the DLC mode full downloads it)\n"
+        echo -e "     ./scripts/vox release publish-llama-libs   (never automatic — an APK of the DLC mode minimal downloads it)\n"
     fi
 elif [ "$HAS_UPDATE" = unknown ]; then
     log_warn "⚠️ Could not compare the pin with the latest release, $LATEST_TAG (network?)."

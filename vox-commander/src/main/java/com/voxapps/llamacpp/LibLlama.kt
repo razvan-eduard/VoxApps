@@ -20,6 +20,8 @@ object LibLlama {
     @Volatile
     private var isLoaded = false
 
+    /** Loads the library of the APK, or else the one in [libDir]. Null stands for a build that packs
+     *  the library: then a packed one that does not load is not replaced. */
     fun load(libDir: File?): Boolean {
         if (isLoaded) return true
         return try {
@@ -30,7 +32,7 @@ object LibLlama {
                 Logger.log("libllama loaded from system", LOG_TAG)
                 return true
             } catch (e: UnsatisfiedLinkError) {
-                Logger.log("System libllama not found, trying libDir: $libDir", LOG_TAG)
+                Logger.log("libllama not loaded from the APK (${e.message}), libDir: $libDir", LOG_TAG)
             }
 
             if (libDir == null) {

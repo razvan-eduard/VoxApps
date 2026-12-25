@@ -1197,7 +1197,7 @@ fi
 
 log_blue "── the published llama runtime ─────────────────────────────"
 #
-# Same shape as the Whisper gate above, in `full` alone: that mode excludes libllama.so from the
+# Same shape as the Whisper gate above, in `minimal` alone: that mode excludes libllama.so from the
 # release build and the app downloads it from a release named for the build pin and published by
 # hand, so the pin can move without the runtime moving with it.
 if grep -q "check llama-published" "$RELEASES/release-commander.yml"; then
@@ -1324,41 +1324,82 @@ else
 fi
 
 # What Commander's release gives the check: the step of the workflow runs in a tree that holds, where
-# the build puts it, a stand-in for each library that only a `full` APK leaves out. Each of them
+# the build puts it, a stand-in for each library that only a `minimal` APK leaves out. Each of them
 # needs libabsent.so, so the check names every library it was given; the stand-in APK holds none.
-# `release_pairing MODE` puts the step's output in $out, its exit code in $rc and those names in $given.
+# `release_step APP NAME MODE` prints the script of that step in the release of APP, in that DLC mode and
+# at the version v0. `release_pairing MODE` puts the step's output in $out, its exit code in $rc and those
+# names in $given.
+release_step() {
+    awk -v want="- name: $2" '/^ *- name: / { sub(/^ +/, ""); on = $0 == want; body = 0 }
+        on && body
+        /^ *run: \|$/ { body = 1 }' "$RELEASES/release-$1.yml" \
+        | sed -e "s/\${{ steps\.dlc\.outputs\.mode }}/$3/" -e "s/\${{ steps\.version\.outputs\.tag }}/v0/"
+}
 cp -R scripts "$PAIRING/release/"
 release_pairing() {
     local step
-    step=$(awk '/^ *- name: / { on = /- name: Native libraries satisfy each other$/; body = 0 }
-                on && body
-                /^ *run: \|$/ { body = 1 }' "$RELEASES/release-commander.yml" \
-        | sed "s/\${{ steps\.dlc\.outputs\.mode }}/$1/")
+    step=$(release_step commander "Native libraries satisfy each other" "$1")
     out=$(cd "$PAIRING/release" \
         && env -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT HOME="$PAIRING" bash -c "$step" 2>&1); rc=$?
     given=$(printf '%s\n' "$out" | awk '$3 == "needs" { print $2 }' | sort | tr '\n' ' ')
 }
-release_pairing full
+release_pairing minimal
 if [ "$given" = "libllama.so libonnxruntime.so libsherpa-onnx-jni.so libvosk.so " ]; then
-    ok "in full mode, commander's release checks each library that only a full APK leaves out"
+    ok "in minimal mode, commander's release checks each library that only a minimal APK leaves out"
 else
-    bad "in full mode, commander's release does not check each library that only a full APK leaves out" \
+    bad "in minimal mode, commander's release does not check each library that only a minimal APK leaves out" \
         "checked: ${given:-none}: $(printf '%s' "$out" | tail -1)"
 fi
-release_pairing minimal
+release_pairing full
 if [ "$rc" -eq 0 ] && [ -z "$given" ] && [[ "$out" == *✓* ]]; then
-    ok "in minimal mode, commander's release checks the APK alone"
+    ok "in full mode, commander's release checks the APK alone"
 else
-    bad "in minimal mode, commander's release does not check the APK alone" \
+    bad "in full mode, commander's release does not check the APK alone" \
         "exit $rc, also checked: ${given:-none}: $(printf '%s' "$out" | tail -1)"
 fi
 rm "$PAIRING/release/vox-commander/src/main/jniLibs/arm64-v8a/libllama.so"
-release_pairing full
+release_pairing minimal
 if [ "$rc" -ne 0 ] && [ -z "$given" ] && [[ "$out" == *"::error::"*libllama.so* ]]; then
-    ok "in full mode, commander's release stops when libllama.so is not there to check"
+    ok "in minimal mode, commander's release stops when libllama.so is not there to check"
 else
-    bad "in full mode, commander's release goes on to the check without libllama.so" \
+    bad "in minimal mode, commander's release goes on to the check without libllama.so" \
         "exit $rc, checked: ${given:-none}: $(printf '%s' "$out" | tail -1)"
+fi
+
+# An APK that leaves libraries out has to hold what its app checks the downloads against: the digests of
+# the splash download, and in Commander the digest and the build pin of libllama.so. The step that looks
+# for them gets an APK with all of them, and one that lacks each in turn, which it has to name.
+#
+# `digest_faults APP NAME ASSET...` prints what of that does not hold for the release of APP, whose APK is
+# named NAME.
+mkdir "$PAIRING/digests"
+digest_faults() {
+    local app=$1 apk="$PAIRING/digests/$2-v0.apk" step lacking asset has out rc
+    shift 2
+    step=$(release_step "$app" "Verification assets are inside the APK" minimal)
+    for lacking in "" "$@"; do
+        has=()
+        for asset in "$@"; do [ "$asset" = "$lacking" ] || has+=("assets/$asset"); done
+        python3 -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as apk:
+    for asset in ["AndroidManifest.xml"] + sys.argv[2:]:
+        apk.writestr(asset, "")' "$apk" ${has[@]+"${has[@]}"}
+        out=$(cd "$PAIRING/digests" && bash -c "$step" 2>&1); rc=$?
+        if [ -z "$lacking" ]; then
+            [ "$rc" -eq 0 ] || echo "$app, an APK with all of them: exit $rc, $out"
+        else
+            [ "$rc" -ne 0 ] && [[ "$out" == *"::error::assets/$lacking missing"* ]] \
+                || echo "$app, an APK without $lacking: exit $rc, $out"
+        fi
+    done
+}
+faults=$(digest_faults commander VoxCommander dlc-libs.sha256 llama-libs.sha256 llama-libs.commit
+    digest_faults vision VoxVision dlc-libs.sha256)
+if [ -z "$faults" ]; then
+    ok "in minimal mode, a release stops at an APK without the digests of the libraries it leaves out"
+else
+    bad "in minimal mode, a release does not look for the digests of the libraries its APK leaves out" "$faults"
 fi
 
 log_blue "── the syncs and releases check out what they build ────────"
@@ -3669,7 +3710,8 @@ log_blue "── the release workflows do the same things ───────�
 # Every build checks the certificate of its APK, and fetches the history and the tags before it writes
 # the changelog, which reads both. A run with nothing to build resolves no DLC mode. A gate on a published
 # runtime stands for the APKs that leave the runtime out: of an app that downloads its runtimes, Whisper in
-# every DLC mode and llama in `full`. The failure of a step ends the job, whichever step it is.
+# every DLC mode and llama in `minimal`. The same goes for the digests that such an APK has to hold. The
+# failure of a step ends the job, whichever step it is.
 #
 # `release_faults FILE...` prints what of the above does not hold, for a release or for the reusable
 # workflow, and what release_of cannot read in it.
@@ -3717,8 +3759,10 @@ Create GitHub Release" ] || echo "$name does not end with its gates, the tag, th
 Verify the APK is signed|
 Deepen checkout for changelog|
 Resolve DLC mode| && inputs.dlc-mode != ''
+Verification assets are inside the APK| && steps.dlc.outputs.mode == 'minimal'
+Verification assets of the Whisper runtime are inside the APK| && inputs.published-runtimes
 The published Whisper runtime matches this source| && inputs.published-runtimes
-The published llama runtime matches this source| && inputs.published-runtimes && steps.dlc.outputs.mode == 'full'
+The published llama runtime matches this source| && inputs.published-runtimes && steps.dlc.outputs.mode == 'minimal'
 EOF
             continue
         fi
@@ -3856,6 +3900,9 @@ finds release_faults reusable-release "a llama gate for every DLC mode" "no othe
     -e "/name: The published llama/,/ if: /s/ && steps\.dlc.*//"
 finds release_faults reusable-release "a llama gate for the APKs that hold the runtime" "no other: The published llama" \
     -e "/name: The published llama/,/ if: /s/mode == /mode != /"
+finds release_faults reusable-release "a look for digests in the APKs that hold the libraries" \
+    "no other: Verification assets are inside" \
+    -e "/name: Verification assets are inside/,/ if: /s/mode == /mode != /"
 finds release_faults reusable-release "a Whisper gate for one DLC mode" "no other: The published Whisper" \
     -e "/name: The published Whisper/,/ if: /s/( if: .*)/\1 \&\& steps.dlc.outputs.mode == 'full'/"
 
@@ -3887,7 +3934,7 @@ for wf in .github/workflows/*.yml "$RELEASES"/*.yml; do
 done
 
 # A published tag is an address: the download link of its APK holds it, and the DLC downloader of a
-# `full` Commander or Vision builds its URLs from the version it was compiled with. The guard that
+# `minimal` Commander or Vision builds its URLs from the version it was compiled with. The guard that
 # refuses to repoint one must exist in every release workflow, or a build at an unbumped version
 # silently replaces the assets behind every one of those addresses.
 #
@@ -4442,6 +4489,7 @@ fi
 
 # The release workflows name that task, the folder it stages to and its digest asset, the DLC publish
 # reads the folder and the list, and the app reads the asset: each name is the one build-logic gives.
+# build-logic wires the task into the release of `minimal`, the mode that downloads, and of no other.
 dlc_name() { sed -nE "s/.*$1\"([^\"]+)\".*/\1/p" "build-logic/src/main/kotlin/$2"; }
 dlc_name_faults() {
     local task folder digests asset app text
@@ -4451,6 +4499,9 @@ dlc_name_faults() {
     asset=$(dlc_name 'File\(assets, ' StageDlcLibs.kt)
     [ -n "$task" ] && [ -n "$folder" ] && [ -n "$digests" ] && [ -n "$asset" ] \
         || echo "not found in build-logic: task [$task], folder [$folder], digests [$digests], asset [$asset]"
+    [ "$(grep -ohE 'findProperty\("voxDlc"\).*' build-logic/src/main/kotlin/*)" \
+            = 'findProperty("voxDlc") == "minimal" && variant.buildType == "release") {' ] \
+        || echo "build-logic does not pack the digests for a \`minimal\` release alone"
     for text in "$folder" "$digests/$asset"; do
         grep -qF "\"vox-\$APP/build/$text\"" scripts/publish_essential_libs.sh \
             || echo "the DLC publish does not read build/$text"
@@ -4468,8 +4519,8 @@ dlc_name_faults() {
     grep -qF "DIGEST_ASSET = \"$asset\"" core/nativelibs/src/main/java/com/voxapps/nativelibs/NativeLibs.kt \
         || echo "NativeLibs.kt does not read the asset $asset"
 }
-none_of "build-logic, the release workflows, the DLC publish and NativeLibs.kt agree on the DLC task, folders and asset" \
-    "build-logic and a reader of the DLC task, folder or asset disagree on a name" "$(dlc_name_faults)"
+none_of "build-logic, the release workflows, the DLC publish and NativeLibs.kt agree on the DLC mode, task, folders and asset" \
+    "build-logic and a reader of the DLC mode, task, folder or asset disagree" "$(dlc_name_faults)"
 
 # The release signing config is defined once, in build-logic, with the key and the schemes that every
 # release has, and put on the release build type there: six lines of code. No other build file holds a
@@ -4714,17 +4765,34 @@ else
 fi
 
 log_blue "── the LLM runtime ships inside the default APK ───────────"
-# The default mode compiles the llama runtime into the APK, where the app looks for it first, so it
-# is there without a download. The lean `full` variant strips it out to a release asset. Asserted as
-# placement, not prose: the llama exclusion must live inside the full-mode branch, never beside
-# whisper's unconditional one.
+# The default mode stands in four places: gradle.properties, which a release reads, the fallback of the
+# build files of Commander and Vision, and scripts/vox, which reads no property. Both modes are valid
+# everywhere, so a place with the other one builds another APK and raises no error.
+default_mode_faults() {
+    local place mode
+    while IFS='|' read -r place mode; do
+        [ "$mode" = full ] || echo "$place: ${mode:-no mode}"
+    done <<EOF
+gradle.properties|$(sed -n 's/^voxDlc=//p' gradle.properties)
+vox-commander|$(sed -nE 's/^val dlcMode = .*"voxDlc".* \?: "([a-z]+)"$/\1/p' vox-commander/build.gradle.kts)
+vox-vision|$(sed -nE 's/^val dlcMode = .*"voxDlc".* \?: "([a-z]+)"$/\1/p' vox-vision/build.gradle.kts)
+scripts/vox|$(sed -nE 's/.*-PvoxDlc="\$\{VOX_DLC:-([a-z]+)\}"$/\1/p' scripts/vox)
+EOF
+}
+none_of "full is the default DLC mode of a release, of both build files and of vox release package" \
+    "the default DLC mode is not full everywhere" "$(default_mode_faults)"
+
+# The default mode compiles the llama runtime into the APK, and the app takes it from there and from
+# nowhere else. The lean `minimal` variant strips it out to a release asset. Asserted as placement, not
+# prose: the llama exclusion must live inside the minimal-mode branch, never beside whisper's
+# unconditional one.
 #
-# The branch is the block from the `if (dlcMode == "full") {` line to the brace that closes it,
+# The branch is the block from the `if (dlcMode == "minimal") {` line to the brace that closes it,
 # found by brace depth, so its else block and the rest of the release block are outside it. Every
 # line that excludes the llama libraries is counted as inside or outside, inside meaning the branch
 # is open both before and after the line; a line comment is dropped first, so a brace or an
 # exclusion in one counts for nothing.
-read -r llama_in llama_out llama_out_lines <<< "$(awk -v branch='if (dlcMode == "full") {' '
+read -r llama_in llama_out llama_out_lines <<< "$(awk -v branch='if (dlcMode == "minimal") {' '
     {
         code = $0
         sub(/^\/\/.*/, "", code)
@@ -4744,9 +4812,9 @@ read -r llama_in llama_out llama_out_lines <<< "$(awk -v branch='if (dlcMode == 
     END { print inside + 0, outside + 0, lines }
 ' vox-commander/build.gradle.kts)"
 if [ "${llama_in:-0}" -ge 1 ] && [ "${llama_out:-1}" -eq 0 ]; then
-    ok "libllama.so is excluded only by the lean (full) variant"
+    ok "libllama.so is excluded only by the lean (minimal) variant"
 else
-    bad "the llama exclusion is not inside the full-mode branch — the default APK may ship without its LLM runtime" \
+    bad "the llama exclusion is not inside the minimal-mode branch — the default APK may ship without its LLM runtime" \
         "exclusions inside the branch: ${llama_in:-?}, outside: ${llama_out:-?}${llama_out_lines:+ (line $llama_out_lines)}"
 fi
 
@@ -7156,7 +7224,7 @@ else
 fi
 
 log_blue "── a DLC publish uploads what the release's APK lists ──────"
-# `vox release publish-dlc-libs APP` uploads the libraries that a `full` build of APP staged to the release
+# `vox release publish-dlc-libs APP` uploads the libraries that a `minimal` build of APP staged to the release
 # of its version, those that the release lacks. Ahead of the upload the files have to be the ones on the
 # list of that build, and the APK on the release has to have the same list. Otherwise it stops, names the
 # libraries that differ, and says how to build them again.
@@ -7219,7 +7287,7 @@ dlc_seen() {
 faults=""
 for app in commander vision; do
     staged=vox-$app/build
-    "$DLC/repo/gradlew" ":vox-$app:assembleRelease" -PvoxDlc=full
+    "$DLC/repo/gradlew" ":vox-$app:assembleRelease" -PvoxDlc=minimal
     dlc_apk "$DLC/repo/$staged/generated/dlcDigests/dlc-libs.sha256"
     dlc_publish "$app"
     tag=$app-v$(sed -n 's/.*versionName = "\(.*\)"$/\1/p' "vox-$app/build.gradle.kts")
@@ -7238,7 +7306,7 @@ dlc_stop_faults() {
     local staged=$made/dlc-libs list=$made/generated/dlcDigests/dlc-libs.sha256
     local again="To build the libraries again: rm -rf vox-vision/build/dlc-libs, then run this again."
     while IFS='|' read -r wrong says; do
-        "$DLC/repo/gradlew" :vox-vision:assembleRelease -PvoxDlc=full
+        "$DLC/repo/gradlew" :vox-vision:assembleRelease -PvoxDlc=minimal
         dlc_apk "$list"
         (
             case "$wrong" in
@@ -7282,12 +7350,12 @@ none_of "a DLC publish stops ahead of any upload unless the staged files, the li
     "a DLC publish goes on where the staged files, the list of their build and the APK on the release do not agree, or does not say what differs" \
     "$(dlc_stop_faults)"
 
-# With nothing staged it builds first, as a release in `full` does, whatever list an earlier build has left.
+# With nothing staged it builds first, as a release in `minimal` does, whatever list an earlier build has left.
 # A build that fails ends it. So does one whose list is not the one in the APK, and then it does not say to
 # build again, since that changes nothing.
 made=$DLC/repo/vox-vision/build
 list=$made/generated/dlcDigests/dlc-libs.sha256
-"$DLC/repo/gradlew" :vox-vision:assembleRelease -PvoxDlc=full
+"$DLC/repo/gradlew" :vox-vision:assembleRelease -PvoxDlc=minimal
 cp "$list" "$DLC/list"
 dlc_apk "$DLC/list"
 faults=""
@@ -7298,7 +7366,7 @@ for left in "no folder" "an empty folder" "an earlier list"; do
         "an earlier list") mkdir -p "$(dirname "$list")" && echo planted > "$list" ;;
     esac
     dlc_publish vision
-    [ "$rc" -eq 0 ] && [ -n "$uploads" ] && [ "$built" = ":vox-vision:assembleRelease -PvoxDlc=full" ] \
+    [ "$rc" -eq 0 ] && [ -n "$uploads" ] && [ "$built" = ":vox-vision:assembleRelease -PvoxDlc=minimal" ] \
         || faults="$faults$left: $(dlc_seen)"
 done
 rm -rf "$made"
@@ -7310,8 +7378,8 @@ dlc_apk "$DLC/other"
 dlc_publish vision
 [ "$rc" -ne 0 ] && [ -z "$uploads" ] && [ -n "$built" ] && [[ "$out" == *"differ: libtwo.so."* && "$out" != *"rm -rf"* ]] \
     || faults="${faults}a build with another list: $(dlc_seen)"
-none_of "a DLC publish with nothing staged builds in full mode first, and a build that fails or has another list ends it" \
-    "a DLC publish with nothing staged does not build in full mode first, or goes on after a build it cannot use" "$faults"
+none_of "a DLC publish with nothing staged builds in minimal mode first, and a build that fails or has another list ends it" \
+    "a DLC publish with nothing staged does not build in minimal mode first, or goes on after a build it cannot use" "$faults"
 
 # gh deletes a library on the release before it uploads the new one. So what the release has with the digest
 # of the list stays, and an upload that fails says that libraries can be missing and what puts them back.

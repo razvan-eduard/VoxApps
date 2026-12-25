@@ -252,15 +252,15 @@ Vosk loop gates on bandpass+RMS in this app's own code, and Porcupine is closed-
   variant-scoped `jniLibs.excludes` (`androidComponents.onVariants`), and downloaded as real, user-facing
   DLC (fetched by `WhisperEngineManager` when the user enables Whisper, verified against
   digests recorded in the APK as `assets/whisper-libs.sha256`) — the model download above is the
-  user-visible part of the same mechanism. The llama.cpp runtime is packaged by `voxDlc` mode: in `minimal` (the
+  user-visible part of the same mechanism. The llama.cpp runtime is packaged by `voxDlc` mode: in `full` (the
   default) `libllama.so` (no `libomp.so` — OpenMP is compiled out and the library has no
-  non-platform `DT_NEEDED`) ships inside the APK; in `full` it is excluded and fetched
-  by `LlamaEngineManager` from the `llama-libs-<pin12>` release of its build pin when a llama.cpp model
+  non-platform `DT_NEEDED`) ships inside the APK and is never downloaded; in `minimal` it is excluded
+  and fetched by `LlamaEngineManager` from the `llama-libs-<pin12>` release of its build pin when a llama.cpp model
   loads — see [§13](#13-model-management). LiteRT-LM's `liblitertlm_jni.so`
-  is the exception to all of this: it ships inside the APK in both modes, because the
+  is the one technical exception of `minimal`: it ships inside the APK in both modes, because the
   vendor SDK loads it by name and only the APK's own library directory is searched. onnxruntime, Vosk, and sherpa-onnx-jni
-  aren't DLC in that sense: they're libraries the app needs from the start. In `minimal`
-  they ship inside the APK; in `full` they're excluded the same way and the splash screen fetches them
+  aren't DLC in that sense: they're libraries the app needs from the start. In `full`
+  they ship inside the APK; in `minimal` they're excluded the same way and the splash screen fetches them
   (`:core:nativelibs`, see `docs/BUILD_TIME_DEPENDENCIES.md`). A debug build packs all of them in either
   mode. The sizes stand in
   [BUILD_AND_RELEASE.md](BUILD_AND_RELEASE.md#how-much-ships-inside-the-apk-voxdlc)
@@ -420,7 +420,7 @@ Two runtimes serve the on-device LLM, chosen per engine key by the schema's `bac
 `vox-commander/src/main/cpp/llama-build/` (compiled to `libllama.so` by the `autoCompileLlama`
 Gradle task — see [§18](#18-dependency-graph)). The Kotlin side talks to it through the
 `com.voxapps.llamacpp.LlamaBridge` interface (`LlamaBridgeImpl` binds the JNI in
-`vox-commander/src/main/cpp/llama_jni.cpp`); the release-build runtime download is
+`vox-commander/src/main/cpp/llama_jni.cpp`); the runtime download of a `minimal` release is
 `LlamaEngineManager`'s job ([§13](#13-model-management)).
 
 - **Two KV sequences (slots).** `LlamaBridge.complete` takes a `slot` parameter: `SLOT_NLU` (0) for
@@ -1156,10 +1156,14 @@ The green "on-device" indicator is a persisted `downloadedModelIds` flag, not re
 
 ### Llama Runtime Library (`LlamaEngineManager`)
 
-`libllama.so` is packaged by `voxDlc` mode: bundled inside the APK in `minimal` (the default), left
-out of a `full` release, where the app downloads it when a llama.cpp model loads. In `minimal` the
-app downloads it only when the packed one does not load. Neither download runs on a metered
-connection. The library's release is addressed by a **build fingerprint**, not the submodule commit.
+`libllama.so` is packaged by `voxDlc` mode: bundled inside the APK in `full` (the default), left out
+of a `minimal` release, where the app downloads it when a llama.cpp model loads, though not on a
+metered connection, and replaces it once when it does not load. A `full` build never downloads it: a
+packed library that does not load is logged and llama.cpp stays off, and the folder that a `minimal`
+build has downloaded to, `llama_libs`, is removed when a model loads. The answer whether the library
+is packed comes from the build (`BuildConfig.DLC_MODE`).
+
+The library's release is addressed by a **build fingerprint**, not the submodule commit.
 `libllama.so`'s bytes come from four inputs — the llama.cpp submodule pin, the JNI bridge
 (`llama_jni.cpp`), the CMake build config (`llama-build/`), and the OpenCL import shim
 (`opencl-shim/`) — and the published tag must move when any of them does, so
@@ -1167,11 +1171,10 @@ connection. The library's release is addressed by a **build fingerprint**, not t
 build-input paths) into one 40-hex pin; the release tag is `llama-libs-<pin12>`. The publish script,
 the release-workflow gate, and the Gradle digest-recording task all consume that one script, so they
 can never derive different addresses for the same tree. The release is published by hand, so the pin
-can move without it; an install then asks for a release that does not exist and gets nothing. Every
-release APK records the pin and the library's digest as generated assets
+can move without it; an install then asks for a release that does not exist and gets nothing. A
+`minimal` release APK records the pin and the library's digest as generated assets
 (`assets/llama-libs.commit`, `assets/llama-libs.sha256`): the digest of the published release, when
-`gh` finds one, else that of the file in `src/main/jniLibs`. A debug APK records them only when that
-file is there as Gradle configures the build, and an app without them has no release to ask for.
+`gh` finds one, else that of the file in `src/main/jniLibs`. No other APK records them.
 `LlamaEngineManager` downloads from the recorded tag's release and verifies each library against the
 recorded digest.
 
@@ -2985,7 +2988,7 @@ one job calls `.github/workflows/reusable-release.yml`, where the steps stand on
 Before any of this: every push to `main` and every pull request against `main` runs
 `.github/workflows/ci.yml`. Its `scripts` job runs shellcheck over the shell scripts in `scripts/`
 and `./scripts/vox test`. Beside it, the `verify` job runs `./gradlew test` across all modules, the
-DLC tests again in `full`, `assembleDebug` for all six apps, and `./scripts/vox check pairing` over
+DLC tests again in `minimal`, `assembleDebug` for all six apps, and `./scripts/vox check pairing` over
 the six APKs. A release workflow starts when its app's own `build.gradle.kts` changes on `main`, on
 a version tag of that app, or by hand. A commit touching shared `core/` code and no app's build file
 starts none of them, so `ci.yml` is what compiles and tests it.
@@ -3026,14 +3029,15 @@ Beyond the shared release shape above, Commander's workflow refuses to publish a
 story cannot hold. `release-commander.yml` asks for these checks with `published-runtimes: true`,
 and their steps stand in `reusable-release.yml`:
 
-- **In-APK digest assets** — the built release APK must contain the digests and the build pin of
-  both runtimes (`assets/whisper-libs.sha256`/`.commit`, `assets/llama-libs.sha256`/`.commit`), and
-  the recorded whisper digests must byte-match what the `whisper-libs-<pin12>` release actually
-  serves. Present is not enough: whisper.cpp does not build reproducibly across toolchains, so
-  digests hashed from the runner's own compile would describe binaries no install is ever served — a
-  download would verify-fail on a user's phone and Whisper could never be enabled.
+- **In-APK digest assets** — the built release APK must contain the digests and the build pin of each
+  runtime it leaves out (`assets/whisper-libs.sha256`/`.commit`, and in a `minimal` release
+  `assets/llama-libs.sha256`/`.commit`), and the recorded whisper digests must byte-match what the
+  `whisper-libs-<pin12>` release actually serves. Present is not enough: whisper.cpp does not build
+  reproducibly across toolchains, so digests hashed from the runner's own compile would describe
+  binaries no install is ever served — a download would verify-fail on a user's phone and Whisper could
+  never be enabled.
 - **Published-runtime gates** — `./scripts/vox check whisper-published` in every Commander release,
-  and `./scripts/vox check llama-published` in a `full` one alone, verify that the runtime release
+  and `./scripts/vox check llama-published` in a `minimal` one alone, verify that the runtime release
   each pin addresses is actually published (each release is named for a build pin, a hash over the
   inputs that `scripts/lib/build_pin.sh` lists — see §13). The runtime releases are published by
   hand, so a pin can move without them; an install then asks for a release that does not exist and
@@ -3096,8 +3100,8 @@ recomputing it. The action also derives `is_prerelease` from whether the version
    holds. One that fails stops the run before anything is attested, tagged or released.
 4. The APK, renamed to `Vox<App>-<tag>.apk` (e.g. `VoxCalendar-calendar-v0.5.apk`), is published via
    `softprops/action-gh-release`, which creates the GitHub Release and uploads the APK, the bundle,
-   the SBOM and `CHANGELOG.md` as assets, and for a `full` release of Commander or Vision the DLC
-   libraries too. The release notes are the app's own `CHANGELOG.md`, which the run writes from the
+   the SBOM and `CHANGELOG.md` as assets, and for a `minimal` release of Commander or Vision the
+   DLC libraries too. The release notes are the app's own `CHANGELOG.md`, which the run writes from the
    newest earlier tag of the app.
 
 Publishing force-moves the app's tag onto the built commit with `git tag -f` + `git push --force`.

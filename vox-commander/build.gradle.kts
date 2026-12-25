@@ -22,7 +22,7 @@ plugins {
  * Whisper is unaffected. A release leaves it out in both modes: only Whisper STT needs it, and a
  * Vosk or cloud user never does.
  */
-val dlcMode = (project.findProperty("voxDlc") as String?) ?: "minimal"
+val dlcMode = (project.findProperty("voxDlc") as String?) ?: "full"
 require(dlcMode in setOf("minimal", "full")) { "voxDlc must be 'minimal' or 'full', got '$dlcMode'" }
 
 /** Drops the native compiles for a build that only needs to know whether the Kotlin compiles.
@@ -44,7 +44,7 @@ val whisperLibs = listOf(
 )
 
 /**
- * Inside the APK in `minimal`; published as release assets and fetched at first launch in `full`.
+ * Inside the APK in `full`; published as release assets and fetched at first launch in `minimal`.
  * Must stay in step with NativeLibManager.libs, which is the list the app tries to download.
  */
 val dlcLibs = listOf(
@@ -54,8 +54,8 @@ val dlcLibs = listOf(
 )
 
 /**
- * Built into src/main/jniLibs by scripts/check_llama.sh. Inside the APK in `minimal`; left out of a
- * `full` release, where LlamaEngineManager fetches it on demand.
+ * Built into src/main/jniLibs by scripts/check_llama.sh. Inside the APK in `full`; left out of a
+ * `minimal` release, where LlamaEngineManager fetches it on demand.
  * One library: ggml is linked statically (BUILD_SHARED_LIBS OFF in src/main/cpp/llama-build) and
  * OpenMP is compiled out, so libllama.so has no non-platform DT_NEEDED at all.
  * Must stay in step with LlamaEngineManager.LLAMA_LIBS, publish_llama_libs.sh and
@@ -77,8 +77,8 @@ val unusedSherpaLibs = listOf("libsherpa-onnx-c-api.so", "libsherpa-onnx-cxx-api
  * Two artifacts put a libonnxruntime.so at this path: sherpa-onnx's own AAR, built by the sherpa
  * project, and onnxruntime-android, Microsoft's. They are different binaries, not two copies of
  * one. A pickFirst packs the copy that AGP merges first, which is sherpa's, and collectDlcLibs
- * stages sherpa's for a `full` release, by the artifact named below. libsherpa-onnx-jni.so and the
- * JNI bridge of onnxruntime-android both resolve their symbols against that one file, so the two
+ * stages sherpa's for a `minimal` release, by the artifact named below. libsherpa-onnx-jni.so and
+ * the JNI bridge of onnxruntime-android both resolve their symbols against that one file, so the two
  * artifacts have to carry the same version of ONNX Runtime (see core/wakeword/build.gradle.kts).
  */
 val onnxRuntimePath = "lib/arm64-v8a/libonnxruntime.so"
@@ -127,9 +127,10 @@ android {
     }
 
     defaultConfig {
-        // Read by NativeLibManager, so the runtime cannot disagree with how the APK was packaged.
-        // A variant that packs dlcLibs in `full` too sets its own value, in the androidComponents
-        // block below.
+        // Read by NativeLibManager and LlamaEngineManager, so the runtime cannot disagree with how
+        // the APK was packaged.
+        // A variant that packs dlcLibs in `minimal` too sets its own value, in the
+        // androidComponents block below.
         buildConfigField("String", "DLC_MODE", "\"$dlcMode\"")
     }
     
@@ -178,7 +179,7 @@ android {
  *
  * A variant that packs libonnxruntime.so needs a pickFirst, because two artifacts provide that
  * path. A pickFirst for a path silently beats an exclude for the same path, so one that also
- * reached a `full` release would keep the library in its APK, although the app downloads it.
+ * reached a `minimal` release would keep the library in its APK, although the app downloads it.
  *
  * AGP applies the excludes where it merges the libraries, ahead of both the APK and the bundle, so
  * the two leave out the same files.
@@ -193,19 +194,21 @@ androidComponents {
             jniLibs.excludes.addAll(whisperLibs.map { "lib/arm64-v8a/$it" })
             // Never loaded in any mode (see unusedSherpaLibs), so every release drops them.
             jniLibs.excludes.addAll(unusedSherpaLibs.map { "lib/arm64-v8a/$it" })
-            if (dlcMode == "full") {
+            if (dlcMode == "minimal") {
                 // The lean variant: the local LLM runtime rides out to a release asset and the app
                 // fetches it on first use, keeping the APK small for a direct-download channel.
                 jniLibs.excludes.addAll(llamaLibs.map { "lib/arm64-v8a/$it" })
                 // Excluding a path drops every artifact's copy of it, so the two libonnxruntime.so
                 // sources cannot collide here and no pickFirst is needed.
                 jniLibs.excludes.addAll(dlcLibs.map { "lib/arm64-v8a/$it" })
+                // The build pin and the digest of the library left out: the app downloads
+                // libllama.so by the one and checks it against the other. No other variant records
+                // them, since an app that packs the library downloads none.
+                variant.sources.assets?.addGeneratedSourceDirectory(hashLlamaLibs, HashEngineLibs::assetsDir)
             } else {
                 // The default: the LLM runtime is compiled from source into the APK. That costs APK
-                // size and buys an offline-ready engine: LlamaEngineManager finds the library in
-                // nativeLibraryDir, so a load starts without a download. When the packed library
-                // does not load, LocalLlmInterpreter falls back to a downloaded one, which it
-                // fetches from the llama-libs release on an unmetered connection.
+                // size and buys an offline-ready engine that never downloads its library. When the
+                // packed one does not load, LocalLlmInterpreter logs it and loads no model.
                 jniLibs.pickFirsts.add(onnxRuntimePath)
             }
         } else {
@@ -214,13 +217,13 @@ androidComponents {
             // For the same reason it reports the mode under which the app loads these libraries from
             // the APK instead of downloading them.
             variant.buildConfigFields?.put(
-                "DLC_MODE", BuildConfigField("String", "\"minimal\"", null)
+                "DLC_MODE", BuildConfigField("String", "\"full\"", null)
             )
         }
 
-        // Unconditional for release, unlike the DLC digests, which voxapps.dlc-libs adds in `full`
-        // alone: the Whisper libraries are excluded from every release build in both modes, so every
-        // release downloads them and every release needs something to check them against.
+        // Unconditional for release, unlike the digests of the other downloads, which are packed in
+        // `minimal` alone: the Whisper libraries are excluded from every release build in both modes,
+        // so every release downloads them and every release needs something to check them against.
         //
         // Debug gets them too when the libraries are on disk as Gradle configures the build —
         // without the assets a sideloaded debug APK falls back to the floating `whisper-libs` tag
@@ -232,18 +235,6 @@ androidComponents {
         }
         if (variant.buildType == "release" || whisperLibsOnDisk) {
             variant.sources.assets?.addGeneratedSourceDirectory(hashWhisperLibs, HashEngineLibs::assetsDir)
-        }
-
-        // Same rule for llama: every release records the build pin and the digests, in both modes.
-        // Its app downloads libllama.so by that pin and checks it against them: in `full` since the
-        // APK has none, in `minimal` to replace a packed one that does not load. The release
-        // workflow looks for llama-libs.sha256 and llama-libs.commit in the APK of either mode.
-        // Debug records them when the compiled library is on disk as Gradle configures the build.
-        val llamaLibsOnDisk = llamaLibs.all {
-            File(projectDir, "src/main/jniLibs/arm64-v8a/$it").exists()
-        }
-        if (variant.buildType == "release" || llamaLibsOnDisk) {
-            variant.sources.assets?.addGeneratedSourceDirectory(hashLlamaLibs, HashEngineLibs::assetsDir)
         }
     }
 }
@@ -635,10 +626,10 @@ tasks.register<Exec>("checkUpstream") {
 
 // `assembleRelease` produces the APK that ships: the release workflow runs the same task and adds
 // no packaging step of its own. AGP does the packaging (see the androidComponents block), in both
-// modes, for the APK and the bundle alike, so a locally built `full` release exercises the same DLC
-// download path on a device as the published one.
+// modes, for the APK and the bundle alike, so a locally built `minimal` release exercises the same
+// DLC download path on a device as the published one.
 //
-//     ./gradlew :vox-commander:assembleRelease -PvoxDlc=full
+//     ./gradlew :vox-commander:assembleRelease -PvoxDlc=minimal
 //
 // Set RELEASE_KEYSTORE_PATH and RELEASE_KEYSTORE_PASSWORD and Gradle signs it; leave them unset and
 // it is left unsigned.
