@@ -103,6 +103,20 @@ class RemoteModelRegistryTest {
         assertEquals("https://custom.server.com/repo/models/base.bin", result)
     }
 
+    /** Gson puts an explicit null into a map or a list whose Kotlin type has none. */
+    @Test
+    fun `a file of cloud engines is refused when the merge could not read it`() {
+        fun canBeMerged(json: String) = RemoteModelRegistry.canBeMerged(
+            com.google.gson.Gson().fromJson(json, RemoteModelSchema::class.java)
+        )
+
+        assertFalse(canBeMerged("""{"engines":{"X":null}}"""))
+        assertFalse(canBeMerged("""{"engines":{"X":{"models":[null]}}}"""))
+        assertTrue(canBeMerged("""{"engines":{"X":{"models":null,"extension":null}}}"""))
+        assertTrue("an empty copy is an answer", canBeMerged("{}"))
+        assertTrue(canBeMerged("""{"engines":null}"""))
+    }
+
     @Test
     fun `isZipEngine returns true for zip extension`() {
         mockkObject(RemoteModelRegistry)

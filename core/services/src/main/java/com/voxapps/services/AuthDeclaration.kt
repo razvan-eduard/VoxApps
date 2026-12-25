@@ -46,11 +46,15 @@ data class AuthDeclaration(
     /** Where the user creates the application that issues [requiresClientId] — a developer portal. */
     @SerializedName("client_id_url") val clientIdUrl: String? = null,
 
+    /** What the file says under this name, which [setupHelpKeys] reads. Nullable because Gson
+     *  writes an explicit `null` straight through a non-null type and past its default. */
+    @SerializedName("setup_help_keys") private val declaredSetupHelpKeys: List<String>? = null
+) {
     /** Translation keys for the setup steps, shown in order. Keys rather than sentences, so the
      *  instructions stay translated; the redirect URI to paste comes from [redirectUri] itself
      *  rather than being written out again in the dialog. */
-    @SerializedName("setup_help_keys") val setupHelpKeys: List<String> = emptyList()
-) {
+    val setupHelpKeys: List<String> get() = declaredSetupHelpKeys.orEmpty()
+
     /** The declared style, falling back to the `type` spelling, then to none. */
     val effectiveStyle: String get() = (style ?: type ?: STYLE_NONE).lowercase()
 

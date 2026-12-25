@@ -3,6 +3,7 @@ package com.voxapps.expenses.domain.llm
 import android.content.Context
 import com.voxapps.ipc.VoxAppsDiscovery.COMMANDER_PACKAGE
 import com.voxapps.ipc.VoxLlmRequestQueue
+import com.voxapps.ipc.VoxRequestKind
 import com.voxapps.logging.Logger
 
 
@@ -31,7 +32,8 @@ object CategoryMergeRequestSender {
             task = LlmTasks.CATEGORY_DEDUPLICATION,
             promptText = promptText,
             targetPackage = COMMANDER_PACKAGE,
-            data = categoryNames
+            data = categoryNames,
+            kind = VoxRequestKind.WHOLE_LIST
         )
     }
 }

@@ -3,6 +3,7 @@ package com.voxapps.backup
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import com.voxapps.ipc.VoxStagedFile
 import com.voxapps.logging.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -105,7 +106,7 @@ object VoxLocalBackupFile {
      *  URI to it — same-process only (no FileProvider/grantUriPermission needed, unlike Hub's
      *  cross-app staging for the identical shape in `readExportDocument`). */
     private fun stageZipEntry(context: Context, zis: ZipInputStream, domain: String): Uri {
-        val stagedDir = File(context.cacheDir, "imports").apply { mkdirs() }
+        val stagedDir = File(context.cacheDir, VoxStagedFile.IMPORT_DIR).apply { mkdirs() }
         val stagedFile = File(stagedDir, "import_${domain}_${UUID.randomUUID()}.zip")
         FileOutputStream(stagedFile).use { fos -> zis.copyTo(fos) }
         return Uri.fromFile(stagedFile)

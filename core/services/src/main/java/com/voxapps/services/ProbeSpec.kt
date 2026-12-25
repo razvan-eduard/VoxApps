@@ -1,6 +1,7 @@
 package com.voxapps.services
 
 import com.voxapps.logging.Logger
+import java.net.URLEncoder
 
 /**
  * Everything needed to ask a remote service "are you there, and do you accept this credential?".
@@ -14,7 +15,8 @@ import com.voxapps.logging.Logger
 data class ProbeSpec(
     /** For logging, so a failing probe names the thing that failed rather than a bare URL. */
     val id: String,
-    /** The URL that answers cheaply. `{key}` anywhere in it is replaced by [credential]. */
+    /** The URL that answers cheaply. `{key}` anywhere in it is replaced by [credential], as
+     *  [fillKey] does it. */
     val url: String,
     val auth: AuthStyle = AuthStyle.None,
     val credential: String? = null
@@ -120,6 +122,16 @@ data class ProbeSpec(
             val pathStart = url.indexOf('/', schemeEnd + 3)
             return if (pathStart < 0) url else url.substring(0, pathStart)
         }
+
+        /**
+         * [template] with [credential] in the place of [KEY_PLACEHOLDER].
+         *
+         * Percent-encoded, because a key is one piece of the URL whatever it holds: a `/`, a `?`
+         * or a `#` of its own would otherwise cut the URL there. The encoder writes a space as
+         * `+`, which means one only behind the `?`, so it becomes `%20`.
+         */
+        fun fillKey(template: String, credential: String): String =
+            template.replace(KEY_PLACEHOLDER, URLEncoder.encode(credential, "UTF-8").replace("+", "%20"))
 
         private const val TAG = "ProbeSpec"
     }

@@ -407,6 +407,12 @@ item; `MERGE` deletes only pre-existing items created at or before the export's 
 cutoff; `ADDITIVE` deletes nothing. In each mode the satellites match by `uid` first: an item that the
 file holds is updated in place and not deleted.
 
+Answer both ops through `VoxBackupDispatch` (`:core:backup`): a text that is too large for a broadcast
+travels as a file, and it reads and writes that for you. It needs a `FileProvider` with the authority
+`<your package>.fileprovider` and `<cache-path name="exports" path="exports/"/>` in its
+`file_paths.xml`, and a call of `VoxTextFile.discardLeftovers(this)` in your `Application.onCreate()`,
+which deletes the text of an export that an earlier process left in the cache.
+
 ### Manifest meta-data keys (capability advertising)
 
 | Constant | Value | Read by |
@@ -484,17 +490,23 @@ data class VoxCommand(
     val peerId: String? = null,           // OP_ENQUEUE_PUSH: the paired phone to push to
     val sourcePackage: String? = null,    // OP_ENQUEUE_PUSH: the satellite that owns the records
     val mediaAction: String? = null,      // OP_MEDIA_CONTROL: "status"/"play"/"pause"/"next"/"prev"
-    val importMode: String? = null        // OP_IMPORT: IMPORT_MODE_FULL_OVERRIDE/MERGE/ADDITIVE;
+    val importMode: String? = null,       // OP_IMPORT: IMPORT_MODE_FULL_OVERRIDE/MERGE/ADDITIVE;
                                           // null defaults to "merge" on the receiving end
+    val textUri: String? = null,          // OP_IMPORT: a file with the text, where that is too large
+                                          // for a broadcast; VoxBackupDispatch reads either for you
+    val acceptsTextUri: Boolean = false   // OP_EXPORT: the sender reads VoxResult.textUri
 )
 
 data class VoxResult(
     val ok: Boolean,
     val text: String,              // payload when ok, or a user-facing message (e.g. "locked") when not
     val attachmentUri: String? = null,          // content:// URI, e.g. OP_EXPORT's receipt/attachments zip
-    val secondaryAttachmentUri: String? = null  // OP_EXPORT only: a second zip, for a domain that already
+    val secondaryAttachmentUri: String? = null, // OP_EXPORT only: a second zip, for a domain that already
                                                  // uses attachmentUri for something else (e.g. Expenses'
                                                  // receipts zip) but also has a :core:attachments bundle
+    val textUri: String? = null,   // OP_EXPORT only: a file with the text, where that is too large for a
+                                   // broadcast; VoxBackupDispatch (:core:backup) sets it for you
+    val textUriRead: Boolean = false  // OP_IMPORT only: VoxBackupDispatch read VoxCommand.textUri
 )
 
 data class VoxSatelliteSchema(
@@ -957,9 +969,11 @@ dropped by the OS before its receiver ever runs, with no crash and no error to c
 for the full "why"). The queue covers that two ways: it sets `FLAG_INCLUDE_STOPPED_PACKAGES` so the
 broadcast wakes a stopped Commander, and it persists the request first so a periodic worker can retry
 it if no reply ever comes. It also dedupes: there is only ever one pending row per
-(source, target, task), so a capture path that rediscovers the same work — a listener reconnect, a
+(source, target, task, data), so a capture path that rediscovers the same work — a listener reconnect, a
 manual force-check, a periodic sweep — re-sends the stored row and gets back its existing `requestId`
-instead of minting a duplicate request:
+instead of minting a duplicate request. Pass the text that your prompt was built from as `data`: under a
+task that names only the kind of request it is what tells two captures apart. A job over a whole list, such
+as a search for duplicates, passes `kind = VoxRequestKind.WHOLE_LIST` and replaces its own earlier row:
 
 ```kotlin
 // One-time setup: add the entity/DAO to your own @Database, then construct the queue once
@@ -983,9 +997,8 @@ pendingLlmRequestQueue.enqueueAndSend(
 ```
 
 The reply lands in your `LlmResultReceiver` (§6.4's dispatch pattern) whenever VoxCommander's process
-next gets to it; if your app was killed in between, the reply starts its process again. A force-stopped
-app misses the reply, and the stored request goes out again on a run of the retry worker after somebody
-has opened the app. Two additions to that receiver, both at the top of `onReceive` before your existing
+next gets to it; if your app was killed or force-stopped in between, the reply starts its process again.
+Two additions to that receiver, both at the top of `onReceive` before your existing
 per-task dispatch:
 
 ```kotlin
@@ -1009,9 +1022,7 @@ traffic benefits from it), the raw pattern still works and is what the queue cal
 
 ```kotlin
 context.sendBroadcast(
-    Intent(VoxIpc.ACTION_LLM_PROCESS)
-        .setPackage(VoxAppsDiscovery.COMMANDER_PACKAGE)
-        .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)   // still worth setting even bypassing the queue
+    voxBroadcast(VoxIpc.ACTION_LLM_PROCESS, VoxAppsDiscovery.COMMANDER_PACKAGE)   // reaches a stopped app too
         .putExtra(VoxIpc.EXTRA_LLM_PAYLOAD, VoxLlmRequest(context.packageName, LlmTasks.YOUR_TASK, yourPromptString).toJson())
 )
 ```
@@ -1230,7 +1241,8 @@ interface RecordFlowSpec<I, T, P> {
     suspend fun read(input: I): DeterministicReading<T>   // what the device can prove alone
     suspend fun prompt(reading: DeterministicReading<T>, asks: AskScope): String?
     suspend fun promptTemplate(asks: AskScope): String? = null   // for the transport that fills it
-    suspend fun parse(reply: String): P?
+    suspend fun declines(reply: String): Boolean = false         // "there is no record here": dropped
+    suspend fun parse(reply: String): P?                         // null, unreadable: kept for review
     suspend fun commit(reading: DeterministicReading<T>?, parsed: P?,
                        applies: (FieldWeight) -> Boolean = { true }): Long?
     suspend fun queueForReview(reading: DeterministicReading<T>?, parsed: P?)

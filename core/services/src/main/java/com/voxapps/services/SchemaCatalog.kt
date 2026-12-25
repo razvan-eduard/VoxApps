@@ -1,6 +1,8 @@
 package com.voxapps.services
 
 import com.voxapps.logging.Logger
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -19,6 +21,16 @@ object SchemaCatalog {
 
     private val registered = CopyOnWriteArrayList<RemoteSchema<*>>()
 
+    /** Held for a whole check. Two at once would write the same files side by side. */
+    private val checking = Mutex()
+
+    /** Held for each step that changes what is in force, and never over a request: [resetAll] runs
+     *  on the main thread and must not wait for the network. */
+    private val inForce = Any()
+
+    /** How often [resetAll] ran. Read and written under [inForce]. */
+    private var resets = 0
+
     internal fun register(schema: RemoteSchema<*>) {
         registered += schema
     }
@@ -31,16 +43,35 @@ object SchemaCatalog {
      *
      * Returns what happened per file so a caller can report it rather than guess — "3 updated, 2
      * unchanged, 1 unreachable" is a different message from "done".
+     *
+     * Checks run one after the other. A [resetAll] ends the one that runs and each that waits: the
+     * user wants what the app shipped with, so nothing more is adopted or saved, and the files that
+     * the check had not settled are missing from the answer.
      */
     suspend fun refreshAll(baseUrl: String): Map<String, RemoteSchema.Refreshed> {
-        // Once per cycle, not once per schema: every file is covered by the same signed manifest, so
-        // fetching it here costs its requests once for the whole refresh rather than once a file.
-        SchemaSignature.fetchManifest(baseUrl)
-        return all().associate { it.fileName to it.refresh(baseUrl) }
+        // Read ahead of the wait, so that a reset during it counts.
+        val resetsBefore = synchronized(inForce) { resets }
+        return checking.withLock {
+            // Once per cycle, not once per schema: every file is covered by the same signed
+            // manifest, so fetching it here costs its requests once for the whole refresh rather
+            // than once a file.
+            val manifest = SchemaSignature.fetchManifest(baseUrl)
+            val results = linkedMapOf<String, RemoteSchema.Refreshed>()
+            for (schema in all()) {
+                results[schema.fileName] = schema.refresh(baseUrl, manifest) { step ->
+                    synchronized(inForce) { if (resets == resetsBefore) step() else null }
+                } ?: break
+            }
+            results
+        }
     }
 
-    /** Throws away every accepted copy, returning the app to what it shipped with. */
-    fun resetAll(): List<String> = all().filter { it.resetToBundled() }.map { it.fileName }
+    /** Throws away every accepted copy, returning the app to what it shipped with, and ends a check
+     *  that runs meanwhile — see [refreshAll]. */
+    fun resetAll(): List<String> = synchronized(inForce) {
+        resets++
+        all().filter { it.resetToBundled() }.map { it.fileName }
+    }
 
     /**
      * Deletes every saved copy, once.

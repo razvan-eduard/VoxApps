@@ -4,8 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import com.voxapps.logging.Logger
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import kotlin.coroutines.resume
 
 /**
@@ -16,8 +20,17 @@ import kotlin.coroutines.resume
  */
 object VoxDataTransferClient {
 
+    private const val TAG = "VoxDataTransferClient"
     private const val DEFAULT_TIMEOUT_MS = 10_000L
 
+    /** The least that a large import is waited for: the satellite writes each of its records before
+     *  it answers. */
+    private const val LARGE_IMPORT_TIMEOUT_MS = 30_000L
+
+    /**
+     * Asks a satellite for its export. A large one comes back as a file (see [VoxTextFile]), which
+     * is read here, so [VoxResult.text] holds the export either way.
+     */
     suspend fun requestExport(
         context: Context,
         packageName: String,
@@ -25,23 +38,76 @@ object VoxDataTransferClient {
         includeSecrets: Boolean = false,
         includePhotos: Boolean = false,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS
-    ): VoxResult? = send(
-        context, packageName,
-        VoxCommand(op = VoxIpc.OP_EXPORT, exportScope = scope, includeSecrets = includeSecrets, includePhotos = includePhotos),
-        timeoutMs
-    )
+    ): VoxResult? {
+        val result = send(
+            context, packageName,
+            VoxCommand(
+                op = VoxIpc.OP_EXPORT, exportScope = scope, includeSecrets = includeSecrets,
+                includePhotos = includePhotos, acceptsTextUri = true
+            ),
+            timeoutMs
+        )
+        val uri = result?.textUri ?: return result
+        return withContext(Dispatchers.IO) {
+            try {
+                result.copy(text = VoxTextFile.read(context, uri), textUri = null)
+            } catch (e: Exception) {
+                Logger.w(TAG, "Could not read the export of $packageName", e)
+                VoxResult(ok = false, text = "Could not read the export: ${e.message}")
+            }
+        }
+    }
 
+    /** Hands a satellite an export to take back, a large one as a file (see [VoxTextFile]), which is
+     *  gone again once the satellite has answered or its time is up. Where the caller stops waiting
+     *  before that, the satellite may still be on its way to the file, so it stays for
+     *  [VoxTextFile.discardLeftovers]. */
     suspend fun requestImport(
         context: Context,
         packageName: String,
         payloadJson: String,
         importMode: String = VoxIpc.IMPORT_MODE_MERGE,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS
-    ): VoxResult? = send(
-        context, packageName,
-        VoxCommand(op = VoxIpc.OP_IMPORT, text = payloadJson, importMode = importMode),
-        timeoutMs
-    )
+    ): VoxResult? {
+        withContext(Dispatchers.IO) { VoxTextFile.discardLeftovers(context) }
+        if (!VoxTextFile.isTooLargeInline(payloadJson)) {
+            val command = VoxCommand(op = VoxIpc.OP_IMPORT, text = payloadJson, importMode = importMode)
+            return send(context, packageName, command, timeoutMs)
+        }
+        val staged = try {
+            withContext(Dispatchers.IO) {
+                VoxTextFile.stage(context, VoxStagedFile.IMPORT_DIR, payloadJson, packageName)
+            }
+        } catch (e: IOException) {
+            Logger.w(TAG, "Could not stage the import for $packageName", e)
+            return VoxResult(ok = false, text = "Could not hand over the import: ${e.message}")
+        }
+        val result = importByFile(payloadJson, importMode, staged.uri.toString()) { command ->
+            send(context, packageName, command, maxOf(timeoutMs, LARGE_IMPORT_TIMEOUT_MS))
+        }
+        withContext(Dispatchers.IO) { staged.discard(context) }
+        return result
+    }
+
+    /**
+     * The exchange of a large import by itself, with the [send] handed in.
+     *
+     * A satellite that does not know [VoxCommand.textUri] finds no text and refuses the import with
+     * its data as it was. Its answer then lacks [VoxResult.textUriRead], and the import goes out
+     * once more as text where a transaction can hold that. A refusal by a satellite that did read
+     * the file stands: it may have written a part of the records already.
+     */
+    internal suspend fun importByFile(
+        payloadJson: String,
+        importMode: String,
+        fileUri: String,
+        send: suspend (VoxCommand) -> VoxResult?
+    ): VoxResult? {
+        val result = send(VoxCommand(op = VoxIpc.OP_IMPORT, textUri = fileUri, importMode = importMode))
+        if (result == null || result.ok || result.textUriRead) return result
+        val asText = VoxCommand(op = VoxIpc.OP_IMPORT, text = payloadJson, importMode = importMode)
+        return if (VoxTextFile.fitsOneTransaction(asText)) send(asText) else result
+    }
 
     /**
      * Peer-to-peer sync, export side: asks a satellite for one PAGE of everything that's changed
@@ -170,8 +236,7 @@ object VoxDataTransferClient {
      * awaited. See [VoxIpc.ACTION_SCHEMA_CHANGED].
      */
     fun pushSchemaChanged(context: Context, schema: VoxSatelliteSchema) {
-        val intent = Intent(VoxIpc.ACTION_SCHEMA_CHANGED).apply {
-            setPackage(VoxAppsDiscovery.COMMANDER_PACKAGE)
+        val intent = voxBroadcast(VoxIpc.ACTION_SCHEMA_CHANGED, VoxAppsDiscovery.COMMANDER_PACKAGE).apply {
             putExtra(VoxIpc.EXTRA_SCHEMA_PAYLOAD, schema.toJson())
             putExtra(VoxIpc.EXTRA_SOURCE_PACKAGE, context.packageName)
         }
@@ -179,32 +244,35 @@ object VoxDataTransferClient {
     }
 
     private suspend fun send(context: Context, packageName: String, command: VoxCommand, timeoutMs: Long): VoxResult? {
-        val intent = Intent(VoxIpc.ACTION_COMMAND).apply {
-            setPackage(packageName)
+        // That voxBroadcast reaches a stopped app matters in both directions here: Hub reaching a
+        // satellite for a scheduled sync, and a satellite reaching Hub for a manual push — Hub can
+        // be stopped like any other app. See [VoxAppsDiscovery.ping]'s comment for what it does not
+        // cover.
+        val intent = voxBroadcast(VoxIpc.ACTION_COMMAND, packageName).apply {
             putExtra(VoxIpc.EXTRA_PAYLOAD, command.toJson())
-            // A stopped app — force-stopped, or installed and never opened — receives no broadcast
-            // at all without this, no matter that setPackage targets it. The result is null then,
-            // as it is after a timeout, so the caller cannot tell it from a slow reply. See
-            // [VoxAppsDiscovery.ping]'s comment for what the flag does not cover. It matters in
-            // both directions here: Hub reaching a satellite for a scheduled sync, and a satellite
-            // reaching Hub for a manual push — Hub can be stopped like any other app.
-            addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
-                context.sendOrderedBroadcast(
-                    intent,
-                    null,
-                    object : BroadcastReceiver() {
-                        override fun onReceive(c: Context, i: Intent) {
-                            if (cont.isActive) cont.resume(VoxResult.fromJson(resultData))
-                        }
-                    },
-                    null,
-                    0,
-                    null,
-                    null as Bundle?
-                )
+                try {
+                    context.sendOrderedBroadcast(
+                        intent,
+                        null,
+                        object : BroadcastReceiver() {
+                            override fun onReceive(c: Context, i: Intent) {
+                                if (cont.isActive) cont.resume(VoxResult.fromJson(resultData))
+                            }
+                        },
+                        null,
+                        0,
+                        null,
+                        null as Bundle?
+                    )
+                } catch (e: RuntimeException) {
+                    // Android throws out of the send where the Intent does not fit into a binder
+                    // transaction. Only an import carries its text as a file, see [requestImport].
+                    Logger.w(TAG, "Could not send ${command.op} to $packageName", e)
+                    cont.resume(VoxResult(ok = false, text = "Could not send the request: ${e.message}"))
+                }
             }
         }
     }

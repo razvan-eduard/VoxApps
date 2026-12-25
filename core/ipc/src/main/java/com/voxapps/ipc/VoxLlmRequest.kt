@@ -7,8 +7,10 @@ import org.json.JSONObject
  * A generic, domain-agnostic request for Commander's currently-selected LLM to process [promptText]
  * and reply asynchronously. Commander never interprets [task] or [data] — they are entirely owned by
  * the calling satellite, which is what lets new features (e.g. a future "summarize note" task) ship
- * without any change to Commander or this contract. [data] is optional metadata for logging only
- * (Commander's actual instructions must already be folded into [promptText] by the caller).
+ * without any change to Commander or this contract. [data] is for the sender itself: the text that
+ * the prompt was built from, or the ids of a list. [VoxLlmRequestQueue] tells two requests under one
+ * task apart by it, and gives the text back when the answer comes. It is not an instruction to
+ * Commander, whose instructions must already be folded into [promptText] by the caller.
  * [sourcePackage] is required because a plain broadcast doesn't reliably expose the caller's identity —
  * Commander uses it as the explicit-intent target for the async [VoxLlmResult] reply.
  *

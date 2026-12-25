@@ -18,9 +18,9 @@ outright still produces a record: a **stub** titled *manual review required*, wi
 
 **The request.** `VoxLlmRequestQueue.enqueueAndSend` writes a row into `pending_llm_requests`
 (Room, SQLCipher) *before* broadcasting, with an attempt count and a last-attempt stamp
-(`core/ipc/VoxLlmRequestQueue.kt`). `PendingLlmRequestRetryWorker` runs every fifteen minutes while
-the phone has a network connection and re-dispatches what is still unanswered, until the retry budget
-of the row is spent (`core/ipc/PendingLlmRequestRetry.kt`), scheduled at process start
+(`core/ipc/VoxLlmRequestQueue.kt`). `PendingLlmRequestRetryWorker` runs every fifteen minutes and
+re-dispatches what is still unanswered, until the retry budget of the row is spent — without a network
+only where the engine that answers runs on the device (`core/ipc/PendingLlmRequestRetry.kt`), scheduled at process start
 (`PendingLlmRequestScheduler.ensureScheduled`, called from `ExpensesApplication.onCreate`). The UI being dead is irrelevant — the queue is not in the UI.
 
 **What the user sees afterwards.** The expense simply appears in the list. A stub carries a red
@@ -127,15 +127,16 @@ it. A spoken command that Commander interprets by itself, by the template that i
 queue: if Commander is killed before it answers, the words are gone. An answer that is an
 error, as when the local engine failed to load, is dealt with by each path in its own way (the table
 below). But Battery Saver is exactly what defers WorkManager, so "every fifteen minutes"
-becomes "when the OS feels like it", which for a phone in a pocket abroad can be hours. The worker also
-asks for a network connection, whichever engine is to answer, so offline it does not run at all.
+becomes "when the OS feels like it", which for a phone in a pocket abroad can be hours. Offline the
+worker re-sends only where the engine that answers runs on the device; for a remote one the request waits
+for a network, with none of its attempts spent.
 
 **What the user knows.** It depends entirely on the path:
 
 | path                | if the model gives no answer that can be used                                     |
 |---------------------|-----------------------------------------------------------------------------------|
 | receipt scan        | a **stub** appears with the photo and the proved figures, marked in the list        |
-| notification capture| after an error the request stays queued and goes out again; an answer that cannot be read stages the capture in the review queue, visible in Settings → From Notifications |
+| notification capture| after an error the request stays queued and goes out again; an answer that cannot be read stages the capture in the review queue, visible in Settings → From Notifications; an answer that it is no payment keeps nothing, and the notification stays in the shade, but a notification whose body the system had withheld goes to the review queue whatever the answer |
 | **voice**           | the capture always lands somewhere visible — Expenses files a **stub** with the text in its comments, Calendar a dateless to-do in the "To review" list, Notes the text as the note |
 
 > **Verdict.** All three paths degrade gracefully, and the offline rungs (`LlmLevel.NONE`

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- The zips of an export, receipts and attachments — see :core:backup's VoxAttachmentZipUtil. And
+         its text, where that is too large for a broadcast — see :core:ipc's VoxTextFile. -->
     <cache-path name="export_receipts" path="exports/" />
     <!-- Temp file for a camera-captured attachment photo, before AttachmentFileStore.stage() copies
          it into files/attachments/ — see :core:attachments' CameraCapture.kt. -->

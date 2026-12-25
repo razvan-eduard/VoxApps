@@ -2,7 +2,6 @@ package com.voxapps.voxconnect
 
 import android.content.Context
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.PowerManager
 import com.voxapps.ipc.VoxAppsDiscovery
 import com.voxapps.ipc.VoxCommand
@@ -80,11 +79,11 @@ class VoxConnectServer(
         server = embeddedServer(CIO, port = port) {
             install(WebSockets)
             routing {
-                get("/apps") { authenticated { handleApps() } }
-                post("/command") { authenticated { handleCommand() } }
-                get("/media") { authenticated { handleMediaStatus() } }
-                post("/media/{action}") { authenticated { handleMediaAction() } }
-                post("/query") { authenticated { handleQuery() } }
+                get("/apps") { authenticated { handleApps(it) } }
+                post("/command") { authenticated { handleCommand(it) } }
+                get("/media") { authenticated { handleMediaStatus(it) } }
+                post("/media/{action}") { authenticated { handleMediaAction(it) } }
+                post("/query") { authenticated { handleQuery(it) } }
                 webSocket("/events") {
                     val header = call.request.header("Authorization")
                     val deviceId = header?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotBlank() }
@@ -119,9 +118,12 @@ class VoxConnectServer(
     /** The WiFi radio's power-save mode on screen-off wedges the embedded server's accept loop: the
      *  process survives and the socket stays bound, but no new connection completes, and it never
      *  self-heals even once the screen wakes back up and WiFi latency recovers; only a full app
-     *  restart clears it. Of the two locks against that, the wake lock alone acts while the screen
-     *  is off: Android honours [WifiManager.WIFI_MODE_FULL_LOW_LATENCY] only with the screen on and
-     *  the app in the foreground. Held only while the bridge is enabled (released in [stop]), a
+     *  restart clears it. Two locks stand against that: the wake lock keeps the CPU running, and the
+     *  Wi-Fi lock keeps the radio out of its power-save mode. Its mode is
+     *  [WifiManager.WIFI_MODE_FULL_HIGH_PERF], the one that stays active with the screen off and the
+     *  app in the background. Android versions that no longer honour it put
+     *  [WifiManager.WIFI_MODE_FULL_LOW_LATENCY] in its place, which acts only with the screen on and
+     *  the app in the foreground; there the wake lock alone acts while the screen is off. Held only while the bridge is enabled (released in [stop]), a
      *  deliberate battery-for-reachability tradeoff — this server exists specifically to stay
      *  reachable from a desktop client at any time. */
     private fun acquireLocks() {
@@ -131,12 +133,8 @@ class VoxConnectServer(
             acquire()
         }
         val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        } else {
-            @Suppress("DEPRECATION")
-            WifiManager.WIFI_MODE_FULL_HIGH_PERF
-        }
+        @Suppress("DEPRECATION")
+        val lockMode = WifiManager.WIFI_MODE_FULL_HIGH_PERF
         wifiLock = wifiManager.createWifiLock(lockMode, "$TAG:bridge").apply {
             setReferenceCounted(false)
             acquire()
@@ -200,53 +198,47 @@ class VoxConnectServer(
         return AesGcmCipher.decrypt(device.sessionKey, token)
     }
 
-    private suspend fun RoutingContext.handleApps() {
-        authenticated { device ->
-            val apps = VoxAppsDiscovery.discover(context).filter { it.domain in allowedDomains() }
-            val json = JSONArray(apps.map { app ->
-                JSONObject()
-                    .put("packageName", app.packageName)
-                    .put("label", app.label)
-                    .put("domain", app.domain)
-                    .put("actions", JSONArray(app.actions))
-            })
-            respondEncrypted(device, json.toString())
-        }
+    private suspend fun RoutingContext.handleApps(device: PairedDevice) {
+        val apps = VoxAppsDiscovery.discover(context).filter { it.domain in allowedDomains() }
+        val json = JSONArray(apps.map { app ->
+            JSONObject()
+                .put("packageName", app.packageName)
+                .put("label", app.label)
+                .put("domain", app.domain)
+                .put("actions", JSONArray(app.actions))
+        })
+        respondEncrypted(device, json.toString())
     }
 
-    private suspend fun RoutingContext.handleCommand() {
-        authenticated { device ->
-            val plaintext = decryptedBody(device)
-            val command = plaintext?.let { VoxCommand.fromJson(it) }
-            if (command == null) {
-                respondEncrypted(device, VoxResult(ok = false, text = "malformed command").toJson())
-                return@authenticated
-            }
-            val domain = command.domain
-            if (domain == null || domain !in allowedDomains()) {
-                respondEncrypted(device, VoxResult(ok = false, text = "domain not monitored").toJson())
-                return@authenticated
-            }
-            val target = VoxAppsDiscovery.discover(context).firstOrNull { it.domain == domain }
-            if (target == null) {
-                respondEncrypted(device, VoxResult(ok = false, text = "domain unreachable").toJson())
-                return@authenticated
-            }
-            val result = VoxDataTransferClient.sendCommand(context, target.packageName, command)
-                ?: VoxResult(ok = false, text = "no response")
-            respondEncrypted(device, result.toJson())
+    private suspend fun RoutingContext.handleCommand(device: PairedDevice) {
+        val plaintext = decryptedBody(device)
+        val command = plaintext?.let { VoxCommand.fromJson(it) }
+        if (command == null) {
+            respondEncrypted(device, VoxResult(ok = false, text = "malformed command").toJson())
+            return
         }
+        val domain = command.domain
+        if (domain == null || domain !in allowedDomains()) {
+            respondEncrypted(device, VoxResult(ok = false, text = "domain not monitored").toJson())
+            return
+        }
+        val target = VoxAppsDiscovery.discover(context).firstOrNull { it.domain == domain }
+        if (target == null) {
+            respondEncrypted(device, VoxResult(ok = false, text = "domain unreachable").toJson())
+            return
+        }
+        val result = VoxDataTransferClient.sendCommand(context, target.packageName, command)
+            ?: VoxResult(ok = false, text = "no response")
+        respondEncrypted(device, result.toJson())
     }
 
-    private suspend fun RoutingContext.handleMediaStatus() {
-        authenticated { device -> respondEncrypted(device, mediaControl("status")) }
+    private suspend fun RoutingContext.handleMediaStatus(device: PairedDevice) {
+        respondEncrypted(device, mediaControl("status"))
     }
 
-    private suspend fun RoutingContext.handleMediaAction() {
-        authenticated { device ->
-            val action = call.parameters["action"].orEmpty()
-            respondEncrypted(device, mediaControl(action))
-        }
+    private suspend fun RoutingContext.handleMediaAction(device: PairedDevice) {
+        val action = call.parameters["action"].orEmpty()
+        respondEncrypted(device, mediaControl(action))
     }
 
     private suspend fun mediaControl(action: String): String {
@@ -259,16 +251,13 @@ class VoxConnectServer(
         return result.toJson()
     }
 
-    private suspend fun RoutingContext.handleQuery() {
-        authenticated { device ->
-            // Reserved for a future free-form question ("what's the weather now?") forwarded to
-            // Commander's existing generic-LLM hook — deliberately not implemented yet.
-            respondEncrypted(device, VoxResult(ok = false, text = "not yet implemented").toJson())
-        }
+    private suspend fun RoutingContext.handleQuery(device: PairedDevice) {
+        // Reserved for a future free-form question ("what's the weather now?") forwarded to
+        // Commander's existing generic-LLM hook — deliberately not implemented yet.
+        respondEncrypted(device, VoxResult(ok = false, text = "not yet implemented").toJson())
     }
 
     companion object {
         private const val TAG = "VoxConnectServer"
-        private const val PAIR_PATH = "/pair"
     }
 }

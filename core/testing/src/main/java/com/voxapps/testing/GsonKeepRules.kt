@@ -33,7 +33,11 @@ object GsonKeepRules {
     )
 
     private val DATA_CLASS = Regex("""data class (\w+)""")
-    private val ENCLOSING = Regex("""^(?:internal |private )?(?:object|class) (\w+)""", RegexOption.MULTILINE)
+
+    /** A declaration at the start of a line, whatever modifiers and annotations stand before it on
+     *  that line: a class of any kind, an object or an interface. */
+    private val TOP_LEVEL =
+        Regex("""^(?:@\S+ +)*(?:\w+ +)*(?:object|class|interface) +(\w+)""", RegexOption.MULTILINE)
 
     /** Types of the JVM, Kotlin and Gson, and a type parameter: none is the module's own. */
     private val BUILT_IN = setOf(
@@ -80,18 +84,25 @@ object GsonKeepRules {
             val pkg = declaring?.let { packageOf[it] }.orEmpty()
             // A nested declaration is kept as Outer$Inner, which is a different name from
             // package.Inner — and reporting the latter as unkept is a false alarm about a rule that
-            // is right there. The enclosing object is whatever was declared last before it.
+            // is right there. The indentation says which of the two it is, and what an indented one
+            // stands in is whatever was declared last at the start of a line before it. A type two
+            // levels deep is looked for as if it stood one level deep, and so reported.
             val text = declaring?.readText().orEmpty()
-            val enclosing = ENCLOSING.findAll(text.substringBefore("data class $type"))
-                .lastOrNull()?.groupValues?.get(1)
+            val declaration = DATA_CLASS_OF(type).find(text)
+            val enclosing = declaration?.takeIf { it.groupValues[1].isNotEmpty() }?.let {
+                TOP_LEVEL.findAll(text.substring(0, it.range.first)).lastOrNull()?.groupValues?.get(1)
+            }
             val simple = if (enclosing != null) "$enclosing\$$type" else type
             if (pkg.isEmpty()) simple else "$pkg.$simple"
         }
 
         val patterns = File(moduleDir, "proguard-rules.pro").takeIf { it.exists() }
-            ?.readLines()
-            ?.mapNotNull { KEEP_RULE.find(it.trim())?.groupValues?.get(1) }
-            ?.map { it.toKeepRegex() }
+            ?.readText()
+            ?.replace(COMMENT, "")
+            ?.let { rules -> KEEP_RULE.findAll(rules) }
+            ?.filter { rule -> rule.groupValues[2].split(';').any { it.trim() in EVERY_FIELD } }
+            ?.map { it.groupValues[1].toKeepRegex() }
+            ?.toList()
             .orEmpty()
 
         val unkept = qualified.filterValues { name -> patterns.none { it.matches(name) } }.keys
@@ -104,19 +115,39 @@ object GsonKeepRules {
     }
 
     private val PACKAGE = Regex("""^package ([\w.]+)""", RegexOption.MULTILINE)
-    private val KEEP_RULE = Regex("""^-keep(?:\s+\w+)*\s+class\s+([\w.*$]+)""")
+    private val COMMENT = Regex("""#.*""")
 
-    private fun DATA_CLASS_OF(type: String) = Regex("""data class $type[\s(]""")
+    /**
+     * A rule that keeps members, with the class it names and its body, which can stand on several
+     * lines. Nothing else keeps the fields: not a rule without a body, since R8 may then drop the
+     * members, and not one with a modifier such as `allowobfuscation` or a condition such as
+     * `extends`, which are not read here.
+     */
+    private val KEEP_RULE =
+        Regex("""-keep(?:classmembers)?(?:\s+\w+)*\s+class\s+([\w.*$]+)\s*\{([^}]*)\}""")
 
-    /** ProGuard's globs: `**` spans packages. A rule with a single `*` matches no class here, so a
-     *  type that only such a rule keeps is reported as not kept. */
-    private fun String.toKeepRegex(): Regex =
-        Regex(
-            Regex.escape(this)
-                .replace("**", """\E.*\Q""")
-                .replace(Regex("""(?<!\.)\*(?!\*)"""), """\E[^.]*\Q""")
-                .let { "$it(\\\$.*)?" }
-        )
+    /** The members of a rule that take in every field of the class. */
+    private val EVERY_FIELD = setOf("*", "<fields>")
+
+    /** The declaration of [type], with its indentation as the first group. */
+    private fun DATA_CLASS_OF(type: String) =
+        Regex("""^([ \t]*)(?:@\S+ +)*(?:\w+ +)*data class $type[\s(<]""", RegexOption.MULTILINE)
+
+    /** ProGuard's globs: `**` spans packages and `*` stays inside one, except for a name that is
+     *  nothing but `*`, which is every class. */
+    private fun String.toKeepRegex(): Regex {
+        if (this == "*") return Regex(".*")
+        val name = GLOB_PIECE.findAll(this).joinToString("") { piece ->
+            when (piece.value) {
+                "**" -> ".*"
+                "*" -> "[^.]*"
+                else -> Regex.escape(piece.value)
+            }
+        }
+        return Regex("""$name(\$.*)?""")
+    }
+
+    private val GLOB_PIECE = Regex("""\*\*|\*|[^*]+""")
 
     /** Finds a module root from whichever directory the test happens to run in. */
     fun moduleDir(name: String): File =

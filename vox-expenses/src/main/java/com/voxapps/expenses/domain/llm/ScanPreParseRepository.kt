@@ -30,6 +30,9 @@ data class ScanPreParse(
     /** True when the template is confirmed to produce real transactions — the reply is then
      *  parsed without the isPayment gate, which was suppressed from the prompt. */
     val isPaymentKnown: Boolean = false,
+    /** True when the prompt held no body of the notification: the system had withheld it, or there
+     *  was none. An answer that the message is no payment says nothing then. */
+    val redacted: Boolean = false,
     /**
      * The account this capture's own text named, resolved before the question was asked.
      *
@@ -49,7 +52,7 @@ data class ScanPreParse(
     val isEmpty: Boolean
         get() = date == null && time == null && total == null && vendor == null &&
             direction == null && templateHash == null && itemsJson == null &&
-            previousBalance == null && invoiceOwnTotal == null
+            previousBalance == null && invoiceOwnTotal == null && !redacted
 }
 
 /**
@@ -76,6 +79,57 @@ class ScanPreParseRepository(context: Context) {
     companion object {
         /** Past this age an entry is assumed orphaned by a reply that never came. */
         private const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
+        internal fun encode(entries: Map<String, ScanPreParse>): String {
+            val array = JSONArray()
+            for ((requestId, entry) in entries) {
+                val o = JSONObject()
+                o.put("requestId", requestId)
+                entry.date?.let { o.put("date", it) }
+                entry.time?.let { o.put("time", it) }
+                entry.total?.let { o.put("total", it) }
+                entry.vendor?.let { o.put("vendor", it) }
+                entry.direction?.let { o.put("direction", it) }
+                entry.templateHash?.let { o.put("templateHash", it) }
+                if (entry.isPaymentKnown) o.put("isPaymentKnown", true)
+                if (entry.redacted) o.put("redacted", true)
+                entry.bankAccountId?.let { o.put("bankAccountId", it) }
+                entry.itemsJson?.let { o.put("itemsJson", it) }
+                entry.previousBalance?.let { o.put("previousBalance", it) }
+                entry.invoiceOwnTotal?.let { o.put("invoiceOwnTotal", it) }
+                o.put("storedAt", entry.storedAt)
+                array.put(o)
+            }
+            return array.toString()
+        }
+
+        internal fun decode(json: String?): Map<String, ScanPreParse> = try {
+            if (json.isNullOrBlank()) emptyMap() else {
+                val array = JSONArray(json)
+                (0 until array.length()).mapNotNull { i ->
+                    val o = array.optJSONObject(i) ?: return@mapNotNull null
+                    val requestId = o.optString("requestId").takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    requestId to ScanPreParse(
+                        date = if (o.has("date")) o.optString("date") else null,
+                        time = if (o.has("time")) o.optString("time") else null,
+                        total = if (o.has("total")) o.optDouble("total") else null,
+                        vendor = if (o.has("vendor")) o.optString("vendor") else null,
+                        direction = if (o.has("direction")) o.optString("direction") else null,
+                        templateHash = if (o.has("templateHash")) o.optString("templateHash") else null,
+                        isPaymentKnown = o.optBoolean("isPaymentKnown", false),
+                        redacted = o.optBoolean("redacted", false),
+                        bankAccountId = if (o.has("bankAccountId")) o.optLong("bankAccountId") else null,
+                        itemsJson = if (o.has("itemsJson")) o.optString("itemsJson") else null,
+                        previousBalance = if (o.has("previousBalance")) o.optDouble("previousBalance") else null,
+                        invoiceOwnTotal = if (o.has("invoiceOwnTotal")) o.optDouble("invoiceOwnTotal") else null,
+                        storedAt = o.optLong("storedAt")
+                    )
+                }.toMap()
+            }
+        } catch (e: Exception) {
+            emptyMap()
+        }
     }
 
     suspend fun put(requestId: String, preParse: ScanPreParse) {
@@ -104,54 +158,5 @@ class ScanPreParseRepository(context: Context) {
     private fun prune(entries: Map<String, ScanPreParse>): Map<String, ScanPreParse> {
         val cutoff = System.currentTimeMillis() - MAX_AGE_MS
         return entries.filterValues { it.storedAt >= cutoff }
-    }
-
-    private fun encode(entries: Map<String, ScanPreParse>): String {
-        val array = JSONArray()
-        for ((requestId, entry) in entries) {
-            val o = JSONObject()
-            o.put("requestId", requestId)
-            entry.date?.let { o.put("date", it) }
-            entry.time?.let { o.put("time", it) }
-            entry.total?.let { o.put("total", it) }
-            entry.vendor?.let { o.put("vendor", it) }
-            entry.direction?.let { o.put("direction", it) }
-            entry.templateHash?.let { o.put("templateHash", it) }
-            if (entry.isPaymentKnown) o.put("isPaymentKnown", true)
-            entry.bankAccountId?.let { o.put("bankAccountId", it) }
-            entry.itemsJson?.let { o.put("itemsJson", it) }
-            entry.previousBalance?.let { o.put("previousBalance", it) }
-            entry.invoiceOwnTotal?.let { o.put("invoiceOwnTotal", it) }
-            o.put("storedAt", entry.storedAt)
-            array.put(o)
-        }
-        return array.toString()
-    }
-
-    private fun decode(json: String?): Map<String, ScanPreParse> = try {
-        if (json.isNullOrBlank()) emptyMap() else {
-            val array = JSONArray(json)
-            (0 until array.length()).mapNotNull { i ->
-                val o = array.optJSONObject(i) ?: return@mapNotNull null
-                val requestId = o.optString("requestId").takeIf { it.isNotBlank() }
-                    ?: return@mapNotNull null
-                requestId to ScanPreParse(
-                    date = if (o.has("date")) o.optString("date") else null,
-                    time = if (o.has("time")) o.optString("time") else null,
-                    total = if (o.has("total")) o.optDouble("total") else null,
-                    vendor = if (o.has("vendor")) o.optString("vendor") else null,
-                    direction = if (o.has("direction")) o.optString("direction") else null,
-                    templateHash = if (o.has("templateHash")) o.optString("templateHash") else null,
-                    isPaymentKnown = o.optBoolean("isPaymentKnown", false),
-                    bankAccountId = if (o.has("bankAccountId")) o.optLong("bankAccountId") else null,
-                    itemsJson = if (o.has("itemsJson")) o.optString("itemsJson") else null,
-                    previousBalance = if (o.has("previousBalance")) o.optDouble("previousBalance") else null,
-                    invoiceOwnTotal = if (o.has("invoiceOwnTotal")) o.optDouble("invoiceOwnTotal") else null,
-                    storedAt = o.optLong("storedAt")
-                )
-            }.toMap()
-        }
-    } catch (e: Exception) {
-        emptyMap()
     }
 }

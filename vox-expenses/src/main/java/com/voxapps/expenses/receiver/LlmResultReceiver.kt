@@ -314,9 +314,12 @@ class LlmResultReceiver : BroadcastReceiver() {
                 if (!isParseSuccess) Logger.w(TAG, "Notification expense parse failed: ${result.error}")
                 // An error reply (an engine/network/etc. failure on Commander's side, its specific
                 // cause carried in result.error) is taken for transient, unlike a successful one
-                // that finds no payment: that one is an answer, and the flow below queues the
-                // capture for review. Only mark this request/notification handled on an answer —
-                // leaving both markers untouched on an error means the queue's own retry worker
+                // that finds no payment: that one is an answer, and the flow below drops the
+                // capture and leaves the notification in the shade. Not so where the system had
+                // withheld the body: the answer says nothing about the message then, so the capture
+                // goes to review, and the notification is cleared by the rule for one that was kept.
+                // Only mark this request/notification handled on an answer — leaving both markers
+                // untouched on an error means the queue's own retry worker
                 // (PendingLlmRequestRetryWorker) re-sends this exact request, and the notification
                 // stays eligible for the listener's normal catch-up paths too. With the markers set
                 // on an error, an API outage would silently and permanently drop whatever is
@@ -353,8 +356,9 @@ class LlmResultReceiver : BroadcastReceiver() {
                         if (!isParseSuccess) return@launch
 
                         // The rest is the flow's: it reads the answer against what was suppressed,
-                        // and either files the expense or leaves it in the review queue. What stays
-                        // here is about the request rather than the record.
+                        // and files the expense, leaves it in the review queue, or drops a message
+                        // that is no payment. What stays here is about the request rather than the
+                        // record.
                         val flow = com.voxapps.expenses.domain.llm.NotificationExpenseFlow(
                             context.applicationContext, container, preParse, knownBankName
                         )
@@ -369,12 +373,12 @@ class LlmResultReceiver : BroadcastReceiver() {
                         // asked what it kept rather than the outcome: a commit that queued for review
                         // returns null, which from out here is indistinguishable from having kept
                         // nothing — and the difference decides whether a message you have not seen
-                        // disappears.
-                        if (
-                            notificationKey != null &&
-                            settings.dismissNotificationOnCapture &&
-                            flow.kept != com.voxapps.expenses.domain.llm.NotificationExpenseFlow.Kept.NOTHING
-                        ) {
+                        // disappears. Where nothing was held for the reply, nothing says that the body
+                        // was there, so the message counts as a withheld one.
+                        val mayClear = com.voxapps.expenses.domain.llm.NotificationExpenseFlow.mayClearSource(
+                            flow.kept, withheld = preParse == null || preParse.redacted, settings
+                        )
+                        if (notificationKey != null && mayClear) {
                             PaymentNotificationListenerService.dismissCaptured(notificationKey)
                         }
                     } finally {

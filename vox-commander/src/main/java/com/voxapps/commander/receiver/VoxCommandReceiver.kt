@@ -44,7 +44,7 @@ class VoxCommandReceiver : BroadcastReceiver() {
             }
 
             VoxIpc.OP_EXPORT -> {
-                VoxBackupDispatch.dispatch(this) {
+                VoxBackupDispatch.dispatch(this, context.applicationContext, command) {
                     val settings = container.settingsRepository.getSettingsSnapshot()
                     val settingsJson = CommanderExportHandler.buildExportJson(
                         settings,
@@ -67,9 +67,9 @@ class VoxCommandReceiver : BroadcastReceiver() {
             }
 
             VoxIpc.OP_IMPORT -> {
-                VoxBackupDispatch.dispatch(this) {
+                VoxBackupDispatch.dispatch(this, context.applicationContext, command) { text ->
                     val root = try {
-                        JSONObject(command.text.orEmpty())
+                        JSONObject(text)
                     } catch (e: Exception) {
                         null
                     }

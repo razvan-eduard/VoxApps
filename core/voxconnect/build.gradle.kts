@@ -17,6 +17,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":core:datahygiene"))
     implementation(project(":core:ipc"))
     implementation(project(":core:logging"))
     implementation(libs.kotlinx.coroutines.android)
@@ -42,5 +43,8 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
 
+    // org.json ships in android.jar at compile time; unit tests need the real implementation
+    // (the android.jar stub throws "Stub!"), mirroring :core:ipc's test setup.
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20260719")
 }

@@ -24,13 +24,6 @@ data class LoggingFlags(
             LogLevel.LOGCAT_ONLY -> LoggingFlags(toastEnabled = false, logcatEnabled = true)
             LogLevel.TOAST_AND_LOGCAT -> LoggingFlags(toastEnabled = true, logcatEnabled = true)
         }
-
-        fun toLogLevel(flags: LoggingFlags): LogLevel = when {
-            flags.toastEnabled && flags.logcatEnabled -> LogLevel.TOAST_AND_LOGCAT
-            flags.toastEnabled -> LogLevel.TOAST_ONLY
-            flags.logcatEnabled -> LogLevel.LOGCAT_ONLY
-            else -> LogLevel.NONE
-        }
     }
 }
 
@@ -93,10 +86,6 @@ object Logger {
         loggingFlags = LoggingFlags.fromLogLevel(level)
     }
 
-    fun setLoggingFlags(flags: LoggingFlags) {
-        loggingFlags = flags
-    }
-
     fun setVerboseLoggingEnabled(enabled: Boolean) {
         verboseLoggingEnabled = enabled
         if (!enabled) _verboseLogs.value = emptyList()
@@ -111,8 +100,6 @@ object Logger {
         loggingFlags = loggingFlags.copy(toastEnabled = value)
         if (context != null) appContext = context.applicationContext
     }
-
-    fun isEnabled(): Boolean = active()
 
     fun clearVerboseLogs() {
         _verboseLogs.value = emptyList()

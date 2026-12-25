@@ -6,6 +6,7 @@ import com.voxapps.commander.data.remote.RemoteModelRegistry
 import com.voxapps.commander.domain.model.ImportedModelId
 import com.voxapps.commander.di.AppContainer
 import com.voxapps.commander.service.OAuth2Manager
+import com.voxapps.ipc.VoxTextFile
 import com.voxapps.logging.LogLevel
 import com.voxapps.logging.Logger
 import com.voxapps.services.SchemaCatalog
@@ -47,6 +48,9 @@ class VoxApplication : Application() {
             Logger.initialize(this, "VoxCommander", LogLevel.NONE)
             return
         }
+
+        // What an earlier process handed over as a file and could not delete itself.
+        VoxTextFile.discardLeftovers(this)
 
         // Initialize Logger early, with the persisted flags, so the startup below can already log.
         val snapshot = container.settingsRepository.getSettingsSnapshot()

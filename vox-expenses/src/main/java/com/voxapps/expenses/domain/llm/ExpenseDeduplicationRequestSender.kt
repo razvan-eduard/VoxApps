@@ -3,6 +3,7 @@ package com.voxapps.expenses.domain.llm
 import android.content.Context
 import com.voxapps.ipc.VoxAppsDiscovery.COMMANDER_PACKAGE
 import com.voxapps.ipc.VoxLlmRequestQueue
+import com.voxapps.ipc.VoxRequestKind
 import com.voxapps.logging.Logger
 
 
@@ -46,7 +47,9 @@ object ExpenseDeduplicationRequestSender {
             task = task,
             promptText = promptText,
             targetPackage = COMMANDER_PACKAGE,
-            data = expenses.map { it.id.toString() }
+            data = expenses.map { it.id.toString() },
+            // The check of an inserted row is about that row, and the next one is about another.
+            kind = if (scoped) VoxRequestKind.CAPTURE else VoxRequestKind.WHOLE_LIST
         )
     }
 }

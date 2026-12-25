@@ -338,7 +338,8 @@ bank/payment notifications, or entered by hand.
   net/VAT/gross when printed), and notification
   capture (`NotificationExpenseParsePromptBuilder` — a deliberately narrower extraction: title/amount/
   currency/vendor/category/direction, the bank where it is unknown, plus an `isPayment` triage flag,
-  since notification text isn't guaranteed to even be a transaction) — all three route through
+  since notification text isn't guaranteed to even be a transaction: a message that the model finds to
+  be none leaves neither a record nor a review entry, but for one whose body the system had withheld) — all three route through
   Commander's generic LLM hook, just with different `task` IDs and prompts suited to how much
   structure each source actually has. All three enter and leave through the same shared template
   (`:core:recordflow`) — what differs is the question asked, not what happens to the answer

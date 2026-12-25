@@ -40,11 +40,13 @@ before:
 | your default branch is not `main` | append it to the URL: `https://github.com/you/repo@yourbranch` |
 | a folder or file was renamed | the path must stay `remote-schemas/<app>/<file>.json`, exactly, including case |
 | you committed to a new branch or a PR | the app reads the branch, not the pull request |
+| you wrote `null` where a value has to stand | such a file parses, but the app cannot take it, for example an engine that is `null`, and refuses it as a whole — leave the entry out instead |
 | you emptied a list | an empty `engines`, `intents`, `categories`, `integrations` or `backends` reads as a broken download and is refused — remove entries, don't remove all of them |
 | you deleted a file | the app keeps the copy it has, fetched or bundled; a fork can change schemas, not remove them |
 
 The app compares what you serve with what it already has, by content — an unchanged file costs
-nothing. A file that differs and still parses is adopted and kept until you change it again.
+nothing. A file that differs, still parses and holds what the app can take is adopted and kept until
+you change it again.
 
 The app takes your fork's schemas as **unverified**. That is expected and not a warning about
 you: see below for what it means.

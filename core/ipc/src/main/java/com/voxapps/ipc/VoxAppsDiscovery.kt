@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
 import com.voxapps.logging.Logger
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -37,6 +38,9 @@ data class VoxAppInfo(
 object VoxAppsDiscovery {
 
     const val COMMANDER_PACKAGE = "com.voxapps.commander"
+
+    /** Between two attempts of [pingUntilReady]. */
+    private const val PING_PAUSE_MS = 1_000L
 
     /**
      * Every satellite's OCR-scan-cleanup and voice-parse flows (Vision's "send to X", Notes'/
@@ -116,22 +120,16 @@ object VoxAppsDiscovery {
      * `ok` reply. Requires the caller to hold that satellite's COMMAND permission.
      */
     suspend fun ping(context: Context, packageName: String, timeoutMs: Long = 2_000L): Boolean {
-        val intent = Intent(VoxIpc.ACTION_COMMAND).apply {
-            setPackage(packageName)
+        // The flag that voxBroadcast sets is what lets a force-stopped or never-opened app answer
+        // this ping directly — no flash sequence, no "open apps first" prompt. Without it the only
+        // recovery is to launch its activity (see BalGraceFlash) and ask again. That matters most
+        // to com.voxapps.hub.domain.backup.BackupWorker, which cannot launch anything at all and
+        // would skip a force-stopped app on every scheduled run.
+        //
+        // The flash is the fallback: OEMs layer their own app-freeze behaviour on top, and a
+        // stopped app is only one of the ways a broadcast goes unanswered.
+        val intent = voxBroadcast(VoxIpc.ACTION_COMMAND, packageName).apply {
             putExtra(VoxIpc.EXTRA_PAYLOAD, VoxCommand(op = VoxIpc.OP_PING).toJson())
-            // Without this flag a force-stopped or never-opened app is dropped before its receiver
-            // runs, no matter that setPackage() targets it — so it looks identical to an app that
-            // is simply slow, and the only recovery is to launch its activity (see BalGraceFlash)
-            // and ask again.
-            //
-            // With it, such an app starts and answers this ping directly — no flash sequence, no
-            // "open apps first" prompt. That matters most to
-            // com.voxapps.hub.domain.backup.BackupWorker, which cannot launch anything at all and
-            // without the flag would skip a force-stopped app on every scheduled run.
-            //
-            // The flash is the fallback: OEMs layer their own app-freeze behaviour on top, and a
-            // stopped app is only one of the ways a broadcast goes unanswered.
-            addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
@@ -166,6 +164,10 @@ object VoxAppsDiscovery {
      * each time (each is a brand-new explicit broadcast, cheap to resend) until one succeeds or
      * [totalTimeoutMs] is exhausted, so a slow-but-eventually-successful wake-up is treated as
      * reachable instead of being silently skipped.
+     *
+     * A ping can also fail at once: an app whose process dies while it starts lets the broadcast go
+     * on without it. So there is a pause between two attempts, or such an app would be started over
+     * and over for the whole of [totalTimeoutMs].
      */
     suspend fun pingUntilReady(
         context: Context,
@@ -173,11 +175,24 @@ object VoxAppsDiscovery {
         totalTimeoutMs: Long = 30_000L,
         attemptTimeoutMs: Long = 5_000L
     ): Boolean {
-        val deadline = System.currentTimeMillis() + totalTimeoutMs
+        return pingUntilReady(totalTimeoutMs, attemptTimeoutMs, System::currentTimeMillis) { timeoutMs ->
+            ping(context, packageName, timeoutMs)
+        }
+    }
+
+    /** The loop by itself, with its clock and its ping handed in. */
+    internal suspend fun pingUntilReady(
+        totalTimeoutMs: Long,
+        attemptTimeoutMs: Long,
+        now: () -> Long,
+        ping: suspend (timeoutMs: Long) -> Boolean
+    ): Boolean {
+        val deadline = now() + totalTimeoutMs
         while (true) {
-            val remaining = deadline - System.currentTimeMillis()
+            val remaining = deadline - now()
             if (remaining <= 0) return false
-            if (ping(context, packageName, timeoutMs = minOf(attemptTimeoutMs, remaining))) return true
+            if (ping(minOf(attemptTimeoutMs, remaining))) return true
+            delay(minOf(PING_PAUSE_MS, (deadline - now()).coerceAtLeast(0)))
         }
     }
 }
