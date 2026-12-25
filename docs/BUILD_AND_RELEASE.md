@@ -434,11 +434,13 @@ Two halves, in this repo and that one:
 - **Metadata** is pushed from here. `deploy-fdroid.yml` triggers on `workflow_run` completion of any
   of the six release workflows, gated on `conclusion == 'success'`, runs `./scripts/vox release fdroid`
   (`scripts/sync_fdroid_metadata.sh`), and commits the regenerated `metadata/` tree into
-  `vox-fdroid-repo`. It pushes with `FDROID_REPO_TOKEN`, since the workflow's own token holds no right
-  on another repository; without that secret the run fails. Each deploy regenerates metadata for *all*
-  apps, and deploys are serialised (`concurrency: deploy-fdroid-metadata`) so two releases finishing
-  minutes apart don't race on the same push: the one in progress is not cancelled, and a newer one
-  replaces one that waits.
+  `vox-fdroid-repo`. There it replaces the folder of each app it generated, the changelogs of earlier
+  versions kept, and touches no folder of an app from another repository. It pushes with
+  `FDROID_REPO_TOKEN`, since the workflow's own token holds no right on another repository; without
+  that secret the run fails. Each deploy regenerates metadata for *all* apps, and deploys are
+  serialised (`concurrency: deploy-fdroid-metadata`) so two releases finishing minutes apart don't
+  race on the same push: the one in progress is not cancelled, and a newer one replaces one that
+  waits.
 - **APKs** are pulled by that repo, from this repo's GitHub Releases, on its own daily cron or via
   `gh workflow run deploy.yml --repo razvan-eduard/vox-fdroid-repo`.
 

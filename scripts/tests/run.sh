@@ -4394,6 +4394,51 @@ finds deploy_faults deploy-fdroid "a group per run" "do not wait for each other"
 finds deploy_faults deploy-fdroid "a deploy that cancels the one in progress" "do not wait for each other" \
     -e 's/cancel-in-progress: false/cancel-in-progress: true/'
 
+# The F-Droid repository holds the metadata of apps from other repositories beside that of the six apps
+# here. The sync replaces the folder of each app that the generator wrote, keeps the changelogs that
+# only the deployed folder has, and leaves every other folder as it is.
+#
+# `metadata_faults FILE` prints what of that does not hold. It runs the third script of the workflow in
+# a tree of its own, where the generator is a stub that writes one app and git does nothing.
+metadata_faults() {
+    local tree=$GUARD/sync step ours=fdroid-repo/metadata/com.voxapps.notes/en-US
+    local theirs=fdroid-repo/metadata/com.example.other/en-US
+    step=$(run_block "$1" 3)
+    rm -rf "$tree"
+    mkdir -p "$tree/bin" "$tree/scripts" "$tree/$ours/changelogs" "$tree/$ours/phoneScreenshots" \
+        "$tree/$theirs/changelogs"
+    printf '#!/bin/bash\n' > "$tree/bin/git"
+    cat > "$tree/scripts/vox" <<'EOF'
+#!/bin/bash
+rm -rf metadata
+mkdir -p metadata/com.voxapps.notes/en-US/changelogs
+echo fresh > metadata/com.voxapps.notes/en-US/summary.txt
+echo fresh > metadata/com.voxapps.notes/en-US/changelogs/2.txt
+EOF
+    chmod +x "$tree/bin/git" "$tree/scripts/vox"
+    echo old | tee "$tree/$ours/summary.txt" "$tree/$ours/changelogs/1.txt" "$tree/$ours/changelogs/2.txt" \
+        "$tree/$ours/phoneScreenshots/1.png" "$tree/$theirs/summary.txt" "$tree/$theirs/changelogs/1.txt" \
+        > /dev/null
+    (cd "$tree" && PATH="$tree/bin:$PATH" /bin/bash -e -c "$step") > /dev/null 2>&1 \
+        || echo "the sync fails"
+    [ "$(cat "$tree/$theirs/summary.txt" "$tree/$theirs/changelogs/1.txt" 2>&1)" = $'old\nold' ] \
+        || echo "the sync changes the metadata of an app from another repository"
+    [ "$(cat "$tree/$ours/changelogs/1.txt" 2>&1)" = old ] || echo "the sync loses an earlier changelog"
+    [ "$(cat "$tree/$ours/summary.txt" "$tree/$ours/changelogs/2.txt" 2>&1)" = $'fresh\nfresh' ] \
+        || echo "the sync keeps an old text in place of the fresh one"
+    [ ! -e "$tree/$ours/phoneScreenshots/1.png" ] || echo "the sync keeps a screenshot that is gone here"
+}
+none_of "deploy-fdroid replaces the metadata of the apps generated here, keeps their changelogs, and touches no other app" \
+    "deploy-fdroid does not sync the metadata of the apps generated here alone" "$(metadata_faults "$DEPLOY")"
+finds metadata_faults deploy-fdroid "a sync that clears every app" "an app from another repository" \
+    -e 's|rm -rf "[$]deployed"|rm -rf fdroid-repo/metadata/*|'
+finds metadata_faults deploy-fdroid "a sync that carries no changelog over" "loses an earlier changelog" \
+    -e 's|^( +)cp "[$]deployed[$]f" .*|\1:|'
+finds metadata_faults deploy-fdroid "a deployed changelog that wins over the fresh one" "keeps an old text" \
+    -e '/\[ ! -e "[$]fresh[$]f" \]/d'
+finds metadata_faults deploy-fdroid "a sync that removes nothing" "keeps a screenshot" \
+    -e '/rm -rf "[$]deployed"/d'
+
 # A release that calls nothing has no steps, whatever its own file says of it, so no check of the
 # releases may pass on one. `hollow_passes` makes such a release of Hub and prints each check that does.
 hollow_passes() {
