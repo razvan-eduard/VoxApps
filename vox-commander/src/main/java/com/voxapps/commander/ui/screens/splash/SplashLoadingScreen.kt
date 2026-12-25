@@ -224,21 +224,24 @@ fun SplashLoadingScreen(
 
             // Native lib error (see NativeLibs): a library in the APK does not load, or one that is
             // not in it cannot be downloaded or, once downloaded, loaded. This screen advances only
-            // when the libraries are ready, so without the retry the error would be a dead end.
+            // when the libraries are ready, so without the retry the error would be a dead end. The text
+            // asks for a connection only in a build that downloads the libraries.
             AnimatedVisibility(
                 visible = nativeStatus == NativeLibs.Status.ERROR,
                 enter = fadeIn()
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Failed to load engine. Check internet connection.",
+                        text = languageManager.getString(
+                            if (NativeLibManager.bundled) "splash_engine_error_packed" else "splash_engine_error"
+                        ),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     TextButton(onClick = { scope.launch { NativeLibManager.init(context) } }) {
-                        Text("Retry")
+                        Text(languageManager.getString("splash_engine_retry"))
                     }
                 }
             }

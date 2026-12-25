@@ -57,6 +57,7 @@
   "splash_loading_engine": "Se descarcă componentele motorului de procesare...",
   "splash_engine_ready": "Motor pregătit",
   "splash_engine_error": "Componentele nu au fost găsite sau nu există conexiune la internet. Verifică rețeaua și reîncearcă.",
+  "splash_engine_error_packed": "Motorul inclus în aplicație nu se încarcă. Instalează aplicația din nou peste aceasta. Dacă o dezinstalezi mai întâi, datele tale se pierd.",
   "splash_engine_retry": "Reîncearcă",
   "multi_shot_captured_count": "%1$d capturate",
   "multi_shot_done": "Gata",

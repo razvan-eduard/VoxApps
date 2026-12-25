@@ -109,14 +109,17 @@ fun SplashLoadingScreen(
             // Native lib error — OpenCV/onnxruntime are genuinely required for Vision's core
             // features, so this deliberately does NOT let the app through without them (that would
             // just defer the failure to a confusing crash later); instead it offers a retry so a
-            // transient network failure (e.g. no connectivity on first launch) isn't a dead end.
+            // transient network failure (e.g. no connectivity on first launch) isn't a dead end. The
+            // text asks for a connection only in a build that downloads the libraries.
             AnimatedVisibility(
                 visible = nativeStatus == NativeLibs.Status.ERROR,
                 enter = fadeIn()
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = languageManager.getString("splash_engine_error"),
+                        text = languageManager.getString(
+                            if (NativeLibManager.bundled) "splash_engine_error_packed" else "splash_engine_error"
+                        ),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center
