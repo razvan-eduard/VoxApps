@@ -28,7 +28,8 @@
          requires INTERNET on Android. WAKE_LOCK backs a WifiLock and a WakeLock, held only while the
          bridge is running — without them, the WiFi radio's power-save mode on screen-off wedges the
          embedded server's accept loop until the app is force-restarted (the process itself isn't
-         killed; new connections just stop completing). -->
+         killed; new connections just stop completing). Which of the two acts while the screen is off
+         depends on the Android version: see VoxConnectServer's acquireLocks. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

@@ -5,6 +5,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -152,6 +153,83 @@ class VoxLlmRequestQueueTest {
         assertEquals(stored.task, sentRequests.single().first.task)
     }
 
+    /** A task without a key of its own is the same for each spoken note. */
+    @Test
+    fun `the same task about something else is a request of its own`() = runTest {
+        val storedId = "11111111-2222-3333-4444-555555555555"
+        fun stored(data: List<String>) = PendingLlmRequestEntity(
+            requestId = storedId,
+            payloadJson = VoxLlmRequest(
+                sourcePackage = "com.voxapps.notes",
+                task = "NOTE_PARSE:$storedId",
+                promptText = "prompt",
+                data = data
+            ).toJson(),
+            targetPackage = "com.voxapps.commander",
+            createdAt = 1L,
+            attemptCount = 1,
+            lastAttemptAt = 1L
+        )
+        coEvery { dao.getAll() } returns listOf(stored(listOf("first")))
+
+        suspend fun speak(words: String) = queue.enqueueAndSend(
+            context = mockk(relaxed = true),
+            sourcePackage = "com.voxapps.notes",
+            task = "NOTE_PARSE",
+            promptText = "prompt",
+            targetPackage = "com.voxapps.commander",
+            data = listOf(words)
+        )
+
+        assertNotEquals(storedId, speak("second"))
+        coVerify(exactly = 1) { dao.insert(any()) }
+        assertEquals(listOf("second"), sentRequests.single().first.data)
+
+        assertEquals("the same words are the same request", storedId, speak("first"))
+        coVerify(exactly = 1) { dao.insert(any()) }
+    }
+
+    /** The list has changed since, and the later search sees all that the earlier one would. */
+    @Test
+    fun `a job over a whole list takes the place of its earlier ones`() = runTest {
+        fun row(id: String, task: String, data: List<String>) = PendingLlmRequestEntity(
+            requestId = id,
+            payloadJson = VoxLlmRequest("com.voxapps.notes", "$task:$id", "prompt", data).toJson(),
+            targetPackage = "com.voxapps.commander",
+            createdAt = 1L,
+            attemptCount = 50,
+            lastAttemptAt = 1L
+        )
+        val first = "11111111-2222-3333-4444-555555555551"
+        val second = "11111111-2222-3333-4444-555555555552"
+        val spoken = "11111111-2222-3333-4444-555555555553"
+        coEvery { dao.getAll() } returns listOf(
+            row(first, "NOTE_DEDUPLICATION", listOf("1", "2")),
+            row(second, "NOTE_DEDUPLICATION", listOf("1", "2", "3")),
+            row(spoken, "NOTE_PARSE", listOf("words"))
+        )
+        suspend fun search(vararg ids: String) = queue.enqueueAndSend(
+            context = mockk(relaxed = true),
+            sourcePackage = "com.voxapps.notes",
+            task = "NOTE_DEDUPLICATION",
+            promptText = "prompt",
+            targetPackage = "com.voxapps.commander",
+            data = ids.toList(),
+            kind = VoxRequestKind.WHOLE_LIST
+        )
+
+        search("1", "2", "3", "4")
+        coVerify(exactly = 1) { dao.insert(any()) }
+        coVerify(exactly = 1) { dao.deleteByRequestId(first) }
+        coVerify(exactly = 1) { dao.deleteByRequestId(second) }
+
+        assertEquals("the same list is the same job", second, search("1", "2", "3"))
+        coVerify(exactly = 1) { dao.insert(any()) }
+        coVerify(exactly = 2) { dao.deleteByRequestId(first) }
+        coVerify(exactly = 1) { dao.deleteByRequestId(second) }
+        coVerify(exactly = 0) { dao.deleteByRequestId(spoken) }
+    }
+
     @Test
     fun `a different task from the same source is not treated as a duplicate`() = runTest {
         val stored = VoxLlmRequest(
@@ -223,6 +301,32 @@ class VoxLlmRequestQueueTest {
         coVerify(exactly = 1) { dao.incrementAttempt("req-1", any()) }
         assertEquals(1, sentRequests.size)
         assertEquals("NOTIFICATION_EXPENSE_PARSE:abc", sentRequests.single().first.task)
+    }
+
+    /** An attempt that nobody can answer would use up the budget of the row. */
+    @Test
+    fun `retryStale spends no attempt where nothing could answer`() = runTest {
+        val entry = PendingLlmRequestEntity(
+            requestId = "req-1",
+            payloadJson = VoxLlmRequest("com.voxapps.notes", "NOTE_PARSE:abc", "prompt").toJson(),
+            targetPackage = "com.voxapps.commander",
+            createdAt = 1000L,
+            attemptCount = 1,
+            lastAttemptAt = 1000L
+        )
+        coEvery { dao.getStale(any(), any()) } returns listOf(entry)
+
+        queue.retryStale(context = mockk(relaxed = true), canBeAnswered = { false })
+
+        assertTrue(sentRequests.isEmpty())
+        coVerify(exactly = 0) { dao.incrementAttempt(any(), any()) }
+    }
+
+    @Test
+    fun `an empty queue asks nobody`() = runTest {
+        coEvery { dao.getStale(any(), any()) } returns emptyList()
+
+        queue.retryStale(context = mockk(relaxed = true), canBeAnswered = { error("asked") })
     }
 
     @Test

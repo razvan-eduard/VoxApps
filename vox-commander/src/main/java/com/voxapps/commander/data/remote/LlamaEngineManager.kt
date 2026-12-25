@@ -17,10 +17,15 @@ import java.io.File
  * No enable/disable pair here: the local LLM has no system-wide toggle the way Whisper does —
  * the load path (LocalLlmInterpreter) asks [needsRefresh]/[downloadLibs] when it has a model to
  * load, and nothing else fetches the libraries.
+ *
+ * All of that is for a build that leaves the library out of its APK. In one that packs it, nothing
+ * here downloads, and a packed library that does not load has no replacement.
  */
 class LlamaEngineManager(
     private val context: Context,
-    private val httpClient: okhttp3.OkHttpClient = okhttp3.OkHttpClient()
+    private val httpClient: okhttp3.OkHttpClient = okhttp3.OkHttpClient(),
+    /** Whether this build ships the library inside the APK. */
+    private val bundled: Boolean = BUNDLED
 ) {
     companion object {
         private const val TAG = "LlamaEngineManager"
@@ -46,9 +51,16 @@ class LlamaEngineManager(
         /** Written beside the libraries, naming the build pin they were fetched for. */
         private const val COMMIT_MARKER = ".llama-commit"
 
-        /** Both written into the APK by recordLlamaDigests; see vox-commander/build.gradle.kts. */
+        /** Both written into the APK of a `minimal` release by recordLlamaDigests; see
+         *  vox-commander/build.gradle.kts. */
         private const val DIGEST_ASSET = "llama-libs.sha256"
         private const val COMMIT_ASSET = "llama-libs.commit"
+
+        /**
+         * The build's one answer for every library the app needs. It is no look for the file, which
+         * would turn an APK that lacks the library into a silent download.
+         */
+        private val BUNDLED = NativeLibManager.bundled
 
         // The .so files that make up the llama engine, in load order. One file: ggml is linked in
         // statically and OpenMP is compiled out, so there is no dependency to order against.
@@ -56,11 +68,18 @@ class LlamaEngineManager(
             "libllama.so"
         )
 
+        /** Where the downloaded libraries live. */
+        private fun libDir(context: Context): File = File(context.filesDir, LIB_DIR_NAME)
+
         /**
-         * Where the downloaded libraries live. Static so call sites without a manager instance —
-         * diagnostics, benchmarks — derive the path from the same constant the downloader writes to.
+         * The directory in which this build looks for a library that the system loader does not
+         * give, or null in a build that packs the library: a file in [libDir] is then one that
+         * another build of the app has downloaded for its own version of the JNI bridge. Static so
+         * call sites without a manager instance — the diagnostics, the GPU probe — look where the
+         * loader looks.
          */
-        fun libDir(context: Context): File = File(context.filesDir, LIB_DIR_NAME)
+        fun loadDir(context: Context, bundled: Boolean = BUNDLED): File? =
+            if (bundled) null else libDir(context)
     }
 
     /**
@@ -77,8 +96,12 @@ class LlamaEngineManager(
     private val releaseTag: String?
         get() = llamaCommit?.let { "$TAG_PREFIX-${it.take(12)}" }
 
-    val libDir: File
+    private val libDir: File
         get() = libDir(context)
+
+    /** What the loader gets, see [loadDir] of the companion. */
+    val loadDir: File?
+        get() = loadDir(context, bundled)
 
     /**
      * Are the libraries on disk the ones this build asks for? Same marker logic as whisper's:
@@ -92,34 +115,31 @@ class LlamaEngineManager(
         return recorded != expected
     }
 
-    fun areLibsDownloaded(): Boolean {
-        if (libsAreStale()) return false
-        return LLAMA_LIBS.all { File(libDir, it).exists() }
-    }
-
-    /** Available either bundled in the APK (nativeLibraryDir) or downloaded. */
-    fun isLlamaAvailable(): Boolean {
-        val systemDir = File(context.applicationInfo.nativeLibraryDir)
-        if (LLAMA_LIBS.all { File(systemDir, it).exists() }) return true
-        return areLibsDownloaded()
-    }
-
     /**
      * True when the load path should bring the directory in line with this build before loading:
-     * the commit marker names another build, or a listed file is missing or empty. False when the
-     * APK carries the libraries itself, whatever the directory holds: the loader tries those first,
-     * and looks in the directory only when they do not load.
+     * the commit marker names another build, or a listed file is missing or empty. Never in a build
+     * that packs the libraries, which does not use the directory.
      */
     fun needsRefresh(): Boolean {
-        val systemDir = File(context.applicationInfo.nativeLibraryDir)
-        if (LLAMA_LIBS.all { File(systemDir, it).exists() }) return false
+        if (bundled) return false
         if (libsAreStale()) return true
         return !LLAMA_LIBS.all { File(libDir, it).length() > 0 }
     }
 
     /**
+     * Removes the directory in a build that packs the libraries: what a build that downloads has
+     * left there takes up storage and is never loaded. Does nothing in a build that downloads.
+     */
+    fun removeLeftovers() {
+        if (!bundled || !libDir.exists()) return
+        val removed = libDir.deleteRecursively()
+        Logger.log("Downloaded llama libs, unused by a build that packs its own: removed=$removed", TAG)
+    }
+
+    /**
      * Replaces the on-disk libraries outright, then refetches. For the load path's one repair
-     * attempt: bytes that exist but cannot be loaded tell nothing a digest check can use.
+     * attempt: bytes that exist but cannot be loaded tell nothing a digest check can use. False in a
+     * build that packs the libraries, where [downloadLibs] fetches nothing.
      */
     suspend fun repairLibs(): Boolean = withContext(Dispatchers.IO) {
         libDir.listFiles()?.forEach { it.delete() }
@@ -156,11 +176,15 @@ class LlamaEngineManager(
      * Downloads the llama .so files to [libDir]. Same discipline as whisper's: stale set removed
      * first, present files adopted only when they hash to the recorded digest, transfers land in
      * .tmp and are renamed after verification, marker written last so it is only ever present
-     * beside a complete set.
+     * beside a complete set. A build that packs the libraries makes no request and gets false.
      */
     suspend fun downloadLibs(
         onProgress: (Float) -> Unit = {}
     ): Boolean = withContext(Dispatchers.IO) {
+        if (bundled) {
+            Logger.log("This build packs the llama libs — nothing is downloaded", TAG)
+            return@withContext false
+        }
         val tag = releaseTag
         if (tag == null) {
             Logger.log("This build recorded no llama.cpp commit — nothing correct to download", TAG)

@@ -118,7 +118,7 @@ class GpuProbeService : Service() {
         return try {
             // Same no-repair contract as the whisper branch: this process answers whether the
             // installed runtime works on this GPU; a load failure is a verdict.
-            val libDir = com.voxapps.commander.data.remote.LlamaEngineManager(this).libDir
+            val libDir = com.voxapps.commander.data.remote.LlamaEngineManager.loadDir(this)
             if (!LibLlama.load(libDir)) {
                 Logger.log("llama native library failed to load — cannot probe", TAG)
                 return RESULT_FAILED

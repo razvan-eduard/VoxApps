@@ -38,7 +38,7 @@ on:
         type: string
         default: ''
       published-runtimes:
-        description: The app downloads the runtimes its APK leaves out, Whisper always and llama in `full`, from releases of their own. The build reads the digests of both releases, and the job checks that each one the app downloads from matches this source.
+        description: The app downloads the runtimes its APK leaves out, Whisper always and llama in `minimal`, from releases of their own. The build reads the digests of each release the app downloads from, and the job checks that it matches this source.
         type: boolean
         default: false
       upload-artifact:
@@ -192,7 +192,7 @@ jobs:
       # Signed by Gradle, and packaged by AGP. No later step repacks either file: what a release
       # leaves out is excluded at merge time (see vox-commander/build.gradle.kts's androidComponents
       # block), ahead of both the APK and the bundle, so the two leave out the same libraries. In
-      # `minimal` the DLC libs ship inside both. In `full` they are left out too, and assembleRelease
+      # `full` the DLC libs ship inside both. In `minimal` they are left out too, and assembleRelease
       # also stages them for upload via the app's collectDlcLibs.
       #
       # The build has the workflow's token only where it reads the digests of the published runtimes.
@@ -245,20 +245,28 @@ jobs:
           fi
 
       # The digests that verify the native libraries the app downloads ride inside the APK as
-      # generated assets. An APK without them installs and runs, and takes each of those libraries
-      # unverified with no more than a line in the log, so the APK is opened and checked here.
+      # generated assets. An APK without them installs and runs. Without its digest a library is taken
+      # unverified, with no more than a line in the log, and without llama-libs.commit the app has no
+      # release to ask for libllama.so. So the APK is opened and checked here.
       - name: Verification assets are inside the APK
-        if: steps.check_bump.outputs.changed != 'false' && steps.dlc.outputs.mode == 'full'
+        if: steps.check_bump.outputs.changed != 'false' && steps.dlc.outputs.mode == 'minimal'
         run: |
           set -euo pipefail
           APK="${{ inputs.artifact }}-${{ steps.version.outputs.tag }}.apk"
+          ASSETS=("assets/dlc-libs.sha256")
+          # In this mode an app with published runtimes downloads libllama.so as well.
+          if [ "${{ inputs.published-runtimes }}" = "true" ]; then
+            ASSETS+=("assets/llama-libs.sha256" "assets/llama-libs.commit")
+          fi
           # A herestring, not `unzip | grep -q`: -q closes the pipe at the first match and pipefail
           # then reports a found asset as missing — racily.
           LISTING=$(unzip -l "$APK")
-          grep -qF "assets/dlc-libs.sha256" <<< "$LISTING" \
-            || { echo "::error::assets/dlc-libs.sha256 missing from $APK"; exit 1; }
+          for asset in "${ASSETS[@]}"; do
+            grep -qF "$asset" <<< "$LISTING" \
+              || { echo "::error::$asset missing from $APK"; exit 1; }
+          done
 
-      - name: Verification assets of the published runtimes are inside the APK
+      - name: Verification assets of the Whisper runtime are inside the APK
         if: steps.check_bump.outputs.changed != 'false' && inputs.published-runtimes
         run: |
           set -euo pipefail
@@ -267,7 +275,7 @@ jobs:
           # A herestring, not `echo | grep -q`: -q closes the pipe at the first match, echo takes
           # SIGPIPE, and under pipefail a *found* asset is then reported as missing — racily, which
           # is worse than reliably.
-          for asset in assets/whisper-libs.sha256 assets/whisper-libs.commit assets/llama-libs.sha256 assets/llama-libs.commit; do
+          for asset in assets/whisper-libs.sha256 assets/whisper-libs.commit; do
             grep -qF "$asset" <<< "$LISTING" \
               || { echo "::error::$asset missing from $APK"; exit 1; }
           done
@@ -390,12 +398,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same gate for the llama runtime, in `full` alone: that mode leaves libllama.so out of the
+      # Same gate for the llama runtime, in `minimal` alone: that mode leaves libllama.so out of the
       # APK, and the app downloads it from the `llama-libs-<pin12>` release, named for the build pin
       # of this source and published by hand — so the pin can move without the runtime moving. A
-      # `minimal` APK holds the library.
+      # `full` APK holds the library, and its app downloads none.
       - name: The published llama runtime matches this source
-        if: steps.check_bump.outputs.changed != 'false' && inputs.published-runtimes && steps.dlc.outputs.mode == 'full'
+        if: steps.check_bump.outputs.changed != 'false' && inputs.published-runtimes && steps.dlc.outputs.mode == 'minimal'
         run: ./scripts/vox check llama-published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -406,7 +414,7 @@ jobs:
         if: steps.check_bump.outputs.changed != 'false'
         run: |
           set -euo pipefail
-          # In `full` the DLC libraries are not in the APK — they are downloaded at first launch —
+          # In `minimal` the DLC libraries are not in the APK — they are downloaded at first launch —
           # so they are added to the set being checked. Without them the APK looks as though its
           # JNI bridge has no runtime, and the check fails on it.
           #
@@ -416,7 +424,7 @@ jobs:
           # release assets and it is not one of them. libwhisper.so and libomp.so are built into the
           # same folder and checked with it.
           EXTRA=""
-          if [ "${{ steps.dlc.outputs.mode }}" = "full" ]; then
+          if [ "${{ steps.dlc.outputs.mode }}" = "minimal" ]; then
             EXTRA="--with-libs vox-${{ inputs.app }}/build/dlc-libs"
             if [ "${{ inputs.published-runtimes }}" = "true" ]; then
               BUILT=vox-${{ inputs.app }}/src/main/jniLibs/arm64-v8a
@@ -433,7 +441,7 @@ jobs:
       # build would go on to publish. Building and testing still run: that is what a dispatch is for.
       #
       # A published tag is an address: the download link of its APK holds it, and the DLC downloader
-      # of a `full` Commander or Vision builds its URLs from the version it was compiled with. Moving
+      # of a `minimal` Commander or Vision builds its URLs from the version it was compiled with. Moving
       # such a tag to a different commit replaces the assets behind every one of those addresses in
       # place, since the steps below put a new release under it. The same commit goes through, for a
       # fresh publish date; anything else needs a version bump.
@@ -497,11 +505,11 @@ jobs:
           TAG="${{ steps.version.outputs.tag }}"
           gh release delete "$TAG" --yes || true
 
-      # In `full`, `assembleRelease` also runs collectDlcLibs (packaging depends on it via the
+      # In `minimal`, `assembleRelease` also runs collectDlcLibs (packaging depends on it via the
       # generated digests asset), which stages the upload set into the app's build/dlc-libs/ from
       # the same selection whose digests went into the APK. Uploading from that staging directory —
       # not from src/main/jniLibs — keeps the published assets, the app's download list and the
-      # recorded digests one selection. In `minimal` these libraries are inside the APK, and as assets
+      # recorded digests one selection. In `full` these libraries are inside the APK, and as assets
       # they would be files that nothing ever downloads.
       - name: Create GitHub Release
         if: steps.check_bump.outputs.changed != 'false' && (github.event_name != 'workflow_dispatch' || inputs.publish)
@@ -513,7 +521,7 @@ jobs:
             ${{ inputs.artifact }}-*.aab
             ${{ inputs.artifact }}-sbom.json
             CHANGELOG.md
-            ${{ steps.dlc.outputs.mode == 'full' && format('vox-{0}/build/dlc-libs/*.so', inputs.app) || '' }}
+            ${{ steps.dlc.outputs.mode == 'minimal' && format('vox-{0}/build/dlc-libs/*.so', inputs.app) || '' }}
           body_path: CHANGELOG.md
           draft: false
           prerelease: ${{ steps.version.outputs.is_prerelease }}

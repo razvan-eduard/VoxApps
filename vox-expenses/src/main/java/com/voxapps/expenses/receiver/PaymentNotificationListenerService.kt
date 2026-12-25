@@ -262,23 +262,24 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 settings.notificationModelUse
             )
         ) { _, prompt ->
-            sendForTriage(sbn, bankName, prompt, preParse, templateHash, inheritedDirection, paymentKnown, contentFingerprint)
+            sendForTriage(
+                sbn, bankName, prompt, preParse, templateHash, inheritedDirection, paymentKnown,
+                redacted = redacted || fullText == null,
+                contentFingerprint = contentFingerprint
+            )
         }
         // Marked once it has actually been handled. Where a request went out, the answer marks it
         // instead, once it arrives, and an error reply leaves no mark: a capture that got no answer
         // must stay eligible for the next attempt.
         if (outcome !is com.voxapps.recordflow.RecordFlow.Outcome.Asked) {
             processedKeys.markProcessed(sbn.key, contentFingerprint)
-            // A gutted capture must NOT clear its source when recovery is on: the shade copy is the
-            // last complete record of the payment, and the one thing the stub can still be
-            // recovered from. Off, there is nothing to recover it with, so it dismisses as usual.
-            if (redacted && flow.kept == com.voxapps.expenses.domain.llm.NotificationExpenseFlow.Kept.REVIEW &&
-                settings.guardNotificationEnabled
-            ) {
-                RescanGuard.stubQueued(applicationContext)
-            } else {
-                maybeDismiss(sbn.key, flow.kept, settings)
-            }
+            // A gutted capture that waits as a stub must NOT clear its source when recovery is on: the
+            // shade copy is the last complete record of the payment, and the one thing the stub can
+            // still be recovered from. One that was filed all the same has its figure already.
+            val waitsAsStub =
+                redacted && flow.kept == com.voxapps.expenses.domain.llm.NotificationExpenseFlow.Kept.REVIEW
+            if (waitsAsStub && settings.guardNotificationEnabled) RescanGuard.stubQueued(applicationContext)
+            maybeDismiss(sbn.key, flow.kept, waitsAsStub, settings)
         }
     }
 
@@ -295,23 +296,17 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 runCatching { android.content.res.Resources.getSystem().getString(id) }.getOrNull()
             }
 
-    /**
-     * Clears the source notification once its capture is safely somewhere, if that is what you asked
-     * for.
-     *
-     * Gated on what was kept rather than on the parse having succeeded: a message the app read and
-     * then threw away is a message you still need to see. Both keeping outcomes qualify — a record
-     * and a review entry are equally "the app has this now" — and the review queue is reachable from
-     * the same screen the setting lives on.
-     */
+    /** Clears the source notification once its capture is safely somewhere, if that is what you asked
+     *  for and the rule allows it — see `NotificationExpenseFlow.mayClearSource`. */
     private fun maybeDismiss(
         key: String,
         kept: com.voxapps.expenses.domain.llm.NotificationExpenseFlow.Kept,
+        withheld: Boolean,
         settings: com.voxapps.expenses.data.preferences.ExpensesSettings
     ) {
-        if (!settings.dismissNotificationOnCapture) return
-        if (kept == com.voxapps.expenses.domain.llm.NotificationExpenseFlow.Kept.NOTHING) return
-        dismissCaptured(key)
+        if (com.voxapps.expenses.domain.llm.NotificationExpenseFlow.mayClearSource(kept, withheld, settings)) {
+            dismissCaptured(key)
+        }
     }
 
     /**
@@ -327,6 +322,8 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         templateHash: String?,
         inheritedDirection: com.voxapps.expenses.data.TransactionDirection?,
         paymentKnown: Boolean,
+        /** Whether the question went out without a body — see `ScanPreParse.redacted`. */
+        redacted: Boolean,
         /** The fingerprint [processNotification] computed for this exact capture — carried through
          *  to the reply rather than recomputed there, so the "processed" mark this notification's key
          *  eventually gets (in LlmResultReceiver, once Commander answers) matches the same formula a
@@ -366,7 +363,8 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 vendor = preParse.vendor,
                 direction = inheritedDirection?.toJsonValue(),
                 templateHash = templateHash,
-                isPaymentKnown = paymentKnown
+                isPaymentKnown = paymentKnown,
+                redacted = redacted
             )
         )
     }

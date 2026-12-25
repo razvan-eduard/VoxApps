@@ -1,12 +1,19 @@
 package com.voxapps.services
 
 import com.voxapps.logging.Logger
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
 
 /**
  * Asks a [ProbeSpec] whether its service answers — the one implementation, for every family.
@@ -27,7 +34,8 @@ object ServiceProbe {
     private val client by lazy { OkHttpClient() }
 
     /** The deadline of a probe when the caller names none. Callers that own a configured timeout
-     *  pass it instead. [bounded] says what a deadline ends. */
+     *  pass it instead. It ends the wait for the answer, whatever the request is doing — see
+     *  [bounded]. */
     const val DEFAULT_TIMEOUT_SECONDS = 15
 
     /**
@@ -61,7 +69,7 @@ object ServiceProbe {
     }
 
     /**
-     * How long to wait before the one retry of a request that did not reach its service.
+     * How long to wait before the one retry of a request that did not leave the phone.
      *
      * A probe runs when its card appears, which on a fresh launch can be right after the process
      * started — before Wi-Fi has associated or DNS is answering. The request then fails on the
@@ -75,8 +83,8 @@ object ServiceProbe {
      * Requests [spec]'s URL and reports whether it answered.
      *
      * [timeoutSeconds] is the same budget the caller's other outbound calls obey, where it has one.
-     * It does not end the request, which blocks its thread: on a silent endpoint OkHttp's own
-     * timeouts do, and the probe then reports failure.
+     * It bounds the request as a whole, and the connection is closed with it; an endpoint that is
+     * silent, or that answers in slow pieces, has failed once it is over.
      *
      * Note what a declaration can do here: the credential is sent to whatever host the schema
      * names, and these schemas can be served from a user-configured repository. The host is logged
@@ -104,7 +112,12 @@ object ServiceProbe {
         var code: Int? = null
         var offline = false
         val call: suspend () -> Boolean = {
-            client.newCall(request).execute().use { response ->
+            // The silence that the client allows by itself is shorter than a deadline can be.
+            val bounded = client.newBuilder()
+                .readTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
+                .callTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
+                .build()
+            bounded.newCall(request).execute().use { response ->
                 code = response.code
                 if (!response.isSuccessful) {
                     Logger.log("${spec.id} answered HTTP ${response.code}", TAG)
@@ -151,47 +164,64 @@ object ServiceProbe {
      * What both kinds share: a deadline, one log line per failure, and any exception reported as a
      * plain false. Written once because it is the part that must not differ.
      *
-     * The deadline ends a [block] that suspends. It does not end one that blocks its thread, as the
-     * OkHttp call and the NewPipe search do: the spinner then turns until the call returns. On a
-     * silent endpoint the timeouts of their HTTP clients end it; nothing cuts short an answer that
-     * comes in slow pieces.
+     * The OkHttp call and the NewPipe search block their thread, and a coroutine cannot be ended
+     * while it does. So [block] runs in a scope of its own that nothing here waits for: at the
+     * deadline the answer is false, and a thread that is still blocked ends in the background, with
+     * its result unread.
      */
     private suspend fun bounded(
         id: String,
         timeoutSeconds: Int,
-        /** Called when the host did not resolve, or on a SocketException: no route, or a connection
-         *  refused or reset. The service then counts as not reached. A timeout does not call it. */
+        /** Called when the request did not leave the phone — see [neverLeftThePhone]. */
         onUnresolvable: () -> Unit = {},
         block: suspend () -> Boolean
-    ): Boolean = try {
-        withContext(Dispatchers.IO) {
-            withTimeoutOrNull(timeoutSeconds * 1000L) { block() } ?: run {
+    ): Boolean {
+        val job = CoroutineScope(SupervisorJob() + Dispatchers.IO).async { block() }
+        return try {
+            withTimeoutOrNull(timeoutSeconds * 1000L) { job.await() } ?: run {
                 Logger.log("$id exceeded its ${timeoutSeconds}s deadline — giving up on it", TAG)
                 false
             }
+        } catch (e: UnknownHostException) {
+            // Not a verdict on the service: the name never resolved, so nothing was asked of it.
+            Logger.log("Probe for $id could not resolve its host: ${e.message}", TAG)
+            onUnresolvable()
+            false
+        } catch (e: SocketException) {
+            if (neverLeftThePhone(e)) {
+                Logger.log("Probe for $id never reached the network: ${e.message}", TAG)
+                onUnresolvable()
+            } else {
+                Logger.log("Probe for $id failed: ${e.message}", TAG)
+            }
+            false
+        } catch (e: Exception) {
+            Logger.log("Probe for $id failed: ${e.message}", TAG)
+            false
+        } finally {
+            job.cancel()
         }
-    } catch (e: java.net.UnknownHostException) {
-        // Not a verdict on the service: the name never resolved, so nothing was asked of it.
-        Logger.log("Probe for $id could not resolve its host: ${e.message}", TAG)
-        onUnresolvable()
-        false
-    } catch (e: java.net.SocketException) {
-        // Taken for the same class of failure: ConnectException and NoRouteToHostException both
-        // extend this, and on a fresh launch they mean a route that is not up yet, not a service
-        // that declined. A host that refuses or resets the connection ends up here too. A timeout
-        // is deliberately NOT here: it already waited in full, so retrying it doubles the wait for
-        // a spinner someone is watching.
-        Logger.log("Probe for $id never reached the network: ${e.message}", TAG)
-        onUnresolvable()
-        false
-    } catch (e: Exception) {
-        Logger.log("Probe for $id failed: ${e.message}", TAG)
-        false
     }
+
+    /**
+     * Whether [e] means a route that is not up, as on a fresh launch, and not a service that
+     * declined.
+     *
+     * A host that refuses or resets the connection was reached, so its failure is an answer. So is
+     * a timeout: it already waited in full, and retrying it would double the wait for a spinner
+     * someone is watching. OkHttp wraps the exception of a failed connection in one of its own, so
+     * the reason can stand on a cause.
+     */
+    private fun neverLeftThePhone(e: SocketException): Boolean =
+        e is NoRouteToHostException || e is ConnectException &&
+            generateSequence<Throwable>(e) { it.cause }.any { cause ->
+                val message = cause.message.orEmpty()
+                "ENETUNREACH" in message || "Network is unreachable" in message
+            }
 
     private fun buildRequest(spec: ProbeSpec): Request? {
         val credential = spec.credential.orEmpty()
-        val withKey = spec.url.replace(ProbeSpec.KEY_PLACEHOLDER, credential)
+        val withKey = ProbeSpec.fillKey(spec.url, credential)
         val parsed = withKey.toHttpUrlOrNull() ?: return null
 
         val url = when (val auth = spec.auth) {

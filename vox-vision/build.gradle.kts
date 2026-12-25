@@ -13,16 +13,16 @@ plugins {
  *
  * One source for two decisions that must agree: whether these libs are excluded from the APK, and
  * whether the app downloads them at first launch. Vision has no optional payload at all — it is an
- * OCR app and these are what OCR needs — so `minimal` bundles every one of them.
+ * OCR app and these are what OCR needs — so `full` bundles every one of them.
  */
-val dlcMode = (project.findProperty("voxDlc") as String?) ?: "minimal"
+val dlcMode = (project.findProperty("voxDlc") as String?) ?: "full"
 require(dlcMode in setOf("minimal", "full")) { "voxDlc must be 'minimal' or 'full', got '$dlcMode'" }
 
 /**
- * Excluded from the release APK in `full` and fetched on the splash; bundled in `minimal`.
+ * Excluded from the release APK in `minimal` and fetched on the splash; bundled in `full`.
  *
  * Must stay in step with NativeLibManager.libs, which is the list the app tries to download.
- * collectDlcLibs stages these in build/dlc-libs, and a `full` release uploads them from there.
+ * collectDlcLibs stages these in build/dlc-libs, and a `minimal` release uploads them from there.
  */
 val dlcLibs = listOf(
     "libonnxruntime.so",
@@ -50,8 +50,8 @@ android {
         applicationId = "com.voxapps.vision"
         minSdk = 29
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.19"
+        versionCode = 20
+        versionName = "0.20"
         // Without this, the APK packs the libraries of every ABI that onnxruntime-android ships, even
         // though OpenCV is built for arm64-v8a alone.
         ndk { abiFilters += "arm64-v8a" }
@@ -81,7 +81,7 @@ android {
     }
 
     defaultConfig {
-        // A variant that packs dlcLibs in `full` too sets its own value, in the androidComponents
+        // A variant that packs dlcLibs in `minimal` too sets its own value, in the androidComponents
         // block below.
         buildConfigField("String", "DLC_MODE", "\"$dlcMode\"")
     }
@@ -99,23 +99,23 @@ android {
  *
  * This is here, and not in the `release` block, because a `packaging {}` written inside a build type
  * is not scoped to that build type. A build type has no block of that name, so the call reaches the
- * one of `android {}`, which AGP applies to every variant: with `-PvoxDlc=full` the excludes below
+ * one of `android {}`, which AGP applies to every variant: with `-PvoxDlc=minimal` the excludes below
  * would also take OpenCV and ONNX Runtime out of a debug build, which does not download them. Only
  * the variant API scopes for real.
  *
- * `minimal` excludes nothing: Vision is an OCR app and these are what OCR needs. Excluding them
+ * `full` excludes nothing: Vision is an OCR app and these are what OCR needs. Excluding them
  * defers nothing; it turns one install into an install plus a mandatory download that can fail
  * offline.
  */
 androidComponents {
     onVariants { variant ->
-        if (dlcMode == "full" && variant.buildType == "release") {
+        if (dlcMode == "minimal" && variant.buildType == "release") {
             variant.packaging.jniLibs.excludes.addAll(dlcLibs.map { "lib/arm64-v8a/$it" })
-        } else if (dlcMode == "full") {
+        } else if (dlcMode == "minimal") {
             // Nothing is left out of this variant, so it reports the mode under which the app loads
             // the libraries from the APK instead of downloading them.
             variant.buildConfigFields?.put(
-                "DLC_MODE", BuildConfigField("String", "\"minimal\"", null)
+                "DLC_MODE", BuildConfigField("String", "\"full\"", null)
             )
         }
     }
@@ -161,7 +161,7 @@ dependencies {
     implementation(project(":vendor:ppocr-sdk"))
     // ML-based document corner detector (see vendor/docquad-sdk/NOTICE) — brings in
     // ai.onnxruntime.* transitively, as :vendor:ppocr-sdk does. libonnxruntime.so is one of dlcLibs:
-    // a `full` release leaves it out and NativeLibManager downloads it; every other build packs it.
+    // a `minimal` release leaves it out and NativeLibManager downloads it; every other build packs it.
     implementation(project(":vendor:docquad-sdk"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

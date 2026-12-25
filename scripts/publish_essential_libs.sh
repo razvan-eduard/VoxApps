@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Uploads to the release of an app's version the native libraries that a `full` build leaves out of the
+# Uploads to the release of an app's version the native libraries that a `minimal` build leaves out of the
 # APK: those that the release lacks, or has with another digest.
 #
 #     ./scripts/vox release publish-dlc-libs commander
@@ -61,7 +61,7 @@ log_info "Reading the list in the APK of $TAG..."
 gh release download "$TAG" --pattern '*.apk' --output "$APK" || stop "The APK of $TAG cannot be downloaded."
 ENTRIES=$(unzip -l "$APK") || stop "The APK of $TAG cannot be read."
 grep -qF "assets/${LIST##*/}" <<< "$ENTRIES" \
-    || stop "The APK of $TAG has no assets/${LIST##*/}: a \`minimal\` build packs these libraries and downloads none."
+    || stop "The APK of $TAG has no assets/${LIST##*/}: a \`full\` build packs these libraries and downloads none."
 unzip -p "$APK" "assets/${LIST##*/}" > "$SCRATCH/released" && [ -s "$SCRATCH/released" ] \
     || stop "The list in the APK of $TAG cannot be read."
 vox_release_assets "$TAG" digests > "$SCRATCH/assets" || stop "What $TAG holds is unknown: $(cat "$SCRATCH/assets")"
@@ -75,7 +75,7 @@ fi
 AGAIN="To build the libraries again: rm -rf $STAGED, then run this again."
 if [ -z "$(ls -A "$STAGED" 2> /dev/null)" ]; then
     log_warn "Nothing is staged in $STAGED. Building..."
-    ./gradlew ":vox-$APP:assembleRelease" -PvoxDlc=full || stop "The build failed."
+    ./gradlew ":vox-$APP:assembleRelease" -PvoxDlc=minimal || stop "The build failed."
     AGAIN="This run has just built the libraries, so another build changes nothing."
 fi
 [ -s "$LIST" ] || stop "$LIST is missing or empty. $AGAIN"

@@ -106,8 +106,8 @@ data class VoxOcrRequest(
             if (json.isNullOrBlank()) return null
             return try {
                 val o = JSONObject(json)
-                val sourcePackage = o.optString("sourcePackage").takeIf { it.isNotBlank() } ?: return null
-                val task = o.optString("task").takeIf { it.isNotBlank() } ?: return null
+                val sourcePackage = o.optStringOrNull("sourcePackage")?.takeIf { it.isNotBlank() } ?: return null
+                val task = o.optStringOrNull("task")?.takeIf { it.isNotBlank() } ?: return null
                 VoxOcrRequest(
                     sourcePackage = sourcePackage,
                     task = task,
@@ -119,7 +119,7 @@ data class VoxOcrRequest(
                     } ?: emptyList(),
                     skipCrop = o.optBoolean("skipCrop", false),
                     produceOCR = o.optBoolean("produceOCR", true),
-                    captureMode = o.optString("captureMode").takeIf { it.isNotBlank() } ?: CAPTURE_MODE_SINGLE,
+                    captureMode = o.optStringOrNull("captureMode")?.takeIf { it.isNotBlank() } ?: CAPTURE_MODE_SINGLE,
                     tableMode = o.optBoolean("tableMode", false)
                 )
             } catch (e: Exception) {

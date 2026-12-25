@@ -1,10 +1,9 @@
 package com.voxapps.backup
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import androidx.core.content.FileProvider
 import com.voxapps.ipc.VoxIpc
+import com.voxapps.ipc.VoxStagedFile
 import com.voxapps.logging.Logger
 import java.io.File
 import java.io.FileOutputStream
@@ -41,35 +40,32 @@ object VoxAttachmentZipUtil {
         if (fileNames.isEmpty()) return null
         val sourceDir = File(context.filesDir, dirName)
         return try {
-            val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val zipFile = File(exportsDir, "${zipFilePrefix}_${UUID.randomUUID()}.zip")
-            var wroteAny = false
-            ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
-                for (name in fileNames) {
-                    val file = File(sourceDir, name)
-                    if (file.exists()) {
-                        zos.putNextEntry(ZipEntry(name))
-                        file.inputStream().use { it.copyTo(zos) }
-                        zos.closeEntry()
-                        wroteAny = true
-                    }
-                    if (sidecarSuffix != null) {
-                        val sidecar = File(sourceDir, name.substringBeforeLast('.') + sidecarSuffix)
-                        if (sidecar.exists()) {
-                            zos.putNextEntry(ZipEntry(sidecar.name))
-                            sidecar.inputStream().use { it.copyTo(zos) }
+            VoxStagedFile.stage(
+                context, VoxStagedFile.EXPORT_DIR, "${zipFilePrefix}_${UUID.randomUUID()}.zip",
+                grantToPackage, fileProviderAuthority
+            ) { zipFile ->
+                var wroteAny = false
+                ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                    for (name in fileNames) {
+                        val file = File(sourceDir, name)
+                        if (file.exists()) {
+                            zos.putNextEntry(ZipEntry(name))
+                            file.inputStream().use { it.copyTo(zos) }
                             zos.closeEntry()
+                            wroteAny = true
+                        }
+                        if (sidecarSuffix != null) {
+                            val sidecar = File(sourceDir, name.substringBeforeLast('.') + sidecarSuffix)
+                            if (sidecar.exists()) {
+                                zos.putNextEntry(ZipEntry(sidecar.name))
+                                sidecar.inputStream().use { it.copyTo(zos) }
+                                zos.closeEntry()
+                            }
                         }
                     }
                 }
-            }
-            if (!wroteAny) {
-                zipFile.delete()
-                return null
-            }
-            val uri = FileProvider.getUriForFile(context, fileProviderAuthority, zipFile)
-            context.grantUriPermission(grantToPackage, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            uri
+                wroteAny
+            }?.uri
         } catch (e: Exception) {
             Logger.e(TAG, "Failed to build attachments export zip", e)
             null

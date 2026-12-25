@@ -15,14 +15,14 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 
 /**
- * Stages the `full`-mode DLC libraries and records what they hash to.
+ * Stages the `minimal`-mode DLC libraries and records what they hash to.
  *
  * Two outputs, from one selection, on purpose. The staged `.so` files are uploaded as release
  * assets; the digests are written into the APK's assets so the running app knows what bytes to
  * expect back when it downloads them. Computing them separately would let the published library and
  * the recorded digest come from different files, which is worse than recording nothing.
  *
- * In `full` these libraries never reach merged_native_libs — they are excluded before it — so both
+ * In `minimal` these libraries never reach merged_native_libs — they are excluded before it — so both
  * come from the place AGP would package them from, which the applying module names.
  */
 abstract class StageDlcLibs : DefaultTask() {

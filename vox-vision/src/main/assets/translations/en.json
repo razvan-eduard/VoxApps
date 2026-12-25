@@ -57,6 +57,7 @@
   "splash_loading_engine": "Downloading vision engine components...",
   "splash_engine_ready": "Engine ready",
   "splash_engine_error": "Engine components not found or no internet. Please check your connection and try again.",
+  "splash_engine_error_packed": "The engine inside this app does not load. Install the app again over this one. Uninstalling it first would delete your data.",
   "splash_engine_retry": "Retry",
   "multi_shot_captured_count": "%1$d captured",
   "multi_shot_done": "Done",

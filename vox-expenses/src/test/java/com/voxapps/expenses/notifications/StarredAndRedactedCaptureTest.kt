@@ -6,6 +6,7 @@ import com.voxapps.expenses.data.preferences.ExpensesSettings
 import com.voxapps.expenses.di.ExpensesContainer
 import com.voxapps.expenses.domain.llm.CapturedNotification
 import com.voxapps.expenses.domain.llm.NotificationExpenseFlow
+import com.voxapps.expenses.domain.llm.ScanPreParse
 import com.voxapps.recordflow.Decision
 import com.voxapps.recordflow.LlmLevel
 import com.voxapps.recordflow.RecordFlowPolicy
@@ -28,12 +29,15 @@ import org.junit.Test
  */
 class StarredAndRedactedCaptureTest {
 
-    private fun flow(settings: ExpensesSettings = ExpensesSettings()): NotificationExpenseFlow {
+    private fun flow(
+        settings: ExpensesSettings = ExpensesSettings(),
+        suppressed: ScanPreParse? = null
+    ): NotificationExpenseFlow {
         val container = mockk<ExpensesContainer>()
         every { container.settingsRepository } returns mockk {
             coEvery { getSnapshot() } returns settings
         }
-        return NotificationExpenseFlow(mockk<Context>(relaxed = true), container)
+        return NotificationExpenseFlow(mockk<Context>(relaxed = true), container, suppressed)
     }
 
     private fun captured(
@@ -89,6 +93,19 @@ class StarredAndRedactedCaptureTest {
         val reading = flow().read(captured(amount = null))
         assertFalse(reading.usable)
         assertEquals(Decision.DISCARD, RecordFlowPolicy.decide(LlmLevel.NONE, reading))
+    }
+
+    /** The model saw no body, so its answer says nothing about the message. */
+    @Test
+    fun `a refusal ends only a message that the model could read`() = runBlocking {
+        val refusal = """{"isPayment": false}"""
+
+        assertTrue(flow(suppressed = ScanPreParse(templateHash = "h")).declines(refusal))
+        assertFalse(flow(suppressed = ScanPreParse(templateHash = "h", redacted = true)).declines(refusal))
+        assertFalse(
+            "without what was held for the reply nothing says that the message was whole",
+            flow(suppressed = null).declines(refusal)
+        )
     }
 
     @Test

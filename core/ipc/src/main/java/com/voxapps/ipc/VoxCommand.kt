@@ -68,7 +68,15 @@ data class VoxCommand(
     /** [VoxIpc.OP_IMPORT]: one of [VoxIpc.IMPORT_MODE_FULL_OVERRIDE]/[VoxIpc.IMPORT_MODE_MERGE]/
      *  [VoxIpc.IMPORT_MODE_ADDITIVE]. Null defaults to "merge" on the receiving end, so a sender
      *  that leaves the field out gets that mode. */
-    val importMode: String? = null
+    val importMode: String? = null,
+    /** [VoxIpc.OP_IMPORT]: the address of the file that holds the text, in the place of [text],
+     *  where that is too large for an Intent. See [VoxTextFile]. A satellite that does not know the
+     *  field finds no text, refuses the import and changes nothing, and gets it once more as text
+     *  where that is possible. */
+    val textUri: String? = null,
+    /** [VoxIpc.OP_EXPORT]: whether the sender reads [VoxResult.textUri]. A satellite answers with
+     *  the text itself, whatever its length, where this is missing. */
+    val acceptsTextUri: Boolean = false
 ) {
     fun toJson(): String {
         val o = JSONObject()
@@ -93,6 +101,8 @@ data class VoxCommand(
         sourcePackage?.let { o.put("sourcePackage", it) }
         mediaAction?.let { o.put("mediaAction", it) }
         importMode?.let { o.put("importMode", it) }
+        textUri?.let { o.put("textUri", it) }
+        if (acceptsTextUri) o.put("acceptsTextUri", true)
         return o.toString()
     }
 
@@ -102,7 +112,7 @@ data class VoxCommand(
             if (json.isNullOrBlank()) return null
             return try {
                 val o = JSONObject(json)
-                val op = o.optString("op").takeIf { it.isNotBlank() } ?: return null
+                val op = o.optStringOrNull("op")?.takeIf { it.isNotBlank() } ?: return null
                 VoxCommand(
                     op = op,
                     text = o.optStringOrNull("text"),
@@ -128,7 +138,9 @@ data class VoxCommand(
                     peerId = o.optStringOrNull("peerId"),
                     sourcePackage = o.optStringOrNull("sourcePackage"),
                     mediaAction = o.optStringOrNull("mediaAction"),
-                    importMode = o.optStringOrNull("importMode")
+                    importMode = o.optStringOrNull("importMode"),
+                    textUri = o.optStringOrNull("textUri"),
+                    acceptsTextUri = o.optBoolean("acceptsTextUri", false)
                 )
             } catch (e: Exception) {
                 null
@@ -137,5 +149,7 @@ data class VoxCommand(
     }
 }
 
+/** The value under [key], or null where it is missing or a JSON null. The `optString` of Android
+ *  gives the text "null" for the latter. */
 internal fun JSONObject.optStringOrNull(key: String): String? =
     if (has(key) && !isNull(key)) optString(key) else null

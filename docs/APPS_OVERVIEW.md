@@ -32,7 +32,7 @@ ecosystem plugs into, though it works completely on its own with no companion ap
      out of reach until *Google on-device support* (Settings → Advanced) is switched on, and it is
      never the default. Which runtime serves an engine is declared in the schema, so a model file
      always reaches the runtime that can read it. LiteRT-LM ships inside the APK, and so does llama.cpp
-     unless the release was built in `full` mode, which fetches its library when a llama.cpp model
+     unless the release was built in `minimal` mode, which fetches its library when a llama.cpp model
      loads; the models themselves (Qwen 2.5 0.5B–3B, Qwen 3 0.6B, Gemma 3 1B, SmolLM3 3B, in several
      quantizations and formats) download on demand from the signed schema catalog, and a download
      whose bytes don't match the schema's declared sha256 is refused.
@@ -338,7 +338,8 @@ bank/payment notifications, or entered by hand.
   net/VAT/gross when printed), and notification
   capture (`NotificationExpenseParsePromptBuilder` — a deliberately narrower extraction: title/amount/
   currency/vendor/category/direction, the bank where it is unknown, plus an `isPayment` triage flag,
-  since notification text isn't guaranteed to even be a transaction) — all three route through
+  since notification text isn't guaranteed to even be a transaction: a message that the model finds to
+  be none leaves neither a record nor a review entry, but for one whose body the system had withheld) — all three route through
   Commander's generic LLM hook, just with different `task` IDs and prompts suited to how much
   structure each source actually has. All three enter and leave through the same shared template
   (`:core:recordflow`) — what differs is the question asked, not what happens to the answer

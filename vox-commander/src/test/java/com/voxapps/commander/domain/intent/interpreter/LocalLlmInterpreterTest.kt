@@ -6,15 +6,18 @@ import com.voxapps.commander.data.preferences.SettingsRepository
 import com.voxapps.commander.data.remote.LlamaEngineManager
 import com.voxapps.commander.data.remote.ModelDownloader
 import com.voxapps.commander.testutil.TestDataFactory
+import com.voxapps.commander.utils.NetworkMonitor
 import com.voxapps.llamacpp.LibLlama
 import com.voxapps.llamacpp.LlamaBridge
 import com.voxapps.logging.Logger
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.verify
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -23,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -152,6 +156,48 @@ class LocalLlmInterpreterTest {
         assertNotNull(intent)
         assertEquals("audio", intent!!.domain)
         assertEquals("play", intent.action)
+    }
+
+    @Test
+    fun `a build that packs the llama library loads that one alone, without the network`() = runTest {
+        mockkObject(NetworkMonitor)
+        every { NetworkMonitor.isMetered } returns false
+        every { LibLlama.load(any()) } returns false
+        // What a build that downloads left on the device: a library, and the release to repair it from.
+        every { context.filesDir } returns tempDir
+        every { context.applicationInfo } returns
+            android.content.pm.ApplicationInfo().apply { nativeLibraryDir = File(tempDir, "apk").path }
+        every { context.assets.open("llama-libs.commit") } answers { "a".repeat(40).byteInputStream() }
+        every { context.assets.open("llama-libs.sha256") } answers { "".byteInputStream() }
+        val leftover = LlamaEngineManager.loadDir(context, bundled = false)!!.apply { mkdirs() }
+        File(leftover, "libllama.so").writeText("another build's")
+        val client = mockk<okhttp3.OkHttpClient>()
+        libManager = LlamaEngineManager(context, client, bundled = true)
+
+        assertNull(interpreter().processCommand("play scorpions", null))
+
+        verify(exactly = 1) { LibLlama.load(any()) }
+        verify(exactly = 1) { LibLlama.load(null) }
+        verify(exactly = 0) { client.newCall(any()) }
+        verify { Logger.log("llama native library failed to load", any()) }
+        assertFalse(leftover.exists())
+        assertEquals(0, bridge.loadCalls.size)
+    }
+
+    @Test
+    fun `a build that downloads repairs a llama library that does not load, once and not over a metered network`() = runTest {
+        mockkObject(NetworkMonitor)
+        coEvery { libManager.repairLibs() } returns true
+        every { LibLlama.load(any()) } returns false
+        every { NetworkMonitor.isMetered } returns true
+
+        assertNull(interpreter().processCommand("play scorpions", null))
+        coVerify(exactly = 0) { libManager.repairLibs() }
+
+        every { NetworkMonitor.isMetered } returns false
+        every { LibLlama.load(any()) } returnsMany listOf(false, true)
+        assertNotNull(interpreter().processCommand("play scorpions", null))
+        coVerify(exactly = 1) { libManager.repairLibs() }
     }
 
     @Test

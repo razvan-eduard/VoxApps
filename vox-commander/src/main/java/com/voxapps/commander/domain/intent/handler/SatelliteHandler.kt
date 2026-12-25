@@ -17,6 +17,7 @@ import com.voxapps.ipc.VoxCommand
 import com.voxapps.ipc.VoxIpc
 import com.voxapps.ipc.VoxLlmResult
 import com.voxapps.ipc.VoxResult
+import com.voxapps.ipc.voxBroadcast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,7 +89,7 @@ class SatelliteHandler : IntentHandler {
             domain = intent.domain
         ).toJson()
         context.sendBroadcast(
-            Intent(VoxIpc.ACTION_COMMAND).setPackage(pkg).putExtra(VoxIpc.EXTRA_PAYLOAD, payload)
+            voxBroadcast(VoxIpc.ACTION_COMMAND, pkg).putExtra(VoxIpc.EXTRA_PAYLOAD, payload)
         )
         Logger.log("Sent create to $pkg [${intent.domain}] (${text.length} chars)", TAG)
         return true
@@ -148,14 +149,14 @@ class SatelliteHandler : IntentHandler {
             return
         }
         appContext.sendBroadcast(
-            Intent(VoxIpc.ACTION_LLM_RESULT).setPackage(pkg).putExtra(VoxIpc.EXTRA_LLM_PAYLOAD, result.toJson())
+            voxBroadcast(VoxIpc.ACTION_LLM_RESULT, pkg).putExtra(VoxIpc.EXTRA_LLM_PAYLOAD, result.toJson())
         )
     }
 
     private fun read(context: Context, pkg: String, intent: NluIntent): Boolean {
         val payload = VoxCommand(op = VoxIpc.OP_READ, domain = intent.domain).toJson()
         context.sendOrderedBroadcast(
-            Intent(VoxIpc.ACTION_COMMAND).setPackage(pkg).putExtra(VoxIpc.EXTRA_PAYLOAD, payload),
+            voxBroadcast(VoxIpc.ACTION_COMMAND, pkg).putExtra(VoxIpc.EXTRA_PAYLOAD, payload),
             null,
             object : BroadcastReceiver() {
                 override fun onReceive(c: Context, i: Intent) {

@@ -252,15 +252,15 @@ Vosk loop gates on bandpass+RMS in this app's own code, and Porcupine is closed-
   variant-scoped `jniLibs.excludes` (`androidComponents.onVariants`), and downloaded as real, user-facing
   DLC (fetched by `WhisperEngineManager` when the user enables Whisper, verified against
   digests recorded in the APK as `assets/whisper-libs.sha256`) — the model download above is the
-  user-visible part of the same mechanism. The llama.cpp runtime is packaged by `voxDlc` mode: in `minimal` (the
+  user-visible part of the same mechanism. The llama.cpp runtime is packaged by `voxDlc` mode: in `full` (the
   default) `libllama.so` (no `libomp.so` — OpenMP is compiled out and the library has no
-  non-platform `DT_NEEDED`) ships inside the APK; in `full` it is excluded and fetched
-  by `LlamaEngineManager` from the `llama-libs-<pin12>` release of its build pin when a llama.cpp model
+  non-platform `DT_NEEDED`) ships inside the APK and is never downloaded; in `minimal` it is excluded
+  and fetched by `LlamaEngineManager` from the `llama-libs-<pin12>` release of its build pin when a llama.cpp model
   loads — see [§13](#13-model-management). LiteRT-LM's `liblitertlm_jni.so`
-  is the exception to all of this: it ships inside the APK in both modes, because the
+  is the one technical exception of `minimal`: it ships inside the APK in both modes, because the
   vendor SDK loads it by name and only the APK's own library directory is searched. onnxruntime, Vosk, and sherpa-onnx-jni
-  aren't DLC in that sense: they're libraries the app needs from the start. In `minimal`
-  they ship inside the APK; in `full` they're excluded the same way and the splash screen fetches them
+  aren't DLC in that sense: they're libraries the app needs from the start. In `full`
+  they ship inside the APK; in `minimal` they're excluded the same way and the splash screen fetches them
   (`:core:nativelibs`, see `docs/BUILD_TIME_DEPENDENCIES.md`). A debug build packs all of them in either
   mode. The sizes stand in
   [BUILD_AND_RELEASE.md](BUILD_AND_RELEASE.md#how-much-ships-inside-the-apk-voxdlc)
@@ -420,7 +420,7 @@ Two runtimes serve the on-device LLM, chosen per engine key by the schema's `bac
 `vox-commander/src/main/cpp/llama-build/` (compiled to `libllama.so` by the `autoCompileLlama`
 Gradle task — see [§18](#18-dependency-graph)). The Kotlin side talks to it through the
 `com.voxapps.llamacpp.LlamaBridge` interface (`LlamaBridgeImpl` binds the JNI in
-`vox-commander/src/main/cpp/llama_jni.cpp`); the release-build runtime download is
+`vox-commander/src/main/cpp/llama_jni.cpp`); the runtime download of a `minimal` release is
 `LlamaEngineManager`'s job ([§13](#13-model-management)).
 
 - **Two KV sequences (slots).** `LlamaBridge.complete` takes a `slot` parameter: `SLOT_NLU` (0) for
@@ -1156,10 +1156,14 @@ The green "on-device" indicator is a persisted `downloadedModelIds` flag, not re
 
 ### Llama Runtime Library (`LlamaEngineManager`)
 
-`libllama.so` is packaged by `voxDlc` mode: bundled inside the APK in `minimal` (the default), left
-out of a `full` release, where the app downloads it when a llama.cpp model loads. In `minimal` the
-app downloads it only when the packed one does not load. Neither download runs on a metered
-connection. The library's release is addressed by a **build fingerprint**, not the submodule commit.
+`libllama.so` is packaged by `voxDlc` mode: bundled inside the APK in `full` (the default), left out
+of a `minimal` release, where the app downloads it when a llama.cpp model loads, though not on a
+metered connection, and replaces it once when it does not load. A `full` build never downloads it: a
+packed library that does not load is logged and llama.cpp stays off, and the folder that a `minimal`
+build has downloaded to, `llama_libs`, is removed when a model loads. The answer whether the library
+is packed comes from the build (`BuildConfig.DLC_MODE`).
+
+The library's release is addressed by a **build fingerprint**, not the submodule commit.
 `libllama.so`'s bytes come from four inputs — the llama.cpp submodule pin, the JNI bridge
 (`llama_jni.cpp`), the CMake build config (`llama-build/`), and the OpenCL import shim
 (`opencl-shim/`) — and the published tag must move when any of them does, so
@@ -1167,11 +1171,10 @@ connection. The library's release is addressed by a **build fingerprint**, not t
 build-input paths) into one 40-hex pin; the release tag is `llama-libs-<pin12>`. The publish script,
 the release-workflow gate, and the Gradle digest-recording task all consume that one script, so they
 can never derive different addresses for the same tree. The release is published by hand, so the pin
-can move without it; an install then asks for a release that does not exist and gets nothing. Every
-release APK records the pin and the library's digest as generated assets
+can move without it; an install then asks for a release that does not exist and gets nothing. A
+`minimal` release APK records the pin and the library's digest as generated assets
 (`assets/llama-libs.commit`, `assets/llama-libs.sha256`): the digest of the published release, when
-`gh` finds one, else that of the file in `src/main/jniLibs`. A debug APK records them only when that
-file is there as Gradle configures the build, and an app without them has no release to ask for.
+`gh` finds one, else that of the file in `src/main/jniLibs`. No other APK records them.
 `LlamaEngineManager` downloads from the recorded tag's release and verifies each library against the
 recorded digest.
 
@@ -1406,8 +1409,8 @@ These files are fetched and adopted **unattended at every launch** (`useRemoteSc
 `true`), and they declare engine endpoints — where the app sends speech and the user's own API keys —
 and 109 model download URLs. Whoever can serve that path could redirect all of it at the next launch,
 with no app update and nothing for a user to accept. The SHA-256 in `RemoteSchema`
-compares a download against the *previous download*: it answers "did this change?", never "is this
-genuine?".
+compares a download with the copy in force and the saved one: it answers "did this change?", never "is
+this genuine?".
 
 The apps embed an ECDSA P-256 public key (`SchemaSignature`) and the repository publishes
 `remote-schemas/manifest.json` — every schema path and its hash — with `manifest.json.sig` over it.
@@ -1418,7 +1421,7 @@ One signature covers the whole manifest, so adding or removing a file is as dete
 | Official repo, signed | adopted, `Source.ACCEPTED` |
 | Official repo, unsigned or tampered | **refused**, `Refreshed.Unsigned`; the current copy stays |
 | Official repo, replayed older manifest | **refused** — the manifest's `serial` is lower than the last accepted (an equal one passes) |
-| A fork the user configured | adopted, `Source.UNVERIFIED` until the next launch, which loads the saved copy as `ACCEPTED` |
+| A fork the user configured | adopted, `Source.UNVERIFIED`; an empty `<file>.unverified` beside the saved copy keeps it so after a restart |
 | An exact mirror serving the original manifest | adopted as **signed** — the signature travels with the files, not the host |
 
 The point is provenance, not content: a schema may say anything, which is the feature — what the
@@ -1448,12 +1451,15 @@ reaches a native parser, and deletes what does not match. **Absent means unverif
 supported** — a download that worked yesterday must work today — though all 109 model URLs carry the
 field. `./scripts/vox schemas hash-models [engine]` fills it in by fetching each model once.
 
-For a `github.com` address `RemoteSchema` fetches each file from `<repo>/main/remote-schemas/<folder>/<file>`
-(another branch when the configured URL ends in `@<branch>`). For any other address it takes
-`<repo>/remote-schemas/<folder>/<file>`, and a part behind an `@` is cut off and not used. It compares the file by
-hash with the copy it saved. A copy that differs, *still parses*, is not empty and is not refused for want of a signature
-is written to the app's `filesDir`
-and becomes the source of truth. Whether the repository is asked is the user's choice: turning it off
+For an address on the host `github.com` `RemoteSchema` fetches each file from
+`<repo>/main/remote-schemas/<folder>/<file>` (another branch when the configured URL ends in `@<branch>`).
+Any other address is taken as it stands, an `@` in it included: `<repo>/remote-schemas/<folder>/<file>`.
+Whether it is the official repository goes by the owner and the name, in any case, on `github.com` and on
+`raw.githubusercontent.com` alike, so no other spelling of its address passes for a fork.
+A server that stays silent for 10 seconds counts as unreachable. The file is compared by hash with the copy
+in force and with the one that the app saved. A copy that differs from either, *still parses*, is not empty, is not refused for want of a signature
+and that its registry can take is written to the app's `filesDir` and becomes the source of truth; one that
+the registry throws on is refused, whether it was just fetched or is the saved one. Whether the repository is asked is the user's choice: turning it off
 deletes the saved copies, and the bundled schemas apply again (`SchemaUpdatesSection` in
 `:core:design`). `validate-schemas.yml` validates the folder on any push that touches it.
 
@@ -1697,8 +1703,8 @@ with the durable pending-request Room entity/DAO — see
 | Type | Purpose |
 |------|---------|
 | `VoxIpc` | Constants: actions (`ACTION_COMMAND`, `ACTION_SPEAK`, `ACTION_LLM_PROCESS`, `ACTION_LLM_RESULT`, `ACTION_OCR_RESULT`, `ACTION_SCHEMA_CHANGED`, `ACTION_CAPABILITY_QUERY`), extras, ops (`OP_CREATE`, `OP_READ`, `OP_PING`, `OP_GET_SCHEMA`, `OP_GET_FIELD_SCHEMA`, `OP_EXPORT`, `OP_IMPORT`, `OP_SYNC_EXPORT`, `OP_SYNC_MERGE`, `OP_MEDIA_CONTROL`, `OP_LIST_SYNC_PEERS`, `OP_ENQUEUE_PUSH`), capability meta-data keys (`META_DOMAIN`, `META_ACTIONS`, `META_LABEL`, `META_NLU_HINT`, `META_OCR_TASK`), the six shared `com.voxapps.vox.permission.*` constants |
-| `VoxCommand` | Command envelope, from Commander and from every other app that sends an op, with `toJson()`/`fromJson()` (org.json): the `op` and optional fields. `text`/`title`/`category` carry what a create says, and `text` also the payload of an import or a merge; VoxConnect routes a command by its `domain`; `exportScope`, `includeSecrets` and `includePhotos` belong to an export, `importMode` to an import, `mediaAction` to a media control. `dateFrom`/`dateTo` narrow an `OP_READ` to the day that Vox Calendar asks about (see below). `since`, `scopeNames`, `uids`, `cursor` and `limit` belong to `OP_SYNC_EXPORT`, `sourceDeviceId`/`sourceDeviceName` to `OP_SYNC_MERGE` (see [Peer-to-peer device sync](#peer-to-peer-device-sync-op_sync_export--op_sync_merge) below) and `peerId`/`sourcePackage`/`uids` to `OP_ENQUEUE_PUSH`. A field that the receiver of an op does not read changes nothing |
-| `VoxResult` | The reply to a `VoxCommand` or a capability query (`ok`, `text`; an export adds `attachmentUri`/`secondaryAttachmentUri`) — for a read the notes payload, or a spoken "locked" message; for `OP_GET_SCHEMA` a `VoxSatelliteSchema` JSON in `text` (see [Collapsed satellite extraction flow](#collapsed-satellite-extraction-flow-voxsatelliteschema) below) |
+| `VoxCommand` | Command envelope, from Commander and from every other app that sends an op, with `toJson()`/`fromJson()` (org.json): the `op` and optional fields. `text`/`title`/`category` carry what a create says, and `text` also the payload of an import or a merge; VoxConnect routes a command by its `domain`; `exportScope`, `includeSecrets`, `includePhotos` and `acceptsTextUri` belong to an export, `importMode` and `textUri` to an import, `mediaAction` to a media control. `dateFrom`/`dateTo` narrow an `OP_READ` to the day that Vox Calendar asks about (see below). `since`, `scopeNames`, `uids`, `cursor` and `limit` belong to `OP_SYNC_EXPORT`, `sourceDeviceId`/`sourceDeviceName` to `OP_SYNC_MERGE` (see [Peer-to-peer device sync](#peer-to-peer-device-sync-op_sync_export--op_sync_merge) below) and `peerId`/`sourcePackage`/`uids` to `OP_ENQUEUE_PUSH`. A field that the receiver of an op does not read changes nothing |
+| `VoxResult` | The reply to a `VoxCommand` or a capability query (`ok`, `text`; an export adds `attachmentUri`/`secondaryAttachmentUri`, and `textUri` in the place of a `text` that is too large; an import adds `textUriRead`) — for a read the notes payload, or a spoken "locked" message; for `OP_GET_SCHEMA` a `VoxSatelliteSchema` JSON in `text` (see [Collapsed satellite extraction flow](#collapsed-satellite-extraction-flow-voxsatelliteschema) below) |
 | `VoxSatelliteSchema` | A satellite's extraction contract: `needsExtractionPass`, `promptTemplate` (with an `{{INPUT}}` placeholder), `fieldSchemaVersion`, `taskId` — see below |
 
 ### Capability advertising & discovery (the handshake)
@@ -1869,19 +1875,23 @@ confirmation. A request can get lost in two ways, and the queue answers both:
 - **Android's stopped-app broadcast gate.** An app the OS considers "stopped" (force-stopped, never
   opened, or put into that state by an OEM's background management) receives a broadcast only if the
   sender set `Intent.FLAG_INCLUDE_STOPPED_PACKAGES` — `setPackage()` targeting alone does not bypass
-  this. The queue sets the flag on every `ACTION_LLM_PROCESS`, which tells the OS to wake the target
-  and deliver anyway. Commander's own `ACTION_LLM_RESULT` reply goes out without it, so a satellite
-  that was force-stopped in the meantime misses the reply, and its request stays in the queue.
+  this. `voxBroadcast(action, packageName)` in `:core:ipc` builds every intent of the bus and sets the
+  flag, which tells the OS to wake the target and deliver anyway: the queue's `ACTION_LLM_PROCESS`, the
+  `ACTION_LLM_RESULT` of Commander, the `ACTION_OCR_RESULT` of Vision, and each command and query.
 - **No delivery confirmation.** Even with the flag, Commander might not be installed yet, or could
   be killed mid-processing. `VoxLlmRequestQueue` (`core/ipc/src/main/java/com/voxapps/ipc/`) adds
   durability: `enqueueAndSend()` persists a `PendingLlmRequestEntity` row (Room) **before**
   attempting delivery, so a dropped broadcast is recoverable instead of silently lost.
 - **One pending row per request identity.** `enqueueAndSend()` dedupes on (source package, target
-  package, base task): every capture path that can rediscover the same work — a listener reconnect,
-  a manual force-check, a periodic sweep — funnels through here, and a re-enqueue of a task that
-  already has a pending row re-sends the stored row and returns its existing `requestId` instead of
-  minting a fresh one (each rediscovery would otherwise hold its own live row, independently
-  processed and independently answered). Rows past the retry cap dedupe too — an explicit re-enqueue
+  package, base task, `data`): every capture path that can rediscover the same work — a listener
+  reconnect, a manual force-check, a periodic sweep — funnels through here, and a re-enqueue of a
+  request that already has a pending row re-sends the stored row and returns its existing `requestId`
+  instead of minting a fresh one (each rediscovery would otherwise hold its own live row,
+  independently processed and independently answered). `data` is the text that the prompt was built
+  from, and it is what tells two requests apart under a task that names only their kind, as that of a
+  spoken note does. A job over a whole list, a search for duplicates or a merge of all categories, is sent
+  as `VoxRequestKind.WHOLE_LIST` and takes the place of its own earlier rows, since the list changes and
+  the later job sees all of it. A merge of the categories that a person ticked is not one. Rows past the retry cap dedupe too — an explicit re-enqueue
   is exactly the manual retry that should reach a dormant row.
 
 ```
@@ -1904,6 +1914,8 @@ satellite's LlmResultReceiver ◀── VoxLlmResult{task="...:<requestId>", sta
 PendingLlmRequestRetryWorker (WorkManager, every 15 min — the platform's minimum periodic interval):
    for each row with lastAttemptAt older than 5 min and attemptCount < 50:
       increment attemptCount, re-dispatch with the same requestId
+   (without a network it does so only where Commander's engine runs on the device: a remote one could
+   not answer, and the attempts would be spent for nothing)
    (a row that exhausts 50 attempts — ~12.5h at this cadence — is left in place, not deleted, so
    it stays inspectable rather than silently vanishing)
 ```
@@ -1979,8 +1991,9 @@ the second from that contract:
   **same** `ACTION_LLM_RESULT`/`VoxLlmResult` wire shape as the generic LLM hook — so a satellite's
   `LlmResultReceiver` consumes both alike. A warm-cache command costs zero live IPC for the
   extraction step itself and one fire-and-forget delivery broadcast at the end (no flash-retry
-  there: that is only for the Refresh button's synchronous fetch). No queue row stands behind that
-  broadcast, so a satellite that was force-stopped misses the result and nothing sends it again.
+  there: that is only for the Refresh button's synchronous fetch). It starts a satellite that was
+  force-stopped, but no queue row stands behind it, so nothing sends a result again that is lost for
+  another reason.
 - **The reply carries the question back.** On this path — and only on this path — Commander is the
   only side that saw what the model was asked about: the satellite handed over a template and
   Commander filled it. `VoxLlmResult.input` is that text, echoed on success and on error alike (a
@@ -2228,7 +2241,16 @@ a **consumer** of the `export`/`import` actions that Commander, Notes, Expenses 
 - **`VoxDataTransferClient.requestExport(context, pkg, scope, includeSecrets, includePhotos)`** and
   **`requestImport(context, pkg, json, importMode)`** send the same `OP_EXPORT`/`OP_IMPORT` ordered
   broadcasts a satellite's own `VoxCommandReceiver` already answers — Hub adds no new wire protocol,
-  just a client-side helper. What Hub knows of an app's own format is little:
+  just a client-side helper. A text of more than 100,000 characters goes as a file, since a broadcast
+  has to fit into one binder transaction: the sender writes it to its cache and passes the content URI
+  with the right to read it (`VoxTextFile`, `VoxCommand.textUri`, `VoxResult.textUri`). A satellite
+  answers an export that way only where the command says `acceptsTextUri`. One that does not know
+  `textUri` refuses such an import with its data as it was, and Hub then sends it once more as text
+  where a transaction can hold that, up to 500,000 bytes; `VoxResult.textUriRead` marks a refusal by a satellite that did
+  read the file, which stands. The file is a backup in plain text, so it does not stay: Hub deletes that
+  of an import, and takes back the right to read it, once the satellite has answered or its time is up.
+  A satellite deletes that of an export, once it is a minute old, at the next export or import that it
+  answers or the next start of its process. What Hub knows of an app's own format is little:
   `ExportImportUtil.summarize()` has a hardcoded list of JSON keys (for the cosmetic "3 notes, 2
   categories"-style import preview), the backup code has the name of Expenses' receipts zip, and
   `SyncScopeScreen` reads the container names out of an export.
@@ -2340,8 +2362,9 @@ first place) — consumed by `vox-notes`, `vox-expenses`, and `vox-calendar`.
   zip there before handing Hub a `FileProvider` URI, and a missing path-config entry fails with
   `FileProvider`'s `IllegalArgumentException: Failed to find configured root` at export time, silently
   (best-effort catch) producing a backup with no attachments zip and no visible error unless
-  logcat is inspected. Every app that exports attachments needs the entry; Vox Expenses' serves its
-  receipts zip as well.
+  logcat is inspected. Every app that answers an export needs the entry, since a text that is
+  too large for a broadcast goes through the same folder; Vox Expenses' serves its receipts zip as well.
+  `VoxStagedFile` in `:core:ipc` writes the file and grants the right to read it for both.
 
 ### Peer-to-peer device sync (`OP_SYNC_EXPORT` / `OP_SYNC_MERGE`)
 
@@ -2965,7 +2988,7 @@ one job calls `.github/workflows/reusable-release.yml`, where the steps stand on
 Before any of this: every push to `main` and every pull request against `main` runs
 `.github/workflows/ci.yml`. Its `scripts` job runs shellcheck over the shell scripts in `scripts/`
 and `./scripts/vox test`. Beside it, the `verify` job runs `./gradlew test` across all modules, the
-DLC tests again in `full`, `assembleDebug` for all six apps, and `./scripts/vox check pairing` over
+DLC tests again in `minimal`, `assembleDebug` for all six apps, and `./scripts/vox check pairing` over
 the six APKs. A release workflow starts when its app's own `build.gradle.kts` changes on `main`, on
 a version tag of that app, or by hand. A commit touching shared `core/` code and no app's build file
 starts none of them, so `ci.yml` is what compiles and tests it.
@@ -3006,14 +3029,15 @@ Beyond the shared release shape above, Commander's workflow refuses to publish a
 story cannot hold. `release-commander.yml` asks for these checks with `published-runtimes: true`,
 and their steps stand in `reusable-release.yml`:
 
-- **In-APK digest assets** — the built release APK must contain the digests and the build pin of
-  both runtimes (`assets/whisper-libs.sha256`/`.commit`, `assets/llama-libs.sha256`/`.commit`), and
-  the recorded whisper digests must byte-match what the `whisper-libs-<pin12>` release actually
-  serves. Present is not enough: whisper.cpp does not build reproducibly across toolchains, so
-  digests hashed from the runner's own compile would describe binaries no install is ever served — a
-  download would verify-fail on a user's phone and Whisper could never be enabled.
+- **In-APK digest assets** — the built release APK must contain the digests and the build pin of each
+  runtime it leaves out (`assets/whisper-libs.sha256`/`.commit`, and in a `minimal` release
+  `assets/llama-libs.sha256`/`.commit`), and the recorded whisper digests must byte-match what the
+  `whisper-libs-<pin12>` release actually serves. Present is not enough: whisper.cpp does not build
+  reproducibly across toolchains, so digests hashed from the runner's own compile would describe
+  binaries no install is ever served — a download would verify-fail on a user's phone and Whisper could
+  never be enabled.
 - **Published-runtime gates** — `./scripts/vox check whisper-published` in every Commander release,
-  and `./scripts/vox check llama-published` in a `full` one alone, verify that the runtime release
+  and `./scripts/vox check llama-published` in a `minimal` one alone, verify that the runtime release
   each pin addresses is actually published (each release is named for a build pin, a hash over the
   inputs that `scripts/lib/build_pin.sh` lists — see §13). The runtime releases are published by
   hand, so a pin can move without them; an install then asks for a release that does not exist and
@@ -3076,8 +3100,8 @@ recomputing it. The action also derives `is_prerelease` from whether the version
    holds. One that fails stops the run before anything is attested, tagged or released.
 4. The APK, renamed to `Vox<App>-<tag>.apk` (e.g. `VoxCalendar-calendar-v0.5.apk`), is published via
    `softprops/action-gh-release`, which creates the GitHub Release and uploads the APK, the bundle,
-   the SBOM and `CHANGELOG.md` as assets, and for a `full` release of Commander or Vision the DLC
-   libraries too. The release notes are the app's own `CHANGELOG.md`, which the run writes from the
+   the SBOM and `CHANGELOG.md` as assets, and for a `minimal` release of Commander or Vision the
+   DLC libraries too. The release notes are the app's own `CHANGELOG.md`, which the run writes from the
    newest earlier tag of the app.
 
 Publishing force-moves the app's tag onto the built commit with `git tag -f` + `git push --force`.
@@ -3128,7 +3152,9 @@ here once; what counts as proved, what to ask and how to read the answer are eac
 Asking a model crosses a process boundary and comes back later through a broadcast
 ([§19](#19-vox-apps-ecosystem-cross-app-contract)), so no single call can carry a capture from input
 to record. `dispatch` ends in `Committed(id)`, `Queued`, `Asked` or `Discarded`; `deliver` resumes
-when the reply lands. Collapsing the two into one suspending call would hide the only part of the
+when the reply lands. A reply that says there is no record ends in `Discarded` (`RecordFlowSpec.declines`),
+as when the model finds that a notification is no payment; one that cannot be read keeps the capture for
+review, and so does any answer about a notification whose body the system had withheld. Collapsing the two into one suspending call would hide the only part of the
 flow that can fail silently — the answer that never comes — which is the reason the durable queue
 exists in the first place.
 
@@ -3280,7 +3306,8 @@ shaped, unconsciously, to fit the code it exercises. `scan-bank-slip.txt` alone 
 ### Schema catalogue (`:core:services`)
 
 `SchemaCatalog` holds every schema that the app has initialised, and refreshes or resets them all at
-once: the bundled copy shipped in assets, or the remote one fetched per app from its own repo URL. A
+once: the bundled copy shipped in assets, or the remote one fetched per app from its own repo URL.
+Checks run one after the other, and a reset ends the one that runs and those that wait. A
 fetched schema changes an install's behaviour, so one from the default repository must carry a valid
 signature before it is allowed to; a fork cannot sign with that key, so its schemas are taken as
 unverified. See `SchemaSignature`. A manifest whose serial is lower than the last accepted one is

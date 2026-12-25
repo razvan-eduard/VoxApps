@@ -1,9 +1,13 @@
 package com.voxapps.services
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 /**
  * The rule that decides whether a fetched schema may change what the app does.
@@ -13,6 +17,8 @@ import org.junit.Test
  * whole of the trust decision.
  */
 class SchemaSignatureTest {
+
+    @get:Rule val folder = TemporaryFolder()
 
     @Test
     fun `the default repository is recognised`() {
@@ -27,6 +33,30 @@ class SchemaSignatureTest {
     @Test
     fun `a branch suffix does not make it someone else's repository`() {
         assertTrue(SchemaSignature.isDefaultRepo(SchemaRepo.DEFAULT_BASE_URL + "@main"))
+    }
+
+    /** GitHub serves the same files under each of these, so each has to be signed for. */
+    @Test
+    fun `nor does another spelling of its address`() {
+        val spellings = listOf(
+            "https://github.com/Razvan-Eduard/voxapps",
+            "https://GitHub.com/razvan-eduard/VoxApps@main",
+            "  https://github.com/razvan-eduard/VoxApps ",
+            "https://github.com/razvan-eduard/VoxApps.git",
+            "https://raw.githubusercontent.com/razvan-eduard/VoxApps/main",
+            "https://RAW.githubusercontent.com/RAZVAN-EDUARD/voxcommander/refs/heads/main/",
+            "https://raw.githubusercontent.com:443/razvan-eduard/VoxApps/main"
+        )
+        assertEquals(emptyList<String>(), spellings.filterNot { SchemaSignature.isDefaultRepo(it) })
+        assertFalse(SchemaSignature.isDefaultRepo("https://raw.githubusercontent.com/someone/VoxApps/main"))
+        assertFalse(SchemaSignature.isDefaultRepo("https://github.com@evil.com/razvan-eduard/VoxApps"))
+    }
+
+    /** Git allows the sign in the name of a branch, and the files are read from that branch. */
+    @Test
+    fun `nor does a branch with an at sign in its name`() {
+        assertTrue(SchemaSignature.isDefaultRepo(SchemaRepo.DEFAULT_BASE_URL + "@a@b"))
+        assertTrue(SchemaSignature.isDefaultRepo(SchemaRepo.DEFAULT_BASE_URL + "/@main/"))
     }
 
     /**
@@ -63,7 +93,7 @@ class SchemaSignatureTest {
      */
     @Test
     fun `without a verified manifest the default repository is refused`() {
-        val verdict = SchemaSignature.verdictFor("commander/models.json", "{}", isDefaultRepo = true)
+        val verdict = SchemaSignature.verdictFor("commander/models.json", "{}", isDefaultRepo = true, hashes = emptyMap())
         assertTrue(verdict == SchemaSignature.Verdict.FAILED)
     }
 
@@ -86,7 +116,32 @@ class SchemaSignatureTest {
 
     @Test
     fun `without a verified manifest a fork is accepted but marked unverified`() {
-        val verdict = SchemaSignature.verdictFor("commander/models.json", "{}", isDefaultRepo = false)
+        val verdict = SchemaSignature.verdictFor("commander/models.json", "{}", isDefaultRepo = false, hashes = emptyMap())
         assertTrue(verdict == SchemaSignature.Verdict.UNVERIFIED_FORK)
+    }
+
+    /** Two checks can overlap: the one at launch, and one that the user starts. */
+    @Test
+    fun `a second check does not take the manifest away from the first`() = runBlocking {
+        useJavaBase64()
+        val path = "expenses/external_services.json"
+        val text = File(repositoryRoot(), "remote-schemas/$path").readText()
+
+        val first = SchemaSignature.fetchManifest(mirrorOf(repositoryRoot()))
+        assertEquals(
+            SchemaSignature.Verdict.SIGNED,
+            SchemaSignature.verdictFor(path, text, isDefaultRepo = true, hashes = first)
+        )
+
+        val second = SchemaSignature.fetchManifest(mirrorOf(folder.newFolder("empty")))
+        assertEquals(emptyMap<String, String>(), second)
+        assertEquals(
+            SchemaSignature.Verdict.SIGNED,
+            SchemaSignature.verdictFor(path, text, isDefaultRepo = true, hashes = first)
+        )
+        assertEquals(
+            SchemaSignature.Verdict.FAILED,
+            SchemaSignature.verdictFor(path, "$text ", isDefaultRepo = true, hashes = first)
+        )
     }
 }

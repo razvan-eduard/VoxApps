@@ -222,6 +222,18 @@
                 android:resource="@xml/speak_widget_info" />
         </receiver>
 
+        <!-- Hands Hub the text of an export that is too large for a broadcast, from the folder that
+             res/xml/file_paths.xml names (see VoxTextFile in :core:ipc). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.voxapps.commander.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- The vendor OpenCL driver of the GPU backend. The engines link a shim of this repository
              (src/main/cpp/opencl-shim), which opens the driver by name at run time. Being listed in
              the platform's public.libraries.txt is not enough on its own: an app's linker namespace

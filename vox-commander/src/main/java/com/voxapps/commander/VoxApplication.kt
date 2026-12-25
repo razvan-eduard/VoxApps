@@ -6,6 +6,7 @@ import com.voxapps.commander.data.remote.RemoteModelRegistry
 import com.voxapps.commander.domain.model.ImportedModelId
 import com.voxapps.commander.di.AppContainer
 import com.voxapps.commander.service.OAuth2Manager
+import com.voxapps.ipc.VoxTextFile
 import com.voxapps.logging.LogLevel
 import com.voxapps.logging.Logger
 import com.voxapps.services.SchemaCatalog
@@ -47,6 +48,9 @@ class VoxApplication : Application() {
             Logger.initialize(this, "VoxCommander", LogLevel.NONE)
             return
         }
+
+        // What an earlier process handed over as a file and could not delete itself.
+        VoxTextFile.discardLeftovers(this)
 
         // Initialize Logger early, with the persisted flags, so the startup below can already log.
         val snapshot = container.settingsRepository.getSettingsSnapshot()
@@ -145,9 +149,9 @@ class VoxApplication : Application() {
         // Warm the local on-device LLM in the background, so the first spoken/typed command doesn't
         // pay the cold-start cost: the model load, and on the llama.cpp engine the prefill of the
         // system prompt as well. Never downloads a model — only fires if a local LLM engine is
-        // selected AND its model file is already on disk — though the llama.cpp engine may fetch
-        // its runtime library first. Fire-and-forget: no screen waits for it, so this never delays
-        // first paint.
+        // selected AND its model file is already on disk — though in a `minimal` build the llama.cpp
+        // engine may fetch its runtime library first. Fire-and-forget: no screen waits for it, so
+        // this never delays first paint.
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             // The registry can answer here: init() above reads the schemas before it returns. It
             // names no local LLM engine when the models.json in force declares none, as the one of

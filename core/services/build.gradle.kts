@@ -31,7 +31,8 @@ dependencies {
 // SchemaSigningKeyTest reads remote-schemas/signing-key.pub — a file outside this module, so Gradle
 // cannot see it as an input on its own and calls the test task up to date when only that file
 // changes. Which is precisely the change the test exists to catch: rotate the key, and the check
-// that would have told you the embedded constant no longer matches simply does not run.
+// that would have told you the embedded constant no longer matches simply does not run. Other tests
+// here check the signed manifest and a schema that it covers, so the whole folder is the input.
 tasks.withType<Test>().configureEach {
-    inputs.file("${rootDir}/remote-schemas/signing-key.pub").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir("${rootDir}/remote-schemas").withPathSensitivity(PathSensitivity.RELATIVE)
 }

@@ -6,6 +6,7 @@ import com.voxapps.hub.domain.backup.BackupScheduler
 import com.voxapps.hub.domain.sync.ScheduledSyncScheduler
 import com.voxapps.hub.domain.sync.SyncAlarmScheduler
 import com.voxapps.hub.domain.voxconnect.VoxConnectForegroundService
+import com.voxapps.ipc.VoxTextFile
 import com.voxapps.logging.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,8 @@ class HubApplication : Application() {
         // the chain here means a process start of any kind revives auto-sync, without waiting for
         // the periodic worker's own tick to notice.
         SyncAlarmScheduler.ensureScheduled(this)
+        // What an earlier process handed over as a file and could not delete itself.
+        VoxTextFile.discardLeftovers(this)
 
         // Apply the persisted debug-logging flags immediately, then keep them in sync with any
         // later Settings toggle (mirrors every other satellite app's Application class).

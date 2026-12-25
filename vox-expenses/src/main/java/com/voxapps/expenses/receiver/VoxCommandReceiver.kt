@@ -146,7 +146,7 @@ class VoxCommandReceiver : BroadcastReceiver() {
                     container.lockedMessage
                 )
                 val scope = command.exportScope ?: VoxIpc.EXPORT_SCOPE_BOTH
-                VoxBackupDispatch.dispatch(this) {
+                VoxBackupDispatch.dispatch(this, context.applicationContext, command) {
                     handler.export(scope, command.includeSecrets, command.includePhotos)
                 }
             }
@@ -162,8 +162,8 @@ class VoxCommandReceiver : BroadcastReceiver() {
                     container.recurringPaymentRepository,
                     container.lockedMessage
                 )
-                VoxBackupDispatch.dispatch(this) {
-                    handler.import(command.text.orEmpty(), VoxImportMode.fromWireValue(command.importMode))
+                VoxBackupDispatch.dispatch(this, context.applicationContext, command) { text ->
+                    handler.import(text, VoxImportMode.fromWireValue(command.importMode))
                 }
             }
 

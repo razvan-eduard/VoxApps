@@ -41,8 +41,12 @@ data class ApiIntegration(
      *  circle. */
     val icon: String? = null,
     @SerializedName("accent_color") val accentColor: String? = null,
-    val capabilities: Map<String, CapabilitySlot> = emptyMap()
+    /** What the file says under this name, which [capabilities] reads. Nullable because Gson writes
+     *  an explicit `null` straight through a non-null type and past its default. */
+    @SerializedName("capabilities") private val declaredCapabilities: Map<String, CapabilitySlot>? = null
 ) {
+    val capabilities: Map<String, CapabilitySlot> get() = declaredCapabilities.orEmpty()
+
     /** The endpoint under either spelling. */
     val serviceUrl: String get() = (endpoint ?: legacyBaseUrl).orEmpty()
 }

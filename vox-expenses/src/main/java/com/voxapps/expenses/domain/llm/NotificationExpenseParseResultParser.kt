@@ -5,11 +5,10 @@ import com.voxapps.expenses.data.TransactionDirection
 import org.json.JSONObject
 
 /**
- * Parses Commander's reply to a [NotificationExpenseParsePromptBuilder] request. [parse] returns null
- * for BOTH "not a payment" responses AND genuinely malformed JSON — the caller only needs "is there a
- * usable expense here or not", it doesn't need to distinguish the two cases differently (both mean:
- * no record, and an entry without an amount in the review queue, see
- * [com.voxapps.recordflow.RecordFlow.deliver]).
+ * Parses Commander's reply to a [NotificationExpenseParsePromptBuilder] request. The two ways for a
+ * reply to hold no expense are told apart: [declines] knows an answer that the message is not a
+ * payment, which ends the capture, and [parse] returns null for whatever else yields none, which
+ * leaves an entry in the review queue (see [com.voxapps.recordflow.RecordFlow.deliver]).
  */
 object NotificationExpenseParseResultParser {
     data class Parsed(
@@ -54,6 +53,17 @@ object NotificationExpenseParseResultParser {
         }
     } catch (e: Exception) {
         null
+    }
+
+    /**
+     * Whether the reply says outright that the message is not a payment. A reply without the field,
+     * or one that cannot be read, says nothing of the kind. Nor does any reply where
+     * [presetIsPayment] holds, since the prompt did not ask then.
+     */
+    fun declines(json: String, presetIsPayment: Boolean = false): Boolean = try {
+        !presetIsPayment && !JSONObject(json).optBoolean("isPayment", true)
+    } catch (e: Exception) {
+        false
     }
 
     /**

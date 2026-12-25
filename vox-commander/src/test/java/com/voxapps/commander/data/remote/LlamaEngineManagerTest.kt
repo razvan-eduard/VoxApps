@@ -1,10 +1,12 @@
 package com.voxapps.commander.data.remote
 
 import android.content.Context
+import com.voxapps.commander.BuildConfig
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -14,13 +16,16 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
 
-/** Structural clone of [WhisperEngineManagerTest] for the llama runtime's manager — the download
- *  discipline (adopt-by-digest, .tmp→verify→rename, marker-last) is what these pin. */
+/** Structural clone of [WhisperEngineManagerTest] for the llama runtime's manager: these pin the
+ *  download discipline (adopt-by-digest, .tmp→verify→rename, marker-last) of a build that leaves the
+ *  library out of its APK, and that a build which packs it downloads nothing. */
 class LlamaEngineManagerTest {
 
     private lateinit var context: Context
@@ -44,16 +49,16 @@ class LlamaEngineManagerTest {
 
         context = mockk(relaxed = true)
 
-        // filesDir for libDir — derived through the same helper the production readers use.
+        // filesDir for the folder of the downloads — derived through the helper the loader's callers use.
         val filesDir = File(tempDir, "files").apply { mkdirs() }
         every { context.filesDir } returns filesDir
-        libDir = LlamaEngineManager.libDir(context)
+        libDir = LlamaEngineManager.loadDir(context, bundled = false)!!
 
         appInfo = android.content.pm.ApplicationInfo()
         appInfo.nativeLibraryDir = File(tempDir, "nativeLibs").apply { mkdirs() }.absolutePath
         every { context.applicationInfo } returns appInfo
 
-        manager = LlamaEngineManager(context)
+        manager = downloading()
     }
 
     private val commit = "a".repeat(40)
@@ -95,29 +100,102 @@ class LlamaEngineManagerTest {
         return client
     }
 
+    /** The manager of a build whose APK holds the library, and that of a build whose APK does not. */
+    private fun packed(client: OkHttpClient = clientReturning(500)) =
+        LlamaEngineManager(context, client, bundled = true)
+    private fun downloading(client: OkHttpClient = clientReturning(500)) =
+        LlamaEngineManager(context, client, bundled = false)
+
     @Test
-    fun `areLibsDownloaded returns false when no libs exist`() {
-        assertFalse(manager.areLibsDownloaded())
+    fun `a debug build treats the library it packs as bundled`() = runTest {
+        // A release build in `minimal` leaves the library out, so it rightly downloads it.
+        assumeTrue(BuildConfig.DEBUG)
+        mockAssets(
+            digestLines = LlamaEngineManager.LLAMA_LIBS.joinToString("\n") { "${sha256("lib")}  $it" },
+            commitText = commit
+        )
+        val client = clientReturning(200, "lib")
+
+        assertFalse(LlamaEngineManager(context, client).repairLibs())
+        verify(exactly = 0) { client.newCall(any()) }
+        assertNull(LlamaEngineManager.loadDir(context))
     }
 
     @Test
-    fun `areLibsDownloaded returns false when the marker names another build`() {
-        mockAssets(commitText = commit)
+    fun `a build that packs the library neither loads nor keeps what another build downloaded`() {
         libDir.mkdirs()
-        LlamaEngineManager.LLAMA_LIBS.forEach { File(libDir, it).writeText("old lib") }
-        File(libDir, ".llama-commit").writeText("b".repeat(40))
+        LlamaEngineManager.LLAMA_LIBS.forEach { File(libDir, it).writeText("another build's lib") }
 
-        assertFalse(LlamaEngineManager(context).areLibsDownloaded())
+        assertEquals(libDir, downloading().loadDir)
+        downloading().removeLeftovers()
+        assertTrue(LlamaEngineManager.LLAMA_LIBS.all { File(libDir, it).exists() })
+
+        assertNull(packed().loadDir)
+        packed().removeLeftovers()
+        assertFalse(libDir.exists())
     }
 
     @Test
-    fun `areLibsDownloaded returns true when the marker matches this build`() {
+    fun `a build that packs the library makes no call, whatever state the packed one is in`() = runTest {
+        // The assets are those that a download needs, so that only the build's own word stops it.
+        val bytes = "genuine library bytes"
+        mockAssets(
+            digestLines = LlamaEngineManager.LLAMA_LIBS.joinToString("\n") { "${sha256(bytes)}  $it" },
+            commitText = commit
+        )
+        val apkLibs = File(appInfo.nativeLibraryDir)
+        val calls = mutableListOf<String>()
+        for (state in listOf("missing", "empty", "there")) {
+            LlamaEngineManager.LLAMA_LIBS.forEach {
+                File(apkLibs, it).delete()
+                if (state != "missing") File(apkLibs, it).writeText(if (state == "empty") "" else "packed lib")
+            }
+            val client = clientReturning(200, bytes)
+            val m = packed(client)
+            if (m.needsRefresh()) calls += "$state: needsRefresh asks for a download"
+            for ((name, call) in listOf<Pair<String, suspend () -> Boolean>>(
+                "downloadLibs" to { m.downloadLibs() }, "repairLibs" to { m.repairLibs() }
+            )) {
+                libDir.deleteRecursively()
+                if (call()) calls += "$state: $name reports a library"
+                if (runCatching { verify(exactly = 0) { client.newCall(any()) } }.isFailure) {
+                    calls += "$state: $name uses the network"
+                }
+            }
+        }
+
+        assertEquals(emptyList<String>(), calls)
+    }
+
+    @Test
+    fun `a build that downloads fetches a missing library, and fetches it again to repair it`() = runTest {
+        val bytes = "genuine library bytes"
+        mockAssets(
+            digestLines = LlamaEngineManager.LLAMA_LIBS.joinToString("\n") { "${sha256(bytes)}  $it" },
+            commitText = commit
+        )
+        val client = clientReturning(200, bytes)
+        val m = downloading(client)
+
+        assertTrue(m.needsRefresh())
+        assertTrue(m.downloadLibs())
+        verify(exactly = LlamaEngineManager.LLAMA_LIBS.size) { client.newCall(any()) }
+        assertFalse(m.needsRefresh())
+
+        assertTrue(m.repairLibs())
+        verify(exactly = 2 * LlamaEngineManager.LLAMA_LIBS.size) { client.newCall(any()) }
+    }
+
+    @Test
+    fun `needsRefresh follows the build that the marker names`() {
         mockAssets(commitText = commit)
         libDir.mkdirs()
         LlamaEngineManager.LLAMA_LIBS.forEach { File(libDir, it).writeText("lib") }
-        File(libDir, ".llama-commit").writeText(commit)
 
-        assertTrue(LlamaEngineManager(context).areLibsDownloaded())
+        File(libDir, ".llama-commit").writeText("b".repeat(40))
+        assertTrue(downloading().needsRefresh())
+        File(libDir, ".llama-commit").writeText(commit)
+        assertFalse(downloading().needsRefresh())
     }
 
     @Test
@@ -129,20 +207,12 @@ class LlamaEngineManagerTest {
     }
 
     @Test
-    fun `needsRefresh is false when the system dir carries the libraries`() {
-        val systemDir = File(appInfo.nativeLibraryDir)
-        LlamaEngineManager.LLAMA_LIBS.forEach { File(systemDir, it).writeText("system lib") }
-
-        assertFalse(LlamaEngineManager(context).needsRefresh())
-    }
-
-    @Test
     fun `downloadLibs refuses to guess when the build recorded no commit`() = runTest {
         // Unlike whisper there is no legacy shared tag to fall back to: with no recorded build pin
         // there is no release this build can correctly ask for.
         mockAssets(commitText = null)
 
-        assertFalse(LlamaEngineManager(context, clientReturning(200, "anything")).downloadLibs())
+        assertFalse(downloading(clientReturning(200, "anything")).downloadLibs())
     }
 
     @Test
@@ -156,7 +226,7 @@ class LlamaEngineManagerTest {
         )
 
         // Any network call is a failure here: everything on disk verifies, so nothing may fetch.
-        val m = LlamaEngineManager(context, clientReturning(500))
+        val m = downloading(clientReturning(500))
         assertTrue(m.downloadLibs())
         assertEquals(commit, File(libDir, ".llama-commit").readText())
     }
@@ -169,12 +239,12 @@ class LlamaEngineManagerTest {
             digestLines = LlamaEngineManager.LLAMA_LIBS.joinToString("\n") { "${sha256(bytes)}  $it" },
             commitText = commit
         )
-        val first = LlamaEngineManager(context, clientReturning(200, bytes))
+        val first = downloading(clientReturning(200, bytes))
         assertTrue(first.downloadLibs())
 
         // The refetch-every-launch failure mode: a marker that never lands, or staleness that
         // misreads it, would send this second call back to the network — which now always fails.
-        val second = LlamaEngineManager(context, clientReturning(500))
+        val second = downloading(clientReturning(500))
         assertTrue(second.downloadLibs())
         assertFalse(second.needsRefresh())
     }
@@ -189,7 +259,7 @@ class LlamaEngineManagerTest {
             commitText = commit
         )
 
-        val m = LlamaEngineManager(context, clientReturning(200, goodBytes))
+        val m = downloading(clientReturning(200, goodBytes))
         assertTrue(m.downloadLibs())
         LlamaEngineManager.LLAMA_LIBS.forEach {
             assertEquals(goodBytes, File(libDir, it).readText())
@@ -204,7 +274,7 @@ class LlamaEngineManagerTest {
             commitText = commit
         )
 
-        val m = LlamaEngineManager(context, clientReturning(200, "wrong bytes"))
+        val m = downloading(clientReturning(200, "wrong bytes"))
         assertFalse(m.downloadLibs())
         assertFalse(File(libDir, LlamaEngineManager.LLAMA_LIBS[0]).exists())
         assertFalse(File(libDir, ".llama-commit").exists())

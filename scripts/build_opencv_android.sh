@@ -33,7 +33,7 @@ OUTPUT_DIR="$PROJECT_ROOT/vendor/ppocr-sdk/opencv"
 #                                     org.opencv.* Java API is generated from — vox-vision consumes
 #                                     that through a normal project() dependency
 #   vox-vision/src/main/jniLibs/      vox-vision's own default source set, and the directory
-#                                     collectDlcLibs stages the `full`-mode DLC assets from
+#                                     collectDlcLibs stages the `minimal`-mode DLC assets from
 #
 VISION_JNI_DIR="$PROJECT_ROOT/vox-vision/src/main/jniLibs"
 

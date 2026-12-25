@@ -55,6 +55,7 @@
   "copy_button": "Kopieren",
   "share_button": "Teilen",
   "splash_engine_error": "Engine-Komponenten nicht gefunden oder keine Internetverbindung. Bitte überprüfe deine Verbindung und versuche es erneut.",
+  "splash_engine_error_packed": "Die mitgelieferte Engine lässt sich nicht laden. Installiere die App noch einmal über diese. Wenn du sie vorher deinstallierst, gehen deine Daten verloren.",
   "splash_engine_ready": "Engine bereit",
   "splash_engine_retry": "Erneut versuchen",
   "splash_loading_engine": "Vision-Engine-Komponenten werden heruntergeladen...",

@@ -236,6 +236,9 @@ class LocalLlmInterpreter(
         // The runtime first: same discipline as WhisperCppSttEngine.onLoad — staleness is settled
         // on the load path because it runs every time the library is consumed, nothing is fetched
         // over a metered connection, and bytes that exist but cannot load get one repair attempt.
+        // In a build that packs the library, the manager fetches nothing and the loader has no
+        // directory to look in, so a load that fails there is final.
+        libManager.removeLeftovers()
         if (libManager.needsRefresh()) {
             if (NetworkMonitor.isMetered) {
                 Logger.log("llama library needs refreshing, but the connection is metered — loading what is present", TAG)
@@ -243,10 +246,10 @@ class LocalLlmInterpreter(
                 Logger.log("llama library refresh failed — loading what is present", TAG)
             }
         }
-        if (!LibLlama.load(libManager.libDir)) {
+        if (!LibLlama.load(libManager.loadDir)) {
             val repaired = !NetworkMonitor.isMetered &&
                 libManager.repairLibs() &&
-                LibLlama.load(libManager.libDir)
+                LibLlama.load(libManager.loadDir)
             if (!repaired) {
                 Logger.log("llama native library failed to load", TAG)
                 return

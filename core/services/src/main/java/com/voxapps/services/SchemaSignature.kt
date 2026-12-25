@@ -3,7 +3,8 @@ package com.voxapps.services
 import android.content.Context
 import android.content.SharedPreferences
 import com.voxapps.logging.Logger
-import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -16,8 +17,8 @@ import android.util.Base64
  * At launch, while repository updates are on, Commander and Expenses fetch their schemas and adopt
  * unattended what passes this check. The schemas decide engine endpoints and the NLU prompt, so
  * without it whoever can serve that path could change where an install sends speech — with no app
- * update and nothing for the user to accept. The SHA-256 in [RemoteSchema] compares a download
- * against the *previous download*, which answers "did this change?", not "is this genuine?".
+ * update and nothing for the user to accept. The SHA-256 in [RemoteSchema] compares a download with
+ * the copy in force and the saved one, which answers "did this change?", not "is this genuine?".
  *
  * The repository publishes `remote-schemas/manifest.json` — every schema path and its SHA-256 — and
  * `manifest.json.sig`, an ECDSA signature over that manifest. This holds the public half, so a
@@ -64,12 +65,6 @@ object SchemaSignature {
         FAILED
     }
 
-    /** Hashes from the last fetched manifest, keyed by `<folder>/<file>`. Empty until one
-     *  verifies. */
-    @Volatile private var hashes: Map<String, String> = emptyMap()
-
-    @Volatile private var manifestVerified = false
-
     private const val SERIAL_PREF = "schema_manifest_serial"
 
     /**
@@ -85,58 +80,55 @@ object SchemaSignature {
     @Volatile private var lastSerial: Long = 0L
 
     /**
-     * Fetches and verifies the manifest for [baseUrl]. Call once per refresh cycle, before the
-     * schemas themselves — [SchemaCatalog.refreshAll] does.
+     * The hashes that the signed manifest at [baseUrl] vouches for, keyed by `<folder>/<file>`.
+     * Empty where there is no manifest, or none that verifies and is current: nothing is vouched
+     * for then.
+     *
+     * Fetched once per check, before the schemas themselves — [SchemaCatalog.refreshAll] does — and
+     * handed on from there. Nothing is kept here, so a check that starts takes nothing away from one
+     * that runs.
      */
-    fun fetchManifest(baseUrl: String) {
-        hashes = emptyMap()
-        manifestVerified = false
-
-        val manifestText = read(urlFor(baseUrl, MANIFEST)) ?: run {
+    suspend fun fetchManifest(baseUrl: String): Map<String, String> = withContext(Dispatchers.IO) {
+        val manifestText = read(SchemaRepo.fileUrl(baseUrl, MANIFEST)) ?: run {
             Logger.log("No manifest at this repository", TAG)
-            return
+            return@withContext emptyMap()
         }
-        val signatureB64 = read(urlFor(baseUrl, "$MANIFEST.sig"))?.trim() ?: run {
+        val signatureB64 = read(SchemaRepo.fileUrl(baseUrl, "$MANIFEST.sig"))?.trim() ?: run {
             Logger.log("Manifest is present but unsigned", TAG)
-            return
+            return@withContext emptyMap()
         }
 
         if (!verify(manifestText, signatureB64)) {
             Logger.log("Manifest signature did not verify — treating every schema as unsigned", TAG)
-            return
+            return@withContext emptyMap()
         }
 
         // Signed, but is it current? An old manifest is signed just as validly as a new one.
         val serial = parseSerial(manifestText)
         if (serial < lastSerial) {
             Logger.log("Refusing manifest serial $serial: older than $lastSerial already accepted", TAG)
-            return
+            return@withContext emptyMap()
         }
         lastSerial = serial
         persistSerial(serial)
 
-        manifestVerified = true
-        hashes = parseHashes(manifestText)
-        Logger.log("Manifest verified (serial $serial), covering ${hashes.size} schema(s)", TAG)
+        parseHashes(manifestText).also {
+            Logger.log("Manifest verified (serial $serial), covering ${it.size} schema(s)", TAG)
+        }
     }
 
     /**
-     * Whether [text] fetched for [path] may be adopted, given which repository it came from.
+     * Whether [text] fetched for [path] may be adopted, given which repository it came from and the
+     * [hashes] that [fetchManifest] found there.
      *
      * [isDefaultRepo] is the whole reason a fork keeps working: the embedded key can only ever
      * vouch for the maintainer's repository, so demanding a valid signature everywhere would make
      * "follow your own repository" impossible rather than merely unverified.
      */
-    fun verdictFor(path: String, text: String, isDefaultRepo: Boolean): Verdict {
-        val expected = hashes[path]
-        if (manifestVerified && expected != null && expected == sha256(text)) return Verdict.SIGNED
+    fun verdictFor(path: String, text: String, isDefaultRepo: Boolean, hashes: Map<String, String>): Verdict {
+        if (hashes[path] == sha256(text)) return Verdict.SIGNED
 
-        return if (isDefaultRepo) {
-            Logger.log("Refusing $path: not covered by a valid signature from the default repository", TAG)
-            Verdict.FAILED
-        } else {
-            Verdict.UNVERIFIED_FORK
-        }
+        return if (isDefaultRepo) Verdict.FAILED else Verdict.UNVERIFIED_FORK
     }
 
     /**
@@ -144,23 +136,11 @@ object SchemaSignature {
      *
      * Each address in [SchemaRepo.KNOWN_BASE_URLS] counts: the URL is persisted per install, so an
      * install that saved the second one is following the same place and must not be demoted to
-     * "someone's fork".
+     * "someone's fork". So does every other spelling of these, see [SchemaRepo.addressOf].
      */
     fun isDefaultRepo(baseUrl: String): Boolean {
-        val configured = baseUrl.substringBeforeLast('@').trimEnd('/')
-        return SchemaRepo.KNOWN_BASE_URLS.any { it.trimEnd('/') == configured }
-    }
-
-    private fun urlFor(baseUrl: String, file: String): String {
-        val branch = baseUrl.substringAfterLast('@', "").takeIf { it.isNotBlank() } ?: "main"
-        val repo = baseUrl.substringBeforeLast('@')
-        val path = "${SchemaRepo.FOLDER}/$file"
-        val base = if (repo.contains("github.com") && !repo.contains("raw.githubusercontent.com")) {
-            repo.replace("github.com", "raw.githubusercontent.com").removeSuffix("/") + "/$branch/$path"
-        } else {
-            (if (repo.endsWith("/")) repo else "$repo/") + path
-        }
-        return "$base?t=${System.currentTimeMillis()}"
+        val configured = SchemaRepo.addressOf(baseUrl).identity
+        return SchemaRepo.KNOWN_BASE_URLS.any { SchemaRepo.addressOf(it).identity == configured }
     }
 
     /**
@@ -198,7 +178,7 @@ object SchemaSignature {
     private fun parseSerial(manifest: String): Long =
         Regex("\"serial\"\\s*:\\s*(\\d+)").find(manifest)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
 
-    private fun read(url: String): String? = runCatching { URL(url).readText() }
+    private fun read(url: String): String? = runCatching { SchemaRepo.read(url) }
         .onFailure { Logger.log("Fetch failed for $url: ${it.message}", TAG) }
         .getOrNull()
 

@@ -6,6 +6,7 @@ import com.voxapps.ipc.VoxDataTransferClient
 import com.voxapps.ipc.VoxLlmQueueHost
 import com.voxapps.ipc.VoxLlmRequestQueue
 import com.voxapps.ipc.VoxSatelliteSchema
+import com.voxapps.ipc.VoxTextFile
 import com.voxapps.logging.Logger
 import com.voxapps.notes.data.preferences.NotesSettings
 import com.voxapps.notes.di.NotesContainer
@@ -38,6 +39,8 @@ class NotesApplication : Application(), VoxLlmQueueHost {
         CategoryAutoMergeScheduler.reschedule(this, container.settingsRepository.getSnapshot().scheduledMergeInterval)
         PendingLlmRequestScheduler.ensureScheduled(this)
         WidgetMidnightRefreshScheduler.ensureScheduled(this)
+        // What an earlier process handed over as a file and could not delete itself.
+        VoxTextFile.discardLeftovers(this)
 
         // Apply the persisted debug-logging flags immediately (no lag waiting for the first
         // settingsFlow emission), then keep them in sync with any later Settings toggle.
