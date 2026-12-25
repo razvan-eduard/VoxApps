@@ -92,8 +92,8 @@ android {
         applicationId = "com.voxapps.commander"
         minSdk = 29
         targetSdk = 36
-        versionCode = 37
-        versionName = "0.36-beta"
+        versionCode = 38
+        versionName = "0.37-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         
