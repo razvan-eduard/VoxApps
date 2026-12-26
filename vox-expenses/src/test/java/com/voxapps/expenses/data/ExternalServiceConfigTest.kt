@@ -127,14 +127,6 @@ class ExternalServiceConfigTest {
         assertEquals("conversion_rates", service.ratesPath)
     }
 
-    /** A key is one piece of the path: its own signs do not cut the URL. */
-    @Test
-    fun `a key with a slash stays one piece of the path`() {
-        val service = shipped().services.first { it.id == "exchangerate_api" }
-
-        assertEquals("https://v6.exchangerate-api.com/v6/a%2Fb/latest/RON", service.ratesUrl("a/b", "ron"))
-    }
-
     /** A provider whose key travels as a query parameter, declared the way one would be. */
     @Test
     fun `a query-parameter provider builds its own shape`() {

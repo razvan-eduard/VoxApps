@@ -7,7 +7,6 @@ import androidx.core.net.toUri
 import com.voxapps.logging.Logger
 import com.voxapps.ipc.VoxIpc
 import com.voxapps.ipc.VoxOcrResult
-import com.voxapps.ipc.voxBroadcast
 
 private const val TAG = "OcrResultSender"
 
@@ -29,7 +28,8 @@ object OcrResultSender {
             return
         }
         
-        val intent = voxBroadcast(VoxIpc.ACTION_OCR_RESULT, sourcePackage)
+        val intent = Intent(VoxIpc.ACTION_OCR_RESULT)
+            .setPackage(sourcePackage)
             .putExtra(VoxIpc.EXTRA_OCR_PAYLOAD, result.toJson())
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 

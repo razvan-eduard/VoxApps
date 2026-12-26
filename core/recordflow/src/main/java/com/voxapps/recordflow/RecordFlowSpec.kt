@@ -24,9 +24,8 @@ interface RecordFlowSpec<I, T, P> {
     /**
      * The satellite's task identifier, stamped on the request so the reply routes back here. Its
      * wording is the satellite's own, and Commander hands it back as it came. The request queue of
-     * `:core:ipc` does compare it: a request counts as a repetition of one that still waits for an
-     * answer where both have this task and the same data, which is the text they were built from. So
-     * a sender passes that text, and two inputs under one task are two requests.
+     * `:core:ipc` does compare it: a request under a task that still waits for an answer counts as
+     * a repetition of the one that waits.
      */
     val taskId: String
 
@@ -57,16 +56,6 @@ interface RecordFlowSpec<I, T, P> {
      * must leave exactly one [com.voxapps.ipc.VoxSatelliteSchema.INPUT_PLACEHOLDER] in it.
      */
     suspend fun promptTemplate(asks: AskScope): String? = null
-
-    /**
-     * Whether a model's reply says that the input holds no record at all.
-     *
-     * That is an answer, and a different one from a reply that nobody can read: the capture is
-     * dropped, where an unreadable reply keeps it for a person. Asked ahead of [parse]. A satellite
-     * answers yes only to a reply that says so outright, and never where the question was not
-     * asked. The default is no: most inputs are records by the act of capturing them.
-     */
-    suspend fun declines(reply: String): Boolean = false
 
     /** A model's reply, in the satellite's terms, or null when it could not be understood. */
     suspend fun parse(reply: String): P?

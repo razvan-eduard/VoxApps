@@ -19,7 +19,6 @@ import com.voxapps.notes.domain.llm.NoteDeduplicationRequestSender
 import com.voxapps.notes.domain.llm.NoteDeduplicationScheduler
 import com.voxapps.notes.domain.llm.NoteSummary
 import com.voxapps.ipc.VoxLlmRequestQueue
-import com.voxapps.ipc.VoxRequestKind
 import com.voxapps.logging.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -334,11 +333,7 @@ class NotesStateManager(
      */
     fun requestCategoryAutoMerge(context: Context, categoryNames: List<String>) {
         val language = settingsRepo.getSnapshot().language
-        scope.launch {
-            CategoryMergeRequestSender.send(
-                context, pendingLlmRequestQueue, categoryNames, language, VoxRequestKind.CAPTURE
-            )
-        }
+        scope.launch { CategoryMergeRequestSender.send(context, pendingLlmRequestQueue, categoryNames, language) }
     }
 
     /** Fires the note-deduplication request for every current note. See [requestCategoryAutoMerge]. */

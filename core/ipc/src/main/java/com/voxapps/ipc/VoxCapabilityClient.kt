@@ -45,7 +45,9 @@ object VoxCapabilityClient {
     )
 
     private suspend fun query(context: Context, timeoutMs: Long): EngineCapabilities {
-        val intent = voxBroadcast(VoxIpc.ACTION_CAPABILITY_QUERY, VoxAppsDiscovery.COMMANDER_PACKAGE)
+        val intent = Intent(VoxIpc.ACTION_CAPABILITY_QUERY).apply {
+            setPackage(VoxAppsDiscovery.COMMANDER_PACKAGE)
+        }
         val result = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<VoxResult?> { cont ->
                 context.sendOrderedBroadcast(

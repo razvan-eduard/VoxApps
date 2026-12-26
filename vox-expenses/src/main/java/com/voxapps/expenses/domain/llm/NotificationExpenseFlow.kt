@@ -124,25 +124,6 @@ class NotificationExpenseFlow(
     var kept: Kept = Kept.NOTHING
         private set
 
-    companion object {
-        /**
-         * Whether the source notification may be taken out of the shade once its capture is safely
-         * somewhere, asked by the listener and by the receiver of an answer alike.
-         *
-         * Gated on what was kept rather than on the parse having succeeded: a message the app read and
-         * then threw away is a message you still need to see. Both keeping outcomes qualify — a record
-         * and a review entry are equally "the app has this now" — and the review queue is reachable
-         * from the same screen the setting lives on.
-         *
-         * [withheld] says that the system kept the body from this app. The shade holds the one whole
-         * copy then, and with recovery on it is what the figure can still be read from, so it stays.
-         * Off, there is nothing to recover it with, so it goes like any other.
-         */
-        fun mayClearSource(kept: Kept, withheld: Boolean, settings: ExpensesSettings): Boolean =
-            settings.dismissNotificationOnCapture && kept != Kept.NOTHING &&
-                !(withheld && settings.guardNotificationEnabled)
-    }
-
     override suspend fun read(input: CapturedNotification): DeterministicReading<CapturedNotification> {
         val hasAmount = input.amount != null && input.amount > 0.0
         val settings = container.settingsRepository.getSnapshot()
@@ -214,19 +195,6 @@ class NotificationExpenseFlow(
             preParsedDirection = f.direction?.toJsonValue(),
             preKnownPayment = f.knownPayment
         )
-    }
-
-    /**
-     * A login alert or an offer: the model was asked whether this is a payment and says no.
-     *
-     * Never where it saw no body, since a payment that the system withheld looks the same to it and
-     * waits in review for its figure. What was held for the reply says which it was, so without that
-     * the answer ends nothing either.
-     */
-    override suspend fun declines(reply: String): Boolean {
-        val held = suppressed ?: return false
-        return !held.redacted &&
-            NotificationExpenseParseResultParser.declines(reply, presetIsPayment = held.isPaymentKnown)
     }
 
     /**

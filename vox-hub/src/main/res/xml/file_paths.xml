@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- What an import hands to a satellite: its zips, staged by HubScreen, and its text where that is
-         too large for a broadcast — see :core:ipc's VoxTextFile. -->
     <cache-path name="import_receipts" path="imports/" />
     <external-files-path name="backups" path="backups/" />
 </paths>

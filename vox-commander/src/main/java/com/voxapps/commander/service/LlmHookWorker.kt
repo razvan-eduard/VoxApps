@@ -1,6 +1,7 @@
 package com.voxapps.commander.service
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
@@ -14,7 +15,6 @@ import com.voxapps.logging.Logger
 import com.voxapps.ipc.VoxIpc
 import com.voxapps.ipc.VoxLlmRequest
 import com.voxapps.ipc.VoxLlmResult
-import com.voxapps.ipc.voxBroadcast
 import java.io.File
 
 private const val LLM_CHANNEL_ID = "llm_hook_channel"
@@ -132,7 +132,8 @@ class LlmHookWorker(
             return
         }
         applicationContext.sendBroadcast(
-            voxBroadcast(VoxIpc.ACTION_LLM_RESULT, sourcePackage)
+            Intent(VoxIpc.ACTION_LLM_RESULT)
+                .setPackage(sourcePackage)
                 .putExtra(VoxIpc.EXTRA_LLM_PAYLOAD, result.toJson())
         )
     }

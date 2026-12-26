@@ -67,20 +67,6 @@ class VoxCommandTest {
         assertFalse(withoutPhotos.toJson().contains("includePhotos"))
     }
 
-    /** Both sides of the hand-over by file, absent from what goes to an app that does not know it. */
-    @Test
-    fun `textUri and the wish for one survive the round trip`() {
-        val command = VoxCommand(op = VoxIpc.OP_IMPORT, textUri = "content://x/a.json", acceptsTextUri = true)
-        assertEquals(command, VoxCommand.fromJson(command.toJson()))
-        assertFalse(VoxCommand(op = VoxIpc.OP_IMPORT, text = "x").toJson().contains("extUri"))
-
-        val result = VoxResult(ok = true, text = "", textUri = "content://x/b.json")
-        assertEquals(result, VoxResult.fromJson(result.toJson()))
-        val read = VoxResult(ok = true, text = "", textUriRead = true)
-        assertEquals(read, VoxResult.fromJson(read.toJson()))
-        assertFalse(VoxResult(ok = true, text = "x").toJson().contains("extUri"))
-    }
-
     @Test
     fun `sync_export round-trips since and scopeNames`() {
         val cmd = VoxCommand(

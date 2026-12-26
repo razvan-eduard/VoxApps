@@ -16,25 +16,16 @@ import org.json.JSONObject
  * attachments (see :core:attachments), which bundle separately from the receipts zip in
  * [attachmentUri] rather than folding into it. Optional like [attachmentUri]; only Expenses' export
  * populates it.
- * [textUri] is the address of the file that holds the text, with [text] empty, where an export is
- * too large for the channel (see [VoxTextFile]). Only a command with [VoxCommand.acceptsTextUri] is
- * answered that way, and [VoxDataTransferClient.requestExport] reads the file.
  */
 data class VoxResult(
     val ok: Boolean,
     val text: String,
     val attachmentUri: String? = null,
-    val secondaryAttachmentUri: String? = null,
-    val textUri: String? = null,
-    /** Whether the satellite read the file at [VoxCommand.textUri]. An import that is refused
-     *  without this went to a satellite that does not know the field, or could not read the file. */
-    val textUriRead: Boolean = false
+    val secondaryAttachmentUri: String? = null
 ) {
     fun toJson(): String = JSONObject().put("ok", ok).put("text", text).apply {
         attachmentUri?.let { put("attachmentUri", it) }
         secondaryAttachmentUri?.let { put("secondaryAttachmentUri", it) }
-        textUri?.let { put("textUri", it) }
-        if (textUriRead) put("textUriRead", true)
     }.toString()
 
     companion object {
@@ -45,10 +36,8 @@ data class VoxResult(
                 VoxResult(
                     ok = o.optBoolean("ok", false),
                     text = o.optString("text"),
-                    attachmentUri = o.optStringOrNull("attachmentUri"),
-                    secondaryAttachmentUri = o.optStringOrNull("secondaryAttachmentUri"),
-                    textUri = o.optStringOrNull("textUri"),
-                    textUriRead = o.optBoolean("textUriRead", false)
+                    attachmentUri = if (o.has("attachmentUri") && !o.isNull("attachmentUri")) o.optString("attachmentUri") else null,
+                    secondaryAttachmentUri = if (o.has("secondaryAttachmentUri") && !o.isNull("secondaryAttachmentUri")) o.optString("secondaryAttachmentUri") else null
                 )
             } catch (e: Exception) {
                 null

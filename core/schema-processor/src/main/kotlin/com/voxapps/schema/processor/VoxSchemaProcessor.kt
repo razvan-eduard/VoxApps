@@ -48,7 +48,7 @@ class VoxSchemaProcessor(
             .firstVersionArgument()
             ?: 0
 
-        val fieldsJson = describeProperties(classDecl, path = setOf(classDecl.qualifiedName?.asString().orEmpty()))
+        val fieldsJson = describeProperties(classDecl, visited = mutableSetOf(classDecl.qualifiedName?.asString().orEmpty()))
         val packageName = classDecl.packageName.asString()
         val className = classDecl.simpleName.asString()
         val generatedObjectName = "Generated${className}Schema"
@@ -80,16 +80,14 @@ class VoxSchemaProcessor(
      *  constructor parameters only — deliberately not [KSClassDeclaration.getAllProperties], which
      *  would also pick up computed/derived properties (e.g. `Parsed.itemsSumMismatch`) that aren't
      *  part of the JSON shape the LLM is expected to produce. Recurses into nested data classes /
-     *  `List<T>` element types. [path] holds the classes that the description stands in, from the
-     *  annotated one down, and ends the recursion of a type that contains itself. Two fields of one
-     *  type stand side by side, and both are described. */
-    private fun describeProperties(classDecl: KSClassDeclaration, path: Set<String>): String {
+     *  `List<T>` element types (guarded by [visited] against infinite recursion). */
+    private fun describeProperties(classDecl: KSClassDeclaration, visited: MutableSet<String>): String {
         val params = classDecl.primaryConstructor?.parameters.orEmpty()
-        val props = params.map { describeProperty(it, path) }
+        val props = params.map { describeProperty(it, visited) }
         return props.joinToString(prefix = "[", postfix = "]", separator = ",")
     }
 
-    private fun describeProperty(param: KSValueParameter, path: Set<String>): String {
+    private fun describeProperty(param: KSValueParameter, visited: MutableSet<String>): String {
         val name = param.name?.asString().orEmpty()
         val type = param.type.resolve()
         val nullable = type.nullability == Nullability.NULLABLE
@@ -98,10 +96,10 @@ class VoxSchemaProcessor(
         val nestedDecl = resolveNestedDataClass(type)
         val nestedJson = nestedDecl?.let { decl ->
             val qualified = decl.qualifiedName?.asString().orEmpty()
-            if (qualified.isNotEmpty() && qualified !in path) {
-                describeProperties(decl, path + qualified)
+            if (qualified.isNotEmpty() && visited.add(qualified)) {
+                describeProperties(decl, visited)
             } else {
-                "[]" // the description stands inside this type — avoid infinite recursion on self-referential shapes
+                "[]" // already described in this schema — avoid infinite recursion on self-referential shapes
             }
         }
 

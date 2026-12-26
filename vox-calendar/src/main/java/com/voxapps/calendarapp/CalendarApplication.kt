@@ -13,7 +13,6 @@ import com.voxapps.calendarapp.domain.subscription.CalendarSubscriptionSyncSched
 import com.voxapps.calendarapp.domain.widget.WidgetMidnightRefreshScheduler
 import com.voxapps.ipc.VoxDataTransferClient
 import com.voxapps.ipc.VoxSatelliteSchema
-import com.voxapps.ipc.VoxTextFile
 import com.voxapps.logging.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,8 +38,6 @@ class CalendarApplication : Application(), VoxLlmQueueHost {
         PendingLlmRequestScheduler.ensureScheduled(this)
         WidgetMidnightRefreshScheduler.ensureScheduled(this)
         CalendarSubscriptionSyncScheduler.ensureScheduled(this)
-        // What an earlier process handed over as a file and could not delete itself.
-        VoxTextFile.discardLeftovers(this)
 
         // Apply the persisted debug-logging flags immediately (no lag waiting for the first
         // settingsFlow emission), then keep them in sync with any later Settings toggle.

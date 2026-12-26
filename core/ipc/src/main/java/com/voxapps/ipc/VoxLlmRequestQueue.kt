@@ -1,52 +1,35 @@
 package com.voxapps.ipc
 
 import android.content.Context
+import android.content.Intent
 import java.util.UUID
-
-/** What a request is about, which decides what becomes of an earlier one under the same task that
- *  still waits for its answer. */
-enum class VoxRequestKind {
-    /** One thing that was captured or picked: a spoken note, a scanned page, one inserted record, the
-     *  categories that a person ticked. Two of them are two requests. */
-    CAPTURE,
-
-    /** A job over a whole list as it stands now: a search for duplicates, a merge of categories. A
-     *  later one sees all that an earlier one would, so it takes the place of that. */
-    WHOLE_LIST
-}
 
 /**
  * Wraps a raw `ACTION_LLM_PROCESS` broadcast with durable, retryable delivery: [enqueueAndSend]
  * persists the request before attempting to send it, so a broadcast Android silently drops is
  * recovered by a later [retryStale] pass instead of vanishing outright.
  *
- * [voxBroadcast] does handle the stopped-app case, see there. What it cannot cover is the rest of
- * why a fire-and-forget broadcast goes unanswered: there is no delivery confirmation at all, the
- * target may be mid-reinstall, or its process may die after receiving the request but before
- * replying. Those are what the queue exists for. A fresh request id rides along as a trailing
- * segment of [VoxLlmRequest.task] — [VoxLlmResult.task] round-trips its input verbatim (Commander
- * never interprets it), so Commander need not know of it. Callers extract that trailing segment
- * from a reply via [splitRequestId] before feeding the un-tagged task string into their own
- * parsing, then call [markFulfilled] once the reply settles the request.
+ * `FLAG_INCLUDE_STOPPED_PACKAGES` (set below, and on [VoxAppsDiscovery.ping]) does handle the
+ * stopped-app case, see that function. What it cannot cover is the rest of why a
+ * fire-and-forget broadcast goes unanswered: there is no delivery confirmation at all, the target
+ * may be mid-reinstall, or its process may die after receiving the request but before replying.
+ * Those are what the queue exists for; the flag narrows the window rather than closing it. A fresh
+ * request id rides along as a trailing segment of [VoxLlmRequest.task] — [VoxLlmResult.task]
+ * round-trips its input verbatim (Commander never interprets it), so Commander need not know of it.
+ * Callers extract that trailing segment from a reply via [splitRequestId] before feeding the
+ * un-tagged task string into their own parsing, then call [markFulfilled] once the reply settles
+ * the request.
  *
  * [sender] defaults to a real broadcast but is an injectable seam — the queue's actual bookkeeping
  * (what gets persisted, which rows count as stale, when a row is removed) is unit-testable against a
  * mocked [PendingLlmRequestDao] and a no-op [sender] without needing Robolectric just to construct an
- * intent, matching this codebase's existing convention of not unit-testing thin Android-glue code.
+ * [Intent], matching this codebase's existing convention of not unit-testing thin Android-glue code.
  */
 class VoxLlmRequestQueue(
     private val dao: PendingLlmRequestDao,
     private val sender: (Context, VoxLlmRequest, String) -> Unit = ::defaultSend
 ) {
 
-    /**
-     * Stores the request and sends it, or sends the stored one again where the same request still
-     * waits. [data] holds the text that [promptText] was built from, or the ids of a list, and tells
-     * two requests under one [task] apart. [kind] says whether the request takes the place of its
-     * own earlier ones.
-     *
-     * @return the id under which the answer comes back, see [splitRequestId].
-     */
     suspend fun enqueueAndSend(
         context: Context,
         sourcePackage: String,
@@ -54,38 +37,30 @@ class VoxLlmRequestQueue(
         promptText: String,
         targetPackage: String,
         data: List<String> = emptyList(),
-        attachmentUri: String? = null,
-        kind: VoxRequestKind = VoxRequestKind.CAPTURE
+        attachmentUri: String? = null
     ): String {
-        // One pending row per (source, target, task, data). Every capture path that can rediscover
-        // the same work — a listener reconnect, a manual force-check, a periodic sweep — funnels
+        // One pending row per (source, target, task). Every capture path that can rediscover the
+        // same work — a listener reconnect, a manual force-check, a periodic sweep — funnels
         // through here. With a fresh requestId each time, the same notification would hold several
         // live rows at once, each independently processed, each independently answered. Re-sending
         // the stored row instead keeps delivery durable (that is the send below) without
-        // multiplying the request. The task string alone is not the identity: some callers encode
-        // what the request is about in it (notification key, expense id, ...), and for others it
-        // names no more than the kind of request, which is the same for every spoken note. What
-        // tells two of those apart is the text they were built from, which is their data. Rows past
-        // the retry cap dedupe too — an explicit re-enqueue is exactly the manual retry that should
-        // reach a dormant row.
-        val underThisTask = dao.getAll().mapNotNull { row ->
-            VoxLlmRequest.fromJson(row.payloadJson)
-                ?.takeIf {
-                    row.targetPackage == targetPackage && it.sourcePackage == sourcePackage &&
-                        splitRequestId(it.task).first == task
-                }
-                ?.let { row to it }
+        // multiplying the request. The task string is the identity because callers already encode
+        // what the request is about in it (notification key, expense id, ...); rows past the retry
+        // cap dedupe too — an explicit re-enqueue is exactly the manual retry that should reach a
+        // dormant row.
+        val duplicate = dao.getAll().firstOrNull { row ->
+            row.targetPackage == targetPackage &&
+                VoxLlmRequest.fromJson(row.payloadJson)?.let {
+                    it.sourcePackage == sourcePackage && splitRequestId(it.task).first == task
+                } == true
         }
-        val duplicate = underThisTask.firstOrNull { (_, request) -> request.data == data }
-        // A list that changes with every record would otherwise add a row with each run for as long
-        // as nobody answers.
-        val replaced = if (kind == VoxRequestKind.WHOLE_LIST) underThisTask - setOfNotNull(duplicate) else emptyList()
         if (duplicate != null) {
-            val (row, stored) = duplicate
-            replaced.forEach { dao.deleteByRequestId(it.first.requestId) }
-            dao.incrementAttempt(row.requestId, System.currentTimeMillis())
-            sender(context, stored, row.targetPackage)
-            return row.requestId
+            val stored = VoxLlmRequest.fromJson(duplicate.payloadJson)
+            if (stored != null) {
+                dao.incrementAttempt(duplicate.requestId, System.currentTimeMillis())
+                sender(context, stored, duplicate.targetPackage)
+                return duplicate.requestId
+            }
         }
 
         val requestId = UUID.randomUUID().toString()
@@ -107,7 +82,6 @@ class VoxLlmRequestQueue(
                 lastAttemptAt = now
             )
         )
-        replaced.forEach { dao.deleteByRequestId(it.first.requestId) }
         sender(context, request, targetPackage)
         return requestId
     }
@@ -136,9 +110,8 @@ class VoxLlmRequestQueue(
     }
 
     /**
-     * The input this app sent under [requestId] — the first entry of the request's `data`. That is
-     * the text the prompt was built from for a spoken or a scanned capture, the two that ask here. A
-     * notification puts its title first, and a job over a list the ids or the names in it.
+     * The input this app sent under [requestId] — the first entry of the request's `data`, which is
+     * where every sender puts the text the prompt was built from.
      *
      * For recovering what the device could have established on its own, once an answer comes back:
      * the reply carries only the answer, so without this the question is gone by the time there is
@@ -155,20 +128,16 @@ class VoxLlmRequestQueue(
     }
 
     /** Re-dispatches every row whose last attempt is older than [staleAfterMillis] and hasn't yet hit
-     *  [maxAttempts] — called from each app's periodic retry worker. [canBeAnswered] is asked once,
-     *  where there is such a row at all; a no leaves the rows as they are, with no attempt spent.
-     *  Rows that exhaust [maxAttempts] are left in place rather than deleted, so they stay
-     *  inspectable instead of silently vanishing a second time. */
+     *  [maxAttempts] — called from each app's periodic retry worker. Rows that exhaust [maxAttempts]
+     *  are left in place rather than deleted, so they stay inspectable instead of silently vanishing
+     *  a second time. */
     suspend fun retryStale(
         context: Context,
         staleAfterMillis: Long = DEFAULT_STALE_AFTER_MILLIS,
-        maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
-        canBeAnswered: suspend () -> Boolean = { true }
+        maxAttempts: Int = DEFAULT_MAX_ATTEMPTS
     ) {
         val threshold = System.currentTimeMillis() - staleAfterMillis
-        val stale = dao.getStale(threshold, maxAttempts)
-        if (stale.isEmpty() || !canBeAnswered()) return
-        for (entry in stale) {
+        for (entry in dao.getStale(threshold, maxAttempts)) {
             val request = VoxLlmRequest.fromJson(entry.payloadJson) ?: continue
             dao.incrementAttempt(entry.requestId, System.currentTimeMillis())
             sender(context, request, entry.targetPackage)
@@ -208,7 +177,9 @@ class VoxLlmRequestQueue(
 
         private fun defaultSend(context: Context, request: VoxLlmRequest, targetPackage: String) {
             context.sendBroadcast(
-                voxBroadcast(VoxIpc.ACTION_LLM_PROCESS, targetPackage)
+                Intent(VoxIpc.ACTION_LLM_PROCESS)
+                    .setPackage(targetPackage)
+                    .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
                     .putExtra(VoxIpc.EXTRA_LLM_PAYLOAD, request.toJson())
             )
         }

@@ -28,8 +28,7 @@ object RecordFlow {
         /** A request is in flight; the reply will arrive at [deliver]. */
         data object Asked : Outcome
 
-        /** Nothing kept: there was nothing worth it, a model said that there is no record, or the
-         *  satellite wrote none after all. */
+        /** Nothing worth keeping, and nothing sent. */
         data object Discarded : Outcome
     }
 
@@ -82,9 +81,7 @@ object RecordFlow {
     /**
      * The other half: a model answered, so finish the record.
      *
-     * A reply that says there is no record ends the capture, see [RecordFlowSpec.declines].
-     *
-     * A reply that cannot be parsed does not discard it — whatever the device proved is
+     * A reply that cannot be parsed does not discard the capture — whatever the device proved is
      * still true, so it goes to review. Losing a capture because an answer came back malformed
      * would be the worst of both, having sent the text and kept nothing.
      */
@@ -94,10 +91,6 @@ object RecordFlow {
         level: LlmLevel,
         reply: String
     ): Outcome {
-        if (spec.declines(reply)) {
-            Logger.d(TAG, "${spec.source}: the answer is that there is no record — nothing kept")
-            return Outcome.Discarded
-        }
         val parsed = spec.parse(reply)
         if (parsed == null) {
             Logger.w(TAG, "${spec.source}: the reply could not be read — keeping the reading for review")

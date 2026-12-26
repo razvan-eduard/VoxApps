@@ -108,8 +108,7 @@ object VoxIpc {
     /**
      * Vox Hub's data-portability ops. A satellite that advertises these in [META_ACTIONS] replies to
      * [OP_EXPORT] with its full settings+data as a JSON [VoxResult.text], and accepts the same shape
-     * back via [OP_IMPORT]'s [VoxCommand.text]. A text that is too large for either travels as a file,
-     * at [VoxResult.textUri] and [VoxCommand.textUri]. See [VoxDataTransferClient].
+     * back via [OP_IMPORT]'s [VoxCommand.text]. See [VoxDataTransferClient].
      */
     const val OP_EXPORT = "export"
     const val OP_IMPORT = "import"
@@ -252,8 +251,8 @@ object VoxIpc {
     const val EXPENSES_ACTIVITY_CLASS = "com.voxapps.expenses.ExpensesActivity"
 
     /**
-     * Vox Hub's package name, for satellites that need to grant it read access to the file of an
-     * export directly (see [VoxResult.attachmentUri] and [VoxResult.textUri]) — a standalone
+     * Vox Hub's package name, for satellites that need to grant it read access to an export/import
+     * attachment URI directly (see [VoxResult.attachmentUri]) — a standalone
      * [android.content.Context.grantUriPermission] call, independent of any Intent, since
      * export/import replies travel as ordered-broadcast `resultData` rather than a fresh Intent
      * (see [VoxDataTransferClient]), so the usual Intent-ClipData permission-grant path doesn't

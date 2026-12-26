@@ -7,10 +7,7 @@ import com.voxapps.notes.data.NotesRepository
 import com.voxapps.notes.data.preferences.NotesSettings
 import com.voxapps.notes.data.preferences.NotesSettingsRepository
 import com.voxapps.notes.domain.llm.NoteDeduplicationRepository
-import com.voxapps.ipc.VoxLlmRequestQueue
-import com.voxapps.ipc.VoxRequestKind
 import com.voxapps.notes.testutil.NotesTestDataFactory
-import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
@@ -62,29 +59,7 @@ class NotesStateManagerTest {
     @After
     fun tearDown() = Dispatchers.resetMain()
 
-    private val requestQueue = mockk<VoxLlmRequestQueue>(relaxed = true)
-
-    private fun manager() = NotesStateManager(
-        settingsRepo = settingsRepo,
-        notesRepo = notesRepo,
-        sessionManager = sessionManager,
-        noteDeduplicationRepo = noteDeduplicationRepo,
-        pendingLlmRequestQueue = requestQueue,
-        attachmentDao = mockk(relaxed = true)
-    )
-
-    /** The categories that a person ticks now say nothing about those of the request before. */
-    @Test
-    fun `a merge of ticked categories replaces no earlier one`() = runTest {
-        manager().requestCategoryAutoMerge(mockk(relaxed = true), listOf("Food", "Groceries"))
-
-        coVerify(exactly = 1) {
-            requestQueue.enqueueAndSend(
-                any(), any(), any(), any(), any(),
-                data = listOf("Food", "Groceries"), attachmentUri = any(), kind = VoxRequestKind.CAPTURE
-            )
-        }
-    }
+    private fun manager() = NotesStateManager(settingsRepo, notesRepo, sessionManager, noteDeduplicationRepo, mockk(relaxed = true), mockk(relaxed = true))
 
     @Test
     fun `category filter narrows the visible notes`() = runTest {

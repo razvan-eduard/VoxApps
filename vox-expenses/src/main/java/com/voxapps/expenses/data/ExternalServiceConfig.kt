@@ -71,7 +71,7 @@ data class ExternalService(
         // Resolved by the same rule as a probe — one syntax, one meaning, whichever field carries it.
         return ProbeSpec.resolve(
             serviceUrl,
-            ProbeSpec.fillKey(template.replace("{base}", base.uppercase()), apiKey)
+            template.replace("{key}", apiKey).replace("{base}", base.uppercase())
         )
     }
 
@@ -106,6 +106,11 @@ object ExternalServiceConfig {
     )
 
     fun init(context: Context) = schema.init(context)
+
+    /** Asks the repository for a newer copy of this schema alone. Nothing in this app calls it: the
+     *  launch and the settings screen refresh every schema through SchemaCatalog, which fetches the
+     *  signed manifest first. */
+    suspend fun refresh(baseUrl: String) = schema.refresh(baseUrl)
 
     fun all(): List<ExternalService> = schema.value?.services.orEmpty()
 

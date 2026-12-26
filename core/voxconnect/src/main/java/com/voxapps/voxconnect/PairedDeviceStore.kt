@@ -3,7 +3,6 @@ package com.voxapps.voxconnect
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.voxapps.datahygiene.readStoredList
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,7 +38,8 @@ class PairedDeviceStore(context: Context) {
 
     fun getDevices(): List<PairedDevice> {
         val raw = prefs.getString(KEY_DEVICES, null) ?: return emptyList()
-        return parseDevices(raw)
+        val array = JSONArray(raw)
+        return (0 until array.length()).map { array.getJSONObject(it).toPairedDevice() }
     }
 
     fun getDevice(deviceId: String): PairedDevice? = getDevices().firstOrNull { it.deviceId == deviceId }
@@ -68,10 +68,6 @@ class PairedDeviceStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "vox-connect-paired-devices"
         private const val KEY_DEVICES = "paired_devices_json"
-
-        /** A device whose entry cannot be read is left out, see [readStoredList]. */
-        internal fun parseDevices(raw: String): List<PairedDevice> =
-            readStoredList(raw, "paired devices") { it.toPairedDevice() }
     }
 }
 

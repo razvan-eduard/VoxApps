@@ -74,8 +74,8 @@ data class VoxOcrResult(
             if (json.isNullOrBlank()) return null
             return try {
                 val o = JSONObject(json)
-                val task = o.optStringOrNull("task")?.takeIf { it.isNotBlank() } ?: return null
-                val status = o.optStringOrNull("status")?.takeIf { it.isNotBlank() } ?: return null
+                val task = o.optString("task").takeIf { it.isNotBlank() } ?: return null
+                val status = o.optString("status").takeIf { it.isNotBlank() } ?: return null
                 val arr = o.optJSONArray("imageUris")
                 val imageUris = if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
                 val textsArr = o.optJSONArray("rawTexts")

@@ -2,9 +2,7 @@ package com.voxapps.expenses.domain.llm
 
 import com.voxapps.expenses.data.TransactionDirection
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotificationExpenseParseResultParserTest {
@@ -69,22 +67,6 @@ class NotificationExpenseParseResultParserTest {
     @Test
     fun `isPayment false returns null (discard silently)`() {
         assertNull(NotificationExpenseParseResultParser.parse("""{"isPayment":false}"""))
-    }
-
-    @Test
-    fun `only an answer that says so is a refusal`() {
-        assertTrue(NotificationExpenseParseResultParser.declines("""{"isPayment": false}"""))
-
-        assertFalse(NotificationExpenseParseResultParser.declines("""{"isPayment":true,"title":"x"}"""))
-        assertFalse(NotificationExpenseParseResultParser.declines("""{"title":"x"}"""))
-        assertFalse(NotificationExpenseParseResultParser.declines("""{"isPayment":null}"""))
-        assertFalse(NotificationExpenseParseResultParser.declines("{ not json"))
-    }
-
-    /** The prompt does not ask the question then, so whatever stands there answers nothing. */
-    @Test
-    fun `where the payment is known nothing is a refusal`() {
-        assertFalse(NotificationExpenseParseResultParser.declines("""{"isPayment": false}""", presetIsPayment = true))
     }
 
     @Test

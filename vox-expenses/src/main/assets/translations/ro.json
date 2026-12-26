@@ -490,7 +490,7 @@
   "exchange_rate_needs_key_note": " — necesită o cheie API",
   "connection_no_network": "Fără conexiune",
   "schema_problem": "%1$s — %2$s",
-  "schema_reason_rejected": "refuzat: nu s-a putut interpreta, a sosit gol sau conține ceva ce aplicația nu poate folosi",
+  "schema_reason_rejected": "refuzat: nu s-a putut interpreta sau a sosit gol",
   "schema_reason_unsigned": "refuzat: nicio semnătură validă nu îl acoperă",
   "schema_reason_unreachable": "nu a putut fi citit (%1$s)",
   "locked_message": "Cheltuielile sunt blocate. Deblochează aplicația.",

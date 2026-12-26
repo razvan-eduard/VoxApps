@@ -66,15 +66,6 @@ class NotificationPathHonoursTheSettingTest {
         assertTrue("nothing is sent before the flow has decided", dispatch in 0 until send)
     }
 
-    /** The prompt of a gutted delivery holds a title at the most, so the answer to it must not end
-     *  the capture. Only the listener knows which it was. */
-    @Test
-    fun `a question without a body is held as one`() {
-        val text = source()
-        assertTrue(text.contains("redacted = redacted || fullText == null"))
-        assertTrue(text.indexOf("redacted = redacted\n") > text.indexOf("ScanPreParse("))
-    }
-
     /** The flow's source for the rules below, its comments and imports included. */
     private fun flowSource(): String =
         listOf(

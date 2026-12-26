@@ -77,7 +77,6 @@ object ExpenseScanCleanupRequestSender {
                 task = taskWithMeta,
                 promptText = promptText,
                 targetPackage = COMMANDER_PACKAGE,
-                data = listOf(rawText),
                 attachmentUri = attachmentUri
             )
             rememberPreParse(container, requestId, preParsed, preParsedTotal, totals, preParsedItems, accountFrom(container, plainText))
@@ -135,7 +134,6 @@ object ExpenseScanCleanupRequestSender {
             task = "${LlmTasks.EXPENSE_LINEITEMS_RESCAN}:$expenseId:${sourceGroupId.orEmpty()}",
             promptText = promptText,
             targetPackage = COMMANDER_PACKAGE,
-            data = listOf(rawText),
             attachmentUri = attachmentUri
         )
         rememberPreParse(container, requestId, preParsed, preParsedTotal, totals, preParsedItems, accountFrom(container, plainText))
@@ -195,7 +193,6 @@ object ExpenseScanCleanupRequestSender {
                 task = taskWithMeta,
                 promptText = promptText,
                 targetPackage = COMMANDER_PACKAGE,
-                data = listOf(rawText),
                 attachmentUri = attachmentUri
             )
             rememberPreParse(container, requestId, preParsed, preParsedTotal, totals, preParsedItems, accountFrom(container, plainText))

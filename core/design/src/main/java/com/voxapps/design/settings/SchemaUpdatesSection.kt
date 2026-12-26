@@ -38,23 +38,24 @@ data class SchemaUpdatesStrings(
     val checkNow: String,
     /** Which repository this app follows. One argument: the host and path. */
     val followingFormat: String,
-    /** Shown after a check that could read every file, while at least one schema in force came from a
-     *  repository. A refused file does not change it; [problemFormat] names it. */
+    /** Shown after a check that could read every file, while at least one schema in force counts as
+     *  [RemoteSchema.Source.ACCEPTED]. A refused file does not change it; [problemFormat] names it. */
     val inStep: String,
     /** One argument: how many schemas the repository is currently supplying. */
     val servingFormat: String,
     /** At least one file could not be read — one argument: why, for the first of them. */
     val unreachableFormat: String,
-    /** Shown while every schema in force is the bundled one and no check has finished in this
-     *  section since it opened or was switched on. The check at launch does not count. */
+    /** Shown while no schema in force counts as [RemoteSchema.Source.ACCEPTED] and no check has
+     *  finished in this section since it opened or was switched on. The check at launch does not
+     *  count. */
     val notCheckedYet: String,
     /** Shown in place of everything else when the switch is off. When it is on, the status after a
-     *  check that could read every file, while every schema in force is the bundled one. */
+     *  check that could read every file, while no schema in force counts as
+     *  [RemoteSchema.Source.ACCEPTED]. */
     val usingBundled: String,
     /** "%1$s — %2$s": which file, and what went wrong with it. */
     val problemFormat: String,
-    /** It was read but refused — unparseable, emptied enough to look like a broken download, or
-     *  holding something that the app cannot take. */
+    /** It was read but refused — unparseable, or emptied enough to look like a broken download. */
     val reasonRejected: String,
     /** It parsed, but no valid signature from this repository covers it. */
     val reasonUnsigned: String,
@@ -184,7 +185,7 @@ fun SchemaUpdatesSection(
              */
             val results = lastResults
             val serving = remember(refreshedAt) {
-                SchemaCatalog.provenance().count { it.source != RemoteSchema.Source.BUNDLED }
+                SchemaCatalog.provenance().count { it.source == RemoteSchema.Source.ACCEPTED }
             }
             val unreachable = results?.values
                 ?.filterIsInstance<RemoteSchema.Refreshed.Unreachable>()

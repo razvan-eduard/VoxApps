@@ -15,9 +15,8 @@ between folders changes which app ships it.
 
 An app fetches each file from `<repo>/main/remote-schemas/<folder>/<file>` and compares it by hash
 with the copy that it downloaded before, not with the one in its assets. A copy that differs, or the first
-one, is written to the app's `filesDir` where it still parses and holds what the app can take, and
-becomes the source of truth until the user switches the repository off. One on which the app's own
-registry fails, such as an engine that is `null`, is refused — see `RemoteSchema` in
+one, and still parses is written to the app's `filesDir` and
+becomes the source of truth until the user switches the repository off — see `RemoteSchema` in
 `:core:services`.
 
 **Editing a file here is not enough.** These are adopted unattended at launch and they say where

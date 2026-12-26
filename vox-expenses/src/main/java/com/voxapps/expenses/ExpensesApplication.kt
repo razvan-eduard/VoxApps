@@ -18,7 +18,6 @@ import com.voxapps.expenses.data.preferences.ExpensesSettings
 import com.voxapps.expenses.domain.widget.WidgetMidnightRefreshScheduler
 import com.voxapps.ipc.VoxDataTransferClient
 import com.voxapps.ipc.VoxSatelliteSchema
-import com.voxapps.ipc.VoxTextFile
 import com.voxapps.logging.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,8 +60,6 @@ class ExpensesApplication : Application(), VoxLlmQueueHost {
         com.voxapps.expenses.receiver.RescanGuard.startIfNeeded(this)
         PendingLlmRequestScheduler.ensureScheduled(this)
         WidgetMidnightRefreshScheduler.ensureScheduled(this)
-        // What an earlier process handed over as a file and could not delete itself.
-        VoxTextFile.discardLeftovers(this)
 
         // The services this app talks to but does not own — the rate provider's endpoint and the URL
         // where its key is obtained. Bundled copy first so nothing waits on the network, then the

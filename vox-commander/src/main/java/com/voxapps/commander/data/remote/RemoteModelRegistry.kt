@@ -237,9 +237,7 @@ object RemoteModelRegistry {
      * what can be downloaded and run, while `virtual_models.json` describes services that need no
      * download — and a deployment may serve an empty copy of the second to say "nothing here leaves
      * the device", which is a legitimate answer rather than a broken file. Hence the different
-     * [usable] rules. The second file is loaded first, and nothing reads it until the catalogue
-     * arrives, so whether it can be read at all is part of its own rule: a throw at the merge would
-     * be charged to the catalogue.
+     * [usable] rules.
      *
      * Both rebuild the same merged registry when they load, so it does not matter which arrives
      * first or whether only one of them changed.
@@ -247,7 +245,7 @@ object RemoteModelRegistry {
     private val virtualSchema = RemoteSchema(
         fileName = VIRTUAL_FILE_NAME,
         type = RemoteModelSchema::class.java,
-        usable = { canBeMerged(it) },
+        usable = { true },
         tag = TAG,
         onLoaded = { applyMerged() }
     )
@@ -278,24 +276,20 @@ object RemoteModelRegistry {
     private fun applyMerged() {
         val models = modelsSchema.value ?: return
         val virtual = virtualSchema.value?.engines.orEmpty()
-        cachedSchema = normalised(models.copy(engines = virtual + models.engines))
+        val engines = (virtual + models.engines).mapValues { it.value.withSafeCollections() }
+        cachedSchema = models.copy(engines = engines)
         rebuildModelMap()
         _registryUpdateSignal.value++
         _loadStatus.value =
-            if (modelsSchema.source != RemoteSchema.Source.BUNDLED) LoadStatus.LOADED_FROM_REMOTE
+            if (modelsSchema.source == RemoteSchema.Source.ACCEPTED) LoadStatus.LOADED_FROM_REMOTE
             else LoadStatus.LOADED_FROM_CACHE
     }
 
-    /** Whether the merge can read every engine that [schema] declares, an empty copy included. */
-    @VisibleForTesting
-    internal fun canBeMerged(schema: RemoteModelSchema): Boolean =
-        runCatching { modelsOf(normalised(schema).engines) }.isSuccess
-
-    /** [schema] in the shape the app actually runs rather than the shape Gson happened to produce:
-     *  what [applyMerged] installs, what [canBeMerged] tries, and what a test asserts against. */
+    /** The same normalisation [applyMerged] performs, so a test can assert against a schema in the
+     *  shape the app actually runs rather than the shape Gson happened to produce. */
     @VisibleForTesting
     internal fun normalised(schema: RemoteModelSchema): RemoteModelSchema =
-        schema.copy(engines = schema.engines.orEmpty().mapValues { it.value.withSafeCollections() })
+        schema.copy(engines = schema.engines.mapValues { it.value.withSafeCollections() })
 
     /**
      * Replaces the collections Gson may have left null with empty ones.
@@ -322,22 +316,22 @@ object RemoteModelRegistry {
      */
     private fun rebuildModelMap() {
         val schema = cachedSchema ?: return
-
+        val newMap = mutableMapOf<String, MutableList<AppModel>>()
+        
         Logger.log("rebuildModelMap starting...", TAG)
-
+        
+        // Ingest from JSON and inject the key as engine_type
         schema.engines.forEach { (key, config) ->
             Logger.log("Ingesting engine: $key (type=${config.type}, models=${config.models.size})", TAG)
+            val models = config.models.map { it.copy(engine_type = key) }.toMutableList<AppModel>()
+
+            newMap[key] = models
         }
-        val newMap = modelsOf(schema.engines)
 
         Logger.log("Final modelMap keys: ${newMap.keys}", TAG)
         _modelMap.value = newMap
         validateSchema()
     }
-
-    /** The models of each engine, each carrying the key of its engine as `engine_type`. */
-    private fun modelsOf(engines: Map<String, RemoteEngineConfig>): Map<String, List<AppModel>> =
-        engines.mapValues { (key, config) -> config.models.map { it.copy(engine_type = key) } }
 
     /**
      * Reports engines whose declaration the code cannot act on, at load time rather than at the

@@ -1,7 +1,5 @@
 package com.voxapps.commander.data.remote
 
-import com.google.gson.Gson
-import com.voxapps.commander.domain.intent.registry.ApiIntegration
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -59,13 +57,5 @@ class GsonDtoContractTest {
                 "constructor and null every absent field:\n" + offenders.joinToString("\n"),
             offenders.isEmpty()
         )
-    }
-
-    /** Gson takes an explicit null past the default and past the type. */
-    @Test
-    fun `an integration whose capabilities are written as null has none`() {
-        val integration = Gson().fromJson("""{"id":"x","capabilities":null}""", ApiIntegration::class.java)
-
-        assertTrue(integration.capabilities.isEmpty())
     }
 }

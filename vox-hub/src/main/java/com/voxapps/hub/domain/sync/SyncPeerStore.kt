@@ -1,7 +1,6 @@
 package com.voxapps.hub.domain.sync
 
 import com.voxapps.backup.optStringOrNull
-import com.voxapps.datahygiene.readStoredList
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -51,7 +50,8 @@ class SyncPeerStore(context: Context) {
 
     fun getPeers(): List<PairedPeer> {
         val raw = prefs.getString(KEY_PEERS, null) ?: return emptyList()
-        return parsePeers(raw)
+        val array = JSONArray(raw)
+        return (0 until array.length()).map { array.getJSONObject(it).toPairedPeer() }
     }
 
     fun getPeer(peerId: String): PairedPeer? = getPeers().firstOrNull { it.peerId == peerId }
@@ -102,10 +102,6 @@ class SyncPeerStore(context: Context) {
         private const val KEY_LOCAL_DEVICE_NAME = "local_device_name"
         const val MAX_DEVICE_NAME_LENGTH = 40
         private const val KEY_PEERS = "paired_peers_json"
-
-        /** A peer whose entry cannot be read is left out, see [readStoredList]. */
-        internal fun parsePeers(raw: String): List<PairedPeer> =
-            readStoredList(raw, "sync peers") { it.toPairedPeer() }
     }
 }
 

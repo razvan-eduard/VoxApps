@@ -6,7 +6,10 @@ import com.voxapps.logging.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URL
 import java.security.MessageDigest
+
+private const val DEFAULT_BRANCH = "main"
 
 /**
  * A schema that ships with the app and can be replaced by the repository it is served from.
@@ -33,17 +36,11 @@ import java.security.MessageDigest
  *
  * ### What a refresh actually is
  *
- * [refresh] compares the repository's bytes **by hash** with the copy in force and with the saved
- * one, so an unchanged file costs nothing beyond the download: no write, and no rebuild of whatever
- * a registry derives. The two differ where a copy could not be saved, or where the saved one cannot
- * be used, and then the served one is taken up anew.
- * Only a real change is adopted, and only if it parses, survives [usable], is not refused by
- * [SchemaSignature] and can be taken by [onLoaded]. What [usable] refuses, an empty catalogue for
- * most registries, counts as a broken download and not as a deliberate emptying.
- *
- * Gson writes an explicit `null` straight through a non-null Kotlin type, so both [usable] and
- * [onLoaded] can throw on what a file says. A throw refuses the copy, whether it was just fetched or
- * is the saved one, and the app goes on with the one that applied before or with the bundled one.
+ * [refresh] compares the repository's bytes with the accepted copy's **by hash**, so an unchanged
+ * file costs nothing beyond the download: no write, and no rebuild of whatever a registry derives.
+ * Only a real change is adopted, and only if it parses, survives [usable] and is not refused by
+ * [SchemaSignature]. What [usable] refuses, an empty catalogue for most registries, counts as a
+ * broken download and not as a deliberate emptying.
  */
 class RemoteSchema<T : Any>(
     /** The file's name in the shipped folder — also how a screen names it to the user. */
@@ -63,11 +60,12 @@ class RemoteSchema<T : Any>(
         BUNDLED,
 
         /** Fetched, and covered by a manifest signed with the key this build embeds. A saved copy
-         *  without a mark beside it counts as this. */
+         *  that a launch loads counts as this too, whichever repository served it. */
         ACCEPTED,
 
         /** Fetched from a repository this build's key cannot vouch for — a fork the user chose.
-         *  A file beside the saved copy marks it, so a launch loads it as this again. */
+         *  Kept distinct from [ACCEPTED] until the next launch, which loads the saved copy as
+         *  that. */
         UNVERIFIED
     }
 
@@ -75,12 +73,11 @@ class RemoteSchema<T : Any>(
     sealed interface Refreshed {
         /** The repository's copy differed and is now in force. */
         data object Updated : Refreshed
-        /** The repository has the same bytes that are in force and saved. */
+        /** The repository has the same bytes we already had. */
         data object Unchanged : Refreshed
         /** The repository could not be read — offline, wrong URL, moved file. */
         data class Unreachable(val reason: String) : Refreshed
-        /** It was read and refused: not parseable, empty enough to be a broken download, or holding
-         *  something that the app cannot take, such as a null where a value has to stand. */
+        /** It was read and refused: not parseable, or empty enough to be a broken download. */
         data object Rejected : Refreshed
         /** It parsed, but no valid signature covers it and it came from the default repository. */
         data object Unsigned : Refreshed
@@ -101,9 +98,6 @@ class RemoteSchema<T : Any>(
 
     @Volatile var source: Source = Source.BUNDLED
         private set
-
-    /** The hash of the text that [value] was read from. */
-    @Volatile private var hashInForce: String? = null
 
     val isLoaded: Boolean get() = value != null
 
@@ -127,57 +121,29 @@ class RemoteSchema<T : Any>(
 
     /**
      * Fetches the repository's copy and adopts it if it differs, is usable and is not refused for
-     * want of a valid signature. [manifest] is what [SchemaSignature.fetchManifest] found at the
-     * same address.
+     * want of a valid signature.
      *
      * The caller decides when this happens — a toggle the user left on, or a button they pressed.
      * Nothing here decides on its own that the repository knows better.
-     *
-     * [commit] runs the step that changes what is in force and what is saved, and answers null
-     * where the check that this belongs to has ended meanwhile; nothing changes then, and null is
-     * the answer here too. See [SchemaCatalog.refreshAll].
      */
-    internal suspend fun refresh(
-        baseUrl: String,
-        manifest: Map<String, String>,
-        commit: (() -> Refreshed) -> Refreshed?
-    ): Refreshed? = withContext(Dispatchers.IO) {
-        // Resolved per call rather than captured at construction: a registry is an object, so it may
-        // be built before the Application has said which app this is.
-        val path = "${folder ?: SchemaRepo.appFolder}/$fileName"
-        val url = SchemaRepo.fileUrl(baseUrl, path)
+    suspend fun refresh(baseUrl: String): Refreshed = withContext(Dispatchers.IO) {
+        val url = remoteUrl(baseUrl)
         Logger.log("Checking $fileName at $url", tag)
 
         val text = try {
-            SchemaRepo.read(url)
+            URL(url).readText()
         } catch (e: Exception) {
             Logger.log("Could not read $fileName: ${e.message}", tag)
             return@withContext Refreshed.Unreachable(e.message ?: "unreachable")
         }
 
-        val served = when (SchemaSignature.verdictFor(path, text, SchemaSignature.isDefaultRepo(baseUrl), manifest)) {
-            SchemaSignature.Verdict.SIGNED -> Source.ACCEPTED
-            SchemaSignature.Verdict.UNVERIFIED_FORK -> Source.UNVERIFIED
-            SchemaSignature.Verdict.FAILED -> null
-        }
-
-        val servedHash = hash(text)
-        if (servedHash == hashInForce && servedHash == savedHash()) {
+        if (hash(text) == savedHash()) {
             Logger.log("$fileName is unchanged", tag)
-            return@withContext commit {
-                // The same bytes can come from another repository now, or be covered by a manifest
-                // that could not be read before, so what the copy in force counts as goes by this
-                // check. A check that vouches for nothing changes nothing.
-                if (served != null) {
-                    runCatching { mark(served) }
-                    source = served
-                }
-                Refreshed.Unchanged
-            }
+            return@withContext Refreshed.Unchanged
         }
 
         val schema = parse(text)
-        if (schema == null || !isUsable(schema)) {
+        if (schema == null || !usable(schema)) {
             Logger.log("Refusing $fileName: it did not parse, or arrived empty", tag)
             return@withContext Refreshed.Rejected
         }
@@ -187,21 +153,16 @@ class RemoteSchema<T : Any>(
         // a change from the default repository has to be covered by the signed manifest before it
         // takes effect. A fork cannot sign with the embedded key, so it is accepted and marked
         // unverified rather than refused — following your own repository is a feature.
-        if (served == null) {
+        val path = "${folder ?: SchemaRepo.appFolder}/$fileName"
+        val verdict = SchemaSignature.verdictFor(path, text, SchemaSignature.isDefaultRepo(baseUrl))
+        if (verdict == SchemaSignature.Verdict.FAILED) {
             Logger.log("Refusing $fileName: no valid signature covers it", tag)
             return@withContext Refreshed.Unsigned
         }
 
-        commit {
-            // Saved only once it is in force: a copy that the registry cannot take must not be what
-            // the next launch starts from.
-            if (adopt(schema, servedHash, served)) {
-                write(text, served)
-                Refreshed.Updated
-            } else {
-                Refreshed.Rejected
-            }
-        }
+        write(text)
+        adopt(schema, if (verdict == SchemaSignature.Verdict.SIGNED) Source.ACCEPTED else Source.UNVERIFIED)
+        Refreshed.Updated
     }
 
     /**
@@ -212,52 +173,56 @@ class RemoteSchema<T : Any>(
      */
     fun resetToBundled(): Boolean {
         val deleted = savedFile()?.takeIf { it.exists() }?.delete() ?: false
-        unverifiedMark()?.delete()
         loadLocal()
         if (deleted) Logger.log("Reset $fileName to the bundled copy", tag)
         return deleted
     }
 
+    /**
+     * The repository holds these files in a folder for each app, under [SchemaRepo.FOLDER]; a
+     * GitHub page URL is rewritten to the raw host because the page is HTML and would parse as
+     * nothing. The timestamp defeats CDN caching, which otherwise serves the previous schema for as
+     * long as it feels like.
+     *
+     * A branch on GitHub may be named with `@`: `https://github.com/you/your-fork@develop`. Without
+     * it `main` is assumed — so for a fork that has no `main` the request ends in a 404 and the
+     * copy in force stays, and a fork is the whole point of pointing this elsewhere. For any other
+     * host the part behind the `@` is cut off and not used.
+     */
+    private fun remoteUrl(baseUrl: String): String {
+        // Resolved per call rather than captured at construction: a registry is an object, so it may
+        // be built before the Application has said which app this is.
+        val path = "${SchemaRepo.FOLDER}/${folder ?: SchemaRepo.appFolder}/$fileName"
+        val branch = baseUrl.substringAfterLast('@', "").takeIf { it.isNotBlank() } ?: DEFAULT_BRANCH
+        val repo = baseUrl.substringBeforeLast('@')
+        val base = if (repo.contains("github.com") && !repo.contains("raw.githubusercontent.com")) {
+            repo.replace("github.com", "raw.githubusercontent.com").removeSuffix("/") + "/$branch/$path"
+        } else {
+            val root = if (repo.endsWith("/")) repo else "$repo/"
+            "$root$path"
+        }
+        return "$base?t=${System.currentTimeMillis()}"
+    }
+
     private fun loadLocal() {
         val saved = savedFile()?.takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
         val fromSaved = parse(saved)
-        val savedAs = if (unverifiedMark()?.exists() == true) Source.UNVERIFIED else Source.ACCEPTED
-        if (saved != null && fromSaved != null && isUsable(fromSaved) && adopt(fromSaved, hash(saved), savedAs)) return
+        if (fromSaved != null && usable(fromSaved)) {
+            adopt(fromSaved, Source.ACCEPTED)
+            return
+        }
         if (saved != null) Logger.log("The accepted $fileName is unusable — falling back to the bundled copy", tag)
 
-        val shipped = assetText()
-        val bundled = parse(shipped)
-        if (shipped == null || bundled == null || !isUsable(bundled) || !adopt(bundled, hash(shipped), Source.BUNDLED)) {
-            Logger.log("Bundled $fileName is missing or unusable", tag)
-        }
+        val bundled = parse(assetText())
+        if (bundled != null && usable(bundled)) adopt(bundled, Source.BUNDLED)
+        else Logger.log("Bundled $fileName is missing or unusable", tag)
     }
 
-    private fun isUsable(schema: T): Boolean = runCatching { usable(schema) }.getOrDefault(false)
-
-    /**
-     * Puts [schema], read from the text of [hash], in force, or answers false where [onLoaded] throws
-     * on it. What applied before applies again then, and the registry rebuilds from that: the throw
-     * may have come halfway.
-     */
-    private fun adopt(schema: T, hash: String, from: Source): Boolean {
-        val valueBefore = value
-        val hashBefore = hashInForce
-        val sourceBefore = source
+    private fun adopt(schema: T, from: Source) {
         value = schema
-        hashInForce = hash
         source = from
-        return try {
-            onLoaded(schema)
-            Logger.log("Loaded $fileName (${from.name.lowercase()})", tag)
-            true
-        } catch (e: Exception) {
-            Logger.log("Refusing $fileName: the app cannot take what it says: ${e.message}", tag)
-            value = valueBefore
-            hashInForce = hashBefore
-            source = sourceBefore
-            valueBefore?.let { runCatching { onLoaded(it) } }
-            false
-        }
+        Logger.log("Loaded $fileName (${from.name.lowercase()})", tag)
+        onLoaded(schema)
     }
 
     /**
@@ -279,14 +244,6 @@ class RemoteSchema<T : Any>(
 
     private fun savedFile(): File? = appContext?.let { File(it.filesDir, fileName) }
 
-    /** An empty file that stands beside the saved copy while that copy is [Source.UNVERIFIED]. */
-    private fun unverifiedMark(): File? = savedFile()?.let { File("${it.path}.unverified") }
-
-    private fun mark(from: Source) {
-        val mark = unverifiedMark() ?: return
-        if (from == Source.UNVERIFIED) mark.createNewFile() else mark.delete()
-    }
-
     private fun parse(text: String?): T? =
         text?.let { runCatching { gson.fromJson(it, type) }.getOrNull() }
 
@@ -299,24 +256,9 @@ class RemoteSchema<T : Any>(
         }.getOrNull()
     }
 
-    /**
-     * Saves [text] for the next launch, under a name of its own that is then given to the saved
-     * copy: a write that fails or is cut short leaves the old copy whole.
-     *
-     * The mark of an unverified copy is set ahead of the copy and taken away after it, so whatever
-     * interrupts this never leaves an unverified copy that counts as signed.
-     */
-    private fun write(text: String, from: Source) {
+    private fun write(text: String) {
         val file = savedFile() ?: return
-        val temporary = File("${file.path}.tmp")
-        runCatching {
-            temporary.writeText(text)
-            if (from == Source.UNVERIFIED) mark(from)
-            if (!temporary.renameTo(file)) error("the new copy could not take the place of the old one")
-            mark(from)
-        }.onFailure {
-            temporary.delete()
-            Logger.log("Failed to save $fileName: ${it.message}", tag)
-        }
+        runCatching { file.writeText(text) }
+            .onFailure { Logger.log("Failed to save $fileName: ${it.message}", tag) }
     }
 }

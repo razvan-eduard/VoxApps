@@ -2,7 +2,6 @@ package com.voxapps.recordflow
 
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,8 +29,7 @@ class RecordFlowDispatchTest {
             promptsBuilt++
             return "ask about ${reading.fields}"
         }
-        override suspend fun declines(reply: String) = reply == "no record here"
-        override suspend fun parse(reply: String) = reply.takeUnless { it == "garbled" }
+        override suspend fun parse(reply: String) = reply
         override suspend fun commit(
             reading: DeterministicReading<String>?,
             parsed: String?,
@@ -105,26 +103,6 @@ class RecordFlowDispatchTest {
         assertEquals("SPY", sentTask)
         assertEquals("ask about page", sentPrompt)
         assertEquals(RecordFlow.Outcome.Asked, outcome)
-    }
-
-    /** The model did its work: it says that the input holds nothing to keep. */
-    @Test
-    fun `an answer that there is no record leaves nothing behind`() = runTest {
-        val spy = Spy(full, partial())
-        val outcome = RecordFlow.deliver(spy, partial(), LlmLevel.FULL, "no record here")
-
-        assertEquals(RecordFlow.Outcome.Discarded, outcome)
-        assertFalse(spy.queued)
-        assertEquals(null, spy.committed)
-    }
-
-    @Test
-    fun `an answer that cannot be read keeps the capture for a person`() = runTest {
-        val spy = Spy(full, partial())
-        val outcome = RecordFlow.deliver(spy, partial(), LlmLevel.FULL, "garbled")
-
-        assertEquals(RecordFlow.Outcome.Queued, outcome)
-        assertTrue(spy.queued)
     }
 
     /** A level the satellite withdrew falls back to what it does support, and still keeps whatever

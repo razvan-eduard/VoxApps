@@ -151,7 +151,7 @@ class VoxCommandReceiver : BroadcastReceiver() {
                     container.lockedMessage
                 )
                 val scope = command.exportScope ?: VoxIpc.EXPORT_SCOPE_BOTH
-                VoxBackupDispatch.dispatch(this, context.applicationContext, command) {
+                VoxBackupDispatch.dispatch(this) {
                     handler.export(scope, includePhotos = command.includePhotos)
                 }
             }
@@ -165,8 +165,8 @@ class VoxCommandReceiver : BroadcastReceiver() {
                     container.attachmentDao,
                     container.lockedMessage
                 )
-                VoxBackupDispatch.dispatch(this, context.applicationContext, command) { text ->
-                    handler.import(text, VoxImportMode.fromWireValue(command.importMode))
+                VoxBackupDispatch.dispatch(this) {
+                    handler.import(command.text.orEmpty(), VoxImportMode.fromWireValue(command.importMode))
                 }
             }
 

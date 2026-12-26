@@ -33,15 +33,20 @@ interface PendingLlmRequestDao {
      * A queue nothing reads for display is a queue that lets a person speak into the air and wonder
      * whether they were heard. This is what an app puts on screen so the answer is "yes, and it is
      * still working on it" rather than silence.
-     *
-     * Only those still to be retried — a row that has spent its budget is not waiting for anything,
-     * and counting it says work is in progress when none is.
      */
+    @Query("SELECT COUNT(*) FROM pending_llm_requests")
+    fun observeCount(): Flow<Int>
+
+    /** How many are still to be retried — a row that has spent its budget is not waiting for
+     *  anything, and counting it says work is in progress when none is. */
     @Query("SELECT COUNT(*) FROM pending_llm_requests WHERE attemptCount < :maxAttempts")
     fun observeLiveCount(maxAttempts: Int): Flow<Int>
 
-    /** Gives every row its budget back, so a person who says "try it now" is asking for something
-     *  that can actually happen. */
+    /** Gives a row its budget back, so a person who says "try it now" is asking for something that
+     *  can actually happen. */
+    @Query("UPDATE pending_llm_requests SET attemptCount = 0, lastAttemptAt = 0 WHERE requestId = :requestId")
+    suspend fun resetAttempts(requestId: String)
+
     @Query("UPDATE pending_llm_requests SET attemptCount = 0, lastAttemptAt = 0")
     suspend fun resetAllAttempts()
 

@@ -137,12 +137,4 @@ class ProbeSpecTest {
         assertTrue(spec!!.missingCredential)
         assertFalse(spec.copy(credential = "abc123").missingCredential)
     }
-
-    /** A key is one piece of the URL, whatever signs it holds. */
-    @Test
-    fun `a key goes into the url percent-encoded`() {
-        assertEquals("https://h/a%2Fb%3Fc/latest", ProbeSpec.fillKey("https://h/{key}/latest", "a/b?c"))
-        assertEquals("https://h/x?id=a%20b%2B%25%23", ProbeSpec.fillKey("https://h/x?id={key}", "a b+%#"))
-        assertEquals("https://h/abc123/latest", ProbeSpec.fillKey("https://h/{key}/latest", "abc123"))
-    }
 }

@@ -62,7 +62,6 @@ import com.voxapps.ipc.VoxAppsDiscovery
 import com.voxapps.ipc.BalGraceFlash
 import com.voxapps.ipc.VoxDataTransferClient
 import com.voxapps.ipc.VoxIpc
-import com.voxapps.ipc.VoxStagedFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -393,7 +392,7 @@ fun HubScreen(
                         documentText = zis.readBytes().decodeToString()
                     } else if (fieldAndDomain != null) {
                         val (fieldName, domain) = fieldAndDomain
-                        val stagedDir = File(context.cacheDir, VoxStagedFile.IMPORT_DIR).apply { mkdirs() }
+                        val stagedDir = File(context.cacheDir, "imports").apply { mkdirs() }
                         val stagedFile = File(stagedDir, "import_${domain}_${UUID.randomUUID()}.zip")
                         FileOutputStream(stagedFile).use { fos -> zis.copyTo(fos) }
                         val stagedUri = FileProvider.getUriForFile(context, com.voxapps.hub.data.preferences.HubSettings.FILE_PROVIDER_AUTHORITY, stagedFile)
