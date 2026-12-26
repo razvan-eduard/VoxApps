@@ -87,7 +87,7 @@ dependencies {
     // requestCode check crashes against the ActivityResultRegistry of the Compose stack when a
     // runtime permission is requested via registerForActivityResult. This version has no such check,
     // and it wins dependency resolution.
-    implementation("androidx.fragment:fragment-ktx:1.9.1")
+    implementation("androidx.fragment:fragment-ktx:1.9.2")
 
     // Room + KSP
     implementation(libs.androidx.room.runtime)
@@ -100,7 +100,7 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
 
     // Encrypted-at-rest storage: SQLCipher for Room + Keystore-backed passphrase.
-    implementation("net.zetetic:sqlcipher-android:4.20.0")
+    implementation("net.zetetic:sqlcipher-android:4.22.0")
     implementation("androidx.sqlite:sqlite:2.7.0")
     implementation(libs.androidx.security.crypto)
 
@@ -121,7 +121,7 @@ dependencies {
     // Pure-JVM SQLite (no Android/Robolectric) — lets the migration tests run against a genuine SQLite
     // engine: Migration9to10SqlTest on the statements of the migration itself, Migration10to11SqlTest
     // on a copy that it keeps. Same "avoid Android-framework test doubles" spirit as org.json above.
-    testImplementation("org.xerial:sqlite-jdbc:3.53.4.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
 }
 
 // The Gson keep-rule test reads proguard-rules.pro, so a change there must invalidate the test task.
