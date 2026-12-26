@@ -78,7 +78,7 @@ dependencies {
     // requestCode check crashes against the ActivityResultRegistry of the Compose stack when a
     // runtime permission is requested via registerForActivityResult. This version has no such check,
     // and it wins dependency resolution.
-    implementation("androidx.fragment:fragment-ktx:1.9.1")
+    implementation("androidx.fragment:fragment-ktx:1.9.2")
 
     // Room + KSP
     implementation(libs.androidx.room.runtime)
@@ -87,7 +87,7 @@ dependencies {
 
     // Encrypted-at-rest storage: SQLCipher for Room + Keystore-backed passphrase.
     // sqlcipher-android (new edition) ships 16 KB-page-aligned native libs (Play requirement).
-    implementation("net.zetetic:sqlcipher-android:4.20.0")
+    implementation("net.zetetic:sqlcipher-android:4.22.0")
     implementation("androidx.sqlite:sqlite:2.7.0")
     implementation(libs.androidx.security.crypto)
 
