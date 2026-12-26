@@ -629,7 +629,7 @@ lapped by the next run pushing the same branch, and an in-flight run is never ki
 **A closed PR stays closed.** Dedup asks for a PR on that branch in *any* state, not just open ones:
 closing one without merging declines that upstream version, and a dedup on open PRs alone would
 propose it again on every run. A dispatch with `force` proposes it again all the same: it replaces the
-branch, which closes an open PR of it.
+branch and closes an open PR of it.
 
 Not every dependency has a sync workflow; the last column of the [table](#at-a-glance) says which do.
 `vendor/docquad-sdk` has the check alone (`./scripts/vox check docquad`), since a person has to port

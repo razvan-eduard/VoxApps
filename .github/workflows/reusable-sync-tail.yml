@@ -134,10 +134,12 @@ jobs:
       # commit pushed here.
       #
       # A forced run first deletes the branch of an earlier proposal, as long as that stands at the commit
-      # origin has just named. One that is gone by then is as good as deleted. GitHub closes an open PR with
-      # its branch, so the push and the PR below are the same whatever became of the earlier one. An update
-      # of the branch in place would keep an open PR, and the push, with the workflow's own token, would
-      # start none of the checks that its new commit needs.
+      # origin has just named. One that is gone by then is as good as deleted. Then it closes the PR of that
+      # branch, if one is open: GitHub can leave a PR open after its branch is gone, and opens no second one
+      # for the same branch. The PR of a fork, whose branch can have the same name, is not in the way. So the
+      # push and the PR below are the same whatever became of the earlier proposal. An update of the branch
+      # in place would keep an open PR, and the push, with the workflow's own token, would start none of the
+      # checks that its new commit needs.
       #
       # A step that cannot go on says what origin has by then, and asks for a forced run. Another run can be
       # stuck on what is left: a branch in the way rejects its push, and its dedup takes the PR that was
@@ -154,7 +156,7 @@ jobs:
             LEFT=$(git ls-remote origin "refs/heads/$BRANCH") || LEFT=unknown
             case "$LEFT" in
               unknown) LEFT="Origin does not say what it has as $BRANCH now." ;;
-              "") LEFT="Origin has no branch $BRANCH now, and so no open PR of it." ;;
+              "") LEFT="Origin has no branch $BRANCH now." ;;
               *) LEFT="On origin $BRANCH stands at ${LEFT%%[[:space:]]*} now." ;;
             esac
             echo "::error::$1 $LEFT To propose this version, run the sync again with force."
@@ -165,7 +167,11 @@ jobs:
             exit 1
           fi
           if [ "$FORCE" = "true" ]; then
-            EARLIER=$(git ls-remote origin "refs/heads/$BRANCH")
+            OPEN=$(gh pr list --head "$BRANCH" --state open --json number,isCrossRepository \
+              -q '.[] | select(.isCrossRepository | not) | .number') \
+              || give_up "The open PRs of the branch could not be looked up."
+            EARLIER=$(git ls-remote origin "refs/heads/$BRANCH") \
+              || give_up "The branch of the earlier proposal could not be looked up."
             if [ -n "$EARLIER" ]; then
               echo "Replacing the branch of an earlier proposal: $EARLIER"
               if ! git push --force-with-lease="$BRANCH:${EARLIER%%[[:space:]]*}" --delete origin "$BRANCH" \
@@ -173,6 +179,9 @@ jobs:
                 give_up "The branch of the earlier proposal could not be deleted."
               fi
             fi
+            for PR in $OPEN; do
+              gh pr close "$PR" || give_up "The PR $PR of the earlier proposal could not be closed."
+            done
           fi
           git push origin "$BRANCH" || give_up "The branch could not be pushed."
           if ! gh pr create \

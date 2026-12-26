@@ -262,9 +262,10 @@ its own unprotected `main` accepts. No other workflow uses this secret.
 
 The `sync-*.yml` workflows check out and push their branch with the workflow's own `GITHUB_TOKEN`: the
 job that pushes is granted `contents: write`, the others only read. `SYNC_PR_TOKEN`, a fine-grained
-token with "Pull requests: write" on this repository and nothing else, is used only to create the PR. A
-PR that `GITHUB_TOKEN` opens starts no CI run, so both required checks would be missing from it. Without
-the secret a sync stops ahead of its push.
+token with "Pull requests: write" on this repository and nothing else, is used only to create the PR
+and, in a forced run, to find and close the earlier one. A PR that `GITHUB_TOKEN` opens starts no CI
+run, so both required checks would be missing from it. Without the secret a sync stops ahead of its
+push.
 
 Both required checks come from `ci.yml`, which has no path filters, so they report on every PR against
 `main`. A required check that can fail to *run* blocks a PR permanently instead of gating it, which is
@@ -467,8 +468,8 @@ with a patch that does not apply is not built, and its title says "manual merge 
 an earlier proposal, the push and the PR stand once, in `.github/workflows/reusable-sync-tail.yml`.
 
 **None of them merges itself**, and the version of a PR you close is not proposed again unless you
-dispatch the sync with `force`. That deletes the branch of the earlier proposal, which closes its PR,
-and opens a new one. A build does not show that an engine still answers correctly, so ahead of the
+dispatch the sync with `force`. That deletes the branch of the earlier proposal, closes its PR if it is
+open, and opens a new one. A build does not show that an engine still answers correctly, so ahead of the
 merge whisper gets a transcription check on `emulator-5554`, llama the intent check on the phone, vosk a
 wake-word check, and newpipe-extractor a check of YouTube search and playback.
 

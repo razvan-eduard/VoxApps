@@ -2063,8 +2063,11 @@ finds token_faults reusable-sync-tail "a fallback to the workflow's own token" "
 # have the values given there. DIR.temp is the runner's directory for files and DIR.output takes the
 # step's outputs. Its gh logs the PR it is asked for in DIR.gh, with what the branch on origin is by
 # then, and fails for the token `refused`. It lists $LISTED_PR as the PR of the branch, or, as gh does
-# for a list with none, what the query makes of null, and fails for `unreachable`. The commands in
-# $STEP_BIN, when set, stand in the place of these. Its sed takes the -i of GNU, which has no suffix.
+# for a list with none, what the query makes of null, and fails for `unreachable`. The open PRs of the
+# branch are $OPEN_PR, when set, and one of a fork. $OPEN_PR stays open without its branch and no other PR
+# opens beside it, until it is closed, which DIR.gh.closed logs. The list of the open ones fails for the
+# token `blind`, and closing one for `unclosing`. The commands in $STEP_BIN, when set, stand in the place
+# of these. Its sed takes the -i of GNU, which has no suffix.
 scratch SYNC_RUN
 SYNC_BRANCH=chore/sync-planted-v2
 SYNC_TITLE="chore: planted \"v2\" \$(touch ran) — ready to review"
@@ -2075,13 +2078,24 @@ cat > "$SYNC_RUN/bin/gh" <<'EOF'
 PATH=${PATH#*:}
 case "$1 $2" in
     "pr list")
+        if [[ -z "$GH_REPO" && " $* " == *" --head $SYNC_BRANCH --state open "* ]]; then
+            [ "$GH_TOKEN" != blind ] || exit 1
+            fork='{"number":7,"isCrossRepository":true}'
+            [ -z "$OPEN_PR" ] || [ -e "$GH_LOG.closed" ] || own=',{"number":'$OPEN_PR',"isCrossRepository":false}'
+            jq -r "${!#}" <<< "[$fork$own]"
+            exit
+        fi
         [[ -n "$GH_REPO" && " $* " == *" --head $SYNC_BRANCH --state all "* ]] || exit 1
         [ "$LISTED_PR" != unreachable ] || exit 1
         if [ -n "$LISTED_PR" ]; then echo "$LISTED_PR"
         elif [[ "$*" != *"select(.)"* ]]; then echo "null null"
         fi ;;
+    "pr close")
+        [ "$GH_TOKEN" != unclosing ] || exit 1
+        echo "$3 with $GH_TOKEN" >> "$GH_LOG.closed" ;;
     "pr create")
         [ "$GH_TOKEN" != refused ] || exit 1
+        [ -z "$OPEN_PR" ] || [ -e "$GH_LOG.closed" ] || exit 1
         echo "with $GH_TOKEN for $(git ls-remote origin "refs/heads/$SYNC_BRANCH" | cut -f 1)" > "$GH_LOG"
         for ((i = 3; i < $#; i += 2)); do
             value=$((i + 1)); value=${!value}
@@ -2291,7 +2305,7 @@ change_faults() {
     done
 }
 # `force_faults FILE` prints what the tail does otherwise than below in a forced run, and in one that has to
-# stop after it has asked origin for a change, FILE being a copy of the tail.
+# stop, FILE being a copy of the tail.
 force_faults() {
     local run dir earlier head none state forced token origin meanwhile stands says
     run=$(mktemp -d "$SYNC_RUN/run.XXXXXX")
@@ -2300,31 +2314,36 @@ force_faults() {
     echo "The body" > "$run/bumped.temp/pr-body.md"
     run_step "$HANDOVER" "Write the change" "$run/bumped" > /dev/null
 
-    # A forced run takes the branch of an earlier proposal off origin, and with it goes a PR that is open.
-    # What it pushes then is a branch of its own. One that somebody else has deleted by then is no fault. Where
-    # the run cannot propose, the earlier branch stays.
+    # A forced run takes the branch of an earlier proposal off origin and closes a PR of it that is open, also
+    # one that is left without its branch. The PR of a fork stays. What it pushes then is a branch of its own.
+    # One that somebody else has deleted by then is no fault. Where the run cannot propose, the earlier branch
+    # stays.
     earlier=$(git -C "$SYNC_RUN/moved.git" rev-parse main)
     none=$(printf '%040d' 0)
     for state in bin moving; do
         dir=$run/forced-$state
-        FORCED=true PR_TOKEN=planted-token STEP_BIN=$SYNC_RUN/$state MEANWHILE="push origin :$SYNC_BRANCH" \
+        FORCED=true PR_TOKEN=planted-token STEP_BIN=$SYNC_RUN/$state MEANWHILE="push origin :$SYNC_BRANCH" OPEN_PR=79 \
             propose "$1" "$run/bumped" "$dir" taken.git > "$run/log" \
             || echo "a forced run proposes nothing over an earlier branch: $(tail -1 "$run/log")"
         head=$(git -C "$dir" rev-parse HEAD)
         [ "$(cut -d ' ' -f 1,2 "$dir.git/pushed" 2> /dev/null)" = "$earlier $none"$'\n'"$none $head" ] \
             && [ "$(head -1 "$dir.gh" 2> /dev/null)" = "with planted-token for $head" ] \
             || echo "a forced run does not put its branch and its PR in the place of the earlier ones"
+        [ "$(cat "$dir.gh.closed" 2>&1)" = "79 with planted-token" ] \
+            || echo "a forced run does not close the open PR of the branch, and that alone"
     done
     ! FORCED=true PR_TOKEN="" propose "$1" "$run/bumped" "$run/forced-tokenless" taken.git > /dev/null \
         && [ ! -e "$run/forced-tokenless.git/pushed" ] || echo "a forced run deletes a branch and cannot open a PR"
     FORCED=true PR_TOKEN=planted-token propose "$1" "$run/bumped" "$run/forced-first" origin.git > /dev/null \
         && [ -e "$run/forced-first.gh" ] || echo "a forced run proposes nothing without an earlier branch"
+    FORCED=true PR_TOKEN=planted-token OPEN_PR=79 propose "$1" "$run/bumped" "$run/forced-left" origin.git > /dev/null \
+        && [ -e "$run/forced-left.gh" ] || echo "a forced run proposes nothing over an open PR that has no branch"
 
-    # A run that stops after it has asked origin to change says where the branch stands there by then, and that
+    # A run that has to stop says where the branch stands there by then, and that
     # it takes force to go on: a branch in the way rejects the next push, and the dedup takes the PR that was
     # closed with an earlier branch for a declined version. In the last row origin does not answer any more.
     while IFS='|' read -r state forced token origin meanwhile stands; do
-        ! FORCED=$forced PR_TOKEN=$token STEP_BIN=$SYNC_RUN/moving MEANWHILE=$meanwhile \
+        ! FORCED=$forced PR_TOKEN=$token STEP_BIN=$SYNC_RUN/moving MEANWHILE=$meanwhile OPEN_PR=79 \
             propose "$1" "$run/bumped" "$run/$state" "$origin" > "$run/log" || echo "a run ends well: $state"
         case "$stands" in
             earlier | unknown) head=$earlier ;;
@@ -2341,6 +2360,8 @@ force_faults() {
         esac
         [[ "$(grep '^::error::' "$run/log")" == *"$says"*" with force."* ]] \
             || echo "a run does not say what origin has and that it takes force: $state: $(grep '^::error::' "$run/log")"
+        [ "$state" != unclosed ] || grep -q '^::error::The PR 79 .*could not be closed' "$run/log" \
+            || echo "a run goes on past a PR that it cannot close"
     done <<EOF
 rejected|false|planted-token|taken.git||earlier
 refused|false|refused|origin.git||none
@@ -2348,6 +2369,8 @@ moved|true|planted-token|taken.git|push -f origin HEAD~1:$SYNC_BRANCH|base
 unpushed|true|planted-token|shut.git||none
 unopened|true|refused|taken.git||none
 stuck|true|refused|stuck.git||own
+unlisted|true|blind|taken.git||earlier
+unclosed|true|unclosing|taken.git||none
 unanswered|true|planted-token|taken.git|remote set-url origin nowhere|unknown
 EOF
 }
@@ -2385,11 +2408,21 @@ else
         -e '/rev-parse HEAD[)]" --delete/d'
     finds change_faults reusable-sync-tail "a rejected push that takes the branch away" "a rejected push does not end" \
         -e 's/^( +)(git push origin) ("[$]BRANCH") [|][|] .*/\1\2 \3 || \2 --delete \3/'
-    none_of "a forced run replaces the branch of an earlier proposal, and one that has to stop says what origin has" \
-        "a forced run does not replace an earlier proposal, or one that stops does not say what origin has" \
-        "$(force_faults "$TAIL")"
-    finds force_faults reusable-sync-tail "a forced run that pushes over the earlier branch" "in the place of the earlier" \
-        -e 's/--force-with-lease="[$]BRANCH:[$][{]EARLIER[^ ]* --delete/--force/'
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "a forced run over an earlier proposal" "jq is not on PATH"
+    else
+        none_of "a forced run replaces the branch of an earlier proposal, and one that has to stop says what origin has" \
+            "a forced run does not replace an earlier proposal, or one that stops does not say what origin has" \
+            "$(force_faults "$TAIL")"
+        finds force_faults reusable-sync-tail "a forced run that pushes over the earlier branch" "in the place of the earlier" \
+            -e 's/--force-with-lease="[$]BRANCH:[$][{]EARLIER[^ ]* --delete/--force/'
+        finds force_faults reusable-sync-tail "a forced run that leaves the open PR to GitHub" \
+            "over an open PR that has no branch" -e 's/gh pr close "[$]PR"/true/'
+        finds force_faults reusable-sync-tail "a forced run that goes on past a PR it cannot close" "past a PR that it cannot" \
+            -e 's/(gh pr close "[$]PR") [|][|] .*/\1 || true/'
+        finds force_faults reusable-sync-tail "a forced run that closes the PR of a fork" "and that alone" \
+            -e 's/select[(][.]isCrossRepository [|] not[)] [|] //'
+    fi
     finds change_faults "$HANDOVER" "a patch without its binary files" "a change is not proposed" -e 's/ --binary//'
     finds change_faults "$HANDOVER" "a commit of every file in the tree" "not one commit of the change" -e 's/-- [$]PATHS/-A/'
 fi
