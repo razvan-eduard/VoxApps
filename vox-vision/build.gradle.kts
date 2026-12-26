@@ -50,8 +50,8 @@ android {
         applicationId = "com.voxapps.vision"
         minSdk = 29
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.20"
+        versionCode = 21
+        versionName = "0.21"
         // Without this, the APK packs the libraries of every ABI that onnxruntime-android ships, even
         // though OpenCV is built for arm64-v8a alone.
         ndk { abiFilters += "arm64-v8a" }

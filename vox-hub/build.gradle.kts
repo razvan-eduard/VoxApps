@@ -12,8 +12,8 @@ android {
         applicationId = "com.voxapps.hub"
         minSdk = 29
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.16"
+        versionCode = 17
+        versionName = "0.17"
         // This app builds no native library of its own, but the AndroidX dependencies bring some, each
         // for several ABIs. This packs those of arm64-v8a alone.
         ndk { abiFilters += "arm64-v8a" }
